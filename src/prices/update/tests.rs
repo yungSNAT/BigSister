@@ -161,6 +161,29 @@ fn fetched_prices_pass_whole_or_not_at_all() {
 }
 
 #[test]
+fn bundled_prompt_size_tiers_must_keep_their_price_too() {
+    let off = bundled_with(|d| {
+        d["gpt-6.2-astra"]["input_cost_per_token_above_272k_tokens"] = json!(1.61e-04);
+    });
+    assert_eq!(
+        checked(&off).err().as_deref(),
+        Some(
+            "gpt-6.2-astra is priced above 272000 tokens at US$161 per million tokens, over 10 times off the bundled US$16"
+        )
+    );
+    let missing = bundled_with(|d| {
+        d["gpt-6.2-astra"]
+            .as_object_mut()
+            .expect("an entry")
+            .remove("input_cost_per_token_above_272k_tokens");
+    });
+    assert_eq!(
+        checked(&missing).err().as_deref(),
+        Some("gpt-6.2-astra has no price above 272000 tokens")
+    );
+}
+
+#[test]
 fn other_models_priced_0_or_above_1000_dollars_are_dropped() {
     let bytes = bundled_with(|d| {
         d.insert("free".into(), json!({"input_cost_per_token": 0}));
@@ -321,4 +344,61 @@ fn kept_prices_that_fail_the_checks_are_not_used() {
 fn days_show_as_the_report_writes_them() {
     assert_eq!(shown(jiff::civil::date(2026, 11, 9)), "9 November 2026");
     assert_eq!(shown(READ_ON), super::super::READ);
+}
+
+#[test]
+fn windows_curl_never_comes_from_a_relative_folder() {
+    let fallback = Path::new(r"C:\Windows").join(r"System32\curl.exe");
+    for root in [None, Some(""), Some("relative")] {
+        assert_eq!(
+            windows_curl(root.map(std::ffi::OsStr::new)),
+            fallback,
+            "{root:?}"
+        );
+    }
+    let root = std::env::temp_dir();
+    assert_eq!(
+        windows_curl(Some(root.as_os_str())),
+        root.join(r"System32\curl.exe")
+    );
+}
+
+#[test]
+fn a_file_left_at_the_part_name_is_replaced() {
+    let dir = folder("part");
+    std::fs::write(
+        dir.join(format!("prices.json.{}.part", std::process::id())),
+        "junk",
+    )
+    .expect("left part file");
+    let (prices, warnings) = current(Some(dir.as_path()), Some(|| Ok(fetched())));
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(opus(&prices), Some(5.0));
+    assert_eq!(
+        std::fs::read(dir.join("prices.json")).expect("kept"),
+        fetched()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_planted_at_the_part_name_is_not_followed() {
+    let dir = folder("link");
+    let sentinel = dir.join("sentinel");
+    std::fs::write(&sentinel, "keep me").expect("sentinel");
+    let cache = dir.join("cache");
+    std::fs::create_dir(&cache).expect("cache");
+    let part = cache.join(format!("prices.json.{}.part", std::process::id()));
+    std::os::unix::fs::symlink(&sentinel, &part).expect("link");
+    let (prices, warnings) = current(Some(cache.as_path()), Some(|| Ok(fetched())));
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(opus(&prices), Some(5.0));
+    assert_eq!(
+        std::fs::read_to_string(&sentinel).expect("sentinel"),
+        "keep me"
+    );
+    assert_eq!(
+        std::fs::read(cache.join("prices.json")).expect("kept"),
+        fetched()
+    );
 }

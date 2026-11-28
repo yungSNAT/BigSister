@@ -109,7 +109,7 @@ pub struct Cli {
     )]
     pub prices: Option<PathBuf>,
 
-    /// Fetch current prices with curl, check them and keep them in the cache folder, where later runs use them until the next fetch. It makes one anonymous HTTPS GET of https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json with the User-Agent bigsister/<version>, and sends nothing about your transcripts. Nothing is fetched without this flag
+    /// Fetch current prices with curl, check them and keep them in the cache folder, where later runs use them until the next fetch. It makes an anonymous HTTPS GET of https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json (following at most 2 HTTPS redirects) with the User-Agent bigsister/<version>, and sends nothing about your transcripts. Nothing is fetched without this flag
     #[arg(long, global = true, conflicts_with_all = ["prices", "usd_per_mtok"])]
     pub prices_update: bool,
 }

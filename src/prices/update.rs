@@ -8,7 +8,7 @@
 
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{ErrorKind, Read};
+use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -96,11 +96,20 @@ pub fn curl() -> Result<Vec<u8>, String> {
     run(cmd, CAP)
 }
 
-/// `curl` from the System32 folder, never from `PATH` or the current folder.
+/// `curl` from the System32 folder, never from `PATH` or the current folder: an empty
+/// or relative `SystemRoot` gives way to `C:\Windows`.
 #[cfg(windows)]
 fn program() -> PathBuf {
-    let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
-    Path::new(&root).join(r"System32\curl.exe")
+    windows_curl(std::env::var_os("SystemRoot").as_deref())
+}
+
+/// `curl.exe` in the System32 folder of `root`, or of `C:\Windows` unless `root` is
+/// absolute.
+#[cfg(any(windows, test))]
+fn windows_curl(root: Option<&std::ffi::OsStr>) -> PathBuf {
+    let root = root.map(Path::new).filter(|r| r.is_absolute());
+    root.unwrap_or(Path::new(r"C:\Windows"))
+        .join(r"System32\curl.exe")
 }
 
 /// `curl` from `PATH`.
@@ -175,8 +184,9 @@ fn read_capped(r: impl Read, cap: u64) -> Result<Vec<u8>, String> {
 
 /// The models a fetched price file prices, all or nothing. It must parse as a `--prices`
 /// file does; an entry priced 0 or above [`MOST_USD_PER_MTOK`], at any prompt size, is
-/// dropped, so it reads as unpriced; and every bundled model must keep a price within a
-/// factor of 10 of its bundled one, which catches a file of another shape or unit.
+/// dropped, so it reads as unpriced; and every bundled model must keep a price, and each
+/// of its prompt-size tiers, within a factor of 10 of its bundled one, which catches a
+/// file of another shape or unit.
 fn checked(bytes: &[u8]) -> Result<HashMap<String, Price>, String> {
     let text = std::str::from_utf8(bytes).map_err(|_| "not UTF-8 text".to_owned())?;
     let mut models = parse(text)?;
@@ -186,15 +196,21 @@ fn checked(bytes: &[u8]) -> Result<HashMap<String, Price>, String> {
             .all(|usd| usd > 0.0 && usd <= MOST_USD_PER_MTOK)
     });
     for (model, bundled) in Prices::bundled().models {
-        let want = bundled.usd_per_mtok;
-        let usd = models
+        let got = models
             .get(&model)
-            .map(|p| p.usd_per_mtok)
             .ok_or_else(|| format!("{model}, a bundled model, has no usable price"))?;
-        if usd < want / 10.0 || usd > want * 10.0 {
-            return Err(format!(
-                "{model} is priced at US${usd} per million tokens, over 10 times off the bundled US${want}"
-            ));
+        let base = (String::new(), bundled.usd_per_mtok, Some(got.usd_per_mtok));
+        let tiers = bundled.above.iter().map(|&(most, want)| {
+            let usd = got.above.iter().find(|t| t.0 == most).map(|t| t.1);
+            (format!(" above {most} tokens"), want, usd)
+        });
+        for (prompt, want, usd) in std::iter::once(base).chain(tiers) {
+            let usd = usd.ok_or_else(|| format!("{model} has no price{prompt}"))?;
+            if usd < want / 10.0 || usd > want * 10.0 {
+                return Err(format!(
+                    "{model} is priced{prompt} at US${usd} per million tokens, over 10 times off the bundled US${want}"
+                ));
+            }
         }
     }
     Ok(models)
@@ -206,8 +222,17 @@ fn keep(file: &Path, bytes: &[u8]) -> Result<Prices, String> {
     let models = checked(bytes)?;
     let dir = file.parent().expect("a file in the cache folder");
     let part = dir.join(format!("prices.json.{}.part", std::process::id()));
+    // A file left at the part file's name, or a link planted there, is removed, not
+    // followed: the new one is created afresh.
+    let _ = std::fs::remove_file(&part);
     let written = std::fs::create_dir_all(dir)
-        .and_then(|()| std::fs::write(&part, bytes))
+        .and_then(|()| {
+            File::options()
+                .write(true)
+                .create_new(true)
+                .open(&part)?
+                .write_all(bytes)
+        })
         .and_then(|()| std::fs::rename(&part, file));
     if let Err(e) = written {
         let _ = std::fs::remove_file(&part);
