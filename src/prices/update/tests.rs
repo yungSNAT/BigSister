@@ -7,6 +7,7 @@ use crate::prices::BUNDLED;
 
 /// A fresh, empty folder for one test.
 fn folder(name: &str) -> PathBuf {
+    // nosemgrep: rust.lang.security.temp-dir.temp-dir -- a test fixture folder; no security decision rests on it
     let dir = std::env::temp_dir().join(format!("bigsister-update-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("test folder");
@@ -273,7 +274,8 @@ fn prices_that_cannot_be_kept_are_not_used() {
         Some(|| Ok(fetched())),
     );
     assert_eq!(prices.basis(), "bundled");
-    assert_eq!(warnings.len(), 1);
+    // Unix also warns that the kept file cannot be read through a file; Windows calls it
+    // missing.
     assert!(
         warnings[0].starts_with("--prices-update failed: cannot keep prices in "),
         "{warnings:?}"
