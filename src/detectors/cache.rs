@@ -389,15 +389,15 @@ impl Detector for Cache {
 }
 
 /// The input price dollars are reckoned from: the `--usd-per-mtok` rate, or the reply's
-/// model's price in the `--prices` file or the bundled prices.
+/// model's price in the `--prices` file, fetched prices or the bundled prices.
 pub(super) fn input_price(opts: &Opts) -> String {
-    match (opts.usd_per_mtok, &opts.prices_file) {
+    match (opts.usd_per_mtok, &opts.prices_source) {
         (Some(rate), _) => {
             format!("US${rate} per million tokens, the rate given with --usd-per-mtok")
         }
-        (None, Some(file)) => format!(
-            "the uncached input price of the reply's model in the price file {file}, given with --prices"
-        ),
+        (None, Some(source)) => {
+            format!("the uncached input price of the reply's model in {source}")
+        }
         (None, None) => format!(
             "the uncached input price of the reply's model, from prices bundled with this release and read on {}",
             crate::prices::READ

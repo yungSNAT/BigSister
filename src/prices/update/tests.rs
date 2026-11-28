@@ -1,0 +1,322 @@
+use std::time::{Duration, SystemTime};
+
+use serde_json::{Value, json};
+
+use super::*;
+use crate::prices::BUNDLED;
+
+/// A fresh, empty folder for one test.
+fn folder(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("bigsister-update-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("test folder");
+    dir
+}
+
+/// The bundled price file with `change` made to it, as bytes.
+fn bundled_with(change: impl FnOnce(&mut serde_json::Map<String, Value>)) -> Vec<u8> {
+    let mut doc: Value = serde_json::from_str(BUNDLED).expect("bundled JSON");
+    change(doc.as_object_mut().expect("an object"));
+    doc.to_string().into_bytes()
+}
+
+/// The bundled price file with claude-opus-5-5 at US$5 per million tokens.
+fn fetched() -> Vec<u8> {
+    bundled_with(|d| {
+        d["claude-opus-5-5"]["input_cost_per_token"] = json!(5e-06);
+    })
+}
+
+/// What a fetch gives.
+type Fetch = Result<Vec<u8>, String>;
+
+/// No fetch, as without `--prices-update`.
+const NO_FETCH: Option<fn() -> Fetch> = None;
+
+fn opus(prices: &Prices) -> Option<f64> {
+    prices.base_usd_per_mtok("claude-opus-5-5")
+}
+
+/// A command run by the platform's shell.
+fn shell(script: &str) -> Command {
+    let (program, flag) = if cfg!(windows) {
+        ("cmd", "/C")
+    } else {
+        ("sh", "-c")
+    };
+    let mut cmd = Command::new(program);
+    cmd.args([flag, script]);
+    cmd
+}
+
+#[test]
+fn curl_runs_with_no_config_file_https_only_and_a_size_cap() {
+    let args = args();
+    assert_eq!(args[0], "-q", "-q must come first to skip .curlrc");
+    let text = args.join(" ");
+    for part in [
+        "--fail",
+        "--max-redirs 2",
+        "--proto =https",
+        "--proto-redir =https",
+        "--max-time 60",
+        "--max-filesize 16777216",
+        &format!("--user-agent bigsister/{}", env!("CARGO_PKG_VERSION")),
+    ] {
+        assert!(text.contains(part), "{part} in {text}");
+    }
+    assert_eq!(args.last().map(String::as_str), Some(URL));
+    assert!(URL.starts_with("https://"));
+}
+
+#[test]
+fn curl_comes_from_system32_on_windows_and_path_elsewhere() {
+    let program = program();
+    if cfg!(windows) {
+        assert!(program.is_absolute(), "{}", program.display());
+        assert!(
+            program.ends_with(r"System32\curl.exe"),
+            "{}",
+            program.display()
+        );
+    } else {
+        assert_eq!(program, PathBuf::from("curl"));
+    }
+}
+
+#[test]
+fn the_cache_folder_is_absolute_and_bigsister_s_own() {
+    if let Some(dir) = cache_dir() {
+        assert!(
+            dir.is_absolute() && dir.ends_with("bigsister"),
+            "{}",
+            dir.display()
+        );
+    }
+}
+
+#[test]
+fn a_run_gives_its_output_only_on_success_and_under_the_cap() {
+    let out = run(shell("echo 0123456789"), 100).expect("echo runs");
+    assert!(out.starts_with(b"0123456789"), "{out:?}");
+    assert_eq!(
+        run(shell("echo 0123456789"), 4),
+        Err("more than 4 bytes".to_owned())
+    );
+    let failed = run(shell("exit 22"), 100).expect_err("exit 22 fails");
+    assert!(
+        failed.starts_with("curl failed (") && failed.contains("22"),
+        "{failed}"
+    );
+    let missing = run(Command::new("bigsister-no-such-program"), 100).expect_err("missing");
+    assert!(
+        missing.starts_with("cannot run bigsister-no-such-program: "),
+        "{missing}"
+    );
+}
+
+#[test]
+fn fetched_prices_pass_whole_or_not_at_all() {
+    let models = checked(&fetched()).expect("valid");
+    assert_eq!(models["claude-opus-5-5"].usd_per_mtok, 5.0);
+    for (bytes, err) in [
+        (b"\xff".to_vec(), "not UTF-8 text"),
+        (b"{\"a\": ".to_vec(), "not valid JSON"),
+        (b"[]".to_vec(), "not a JSON object"),
+        (
+            bundled_with(|d| {
+                d["claude-opus-5-5"]["input_cost_per_token"] = json!(-4e-06);
+            }),
+            "claude-opus-5-5: input_cost_per_token: not a number of at least 0",
+        ),
+        (
+            bundled_with(|d| {
+                d.remove("claude-opus-5-5");
+            }),
+            "claude-opus-5-5, a bundled model, has no usable price",
+        ),
+        (
+            bundled_with(|d| {
+                d["claude-opus-5-5"]["input_cost_per_token"] = json!(0);
+            }),
+            "claude-opus-5-5, a bundled model, has no usable price",
+        ),
+        (
+            bundled_with(|d| {
+                d["claude-opus-5-5"]["input_cost_per_token"] = json!(4.1e-05);
+            }),
+            "claude-opus-5-5 is priced at US$41 per million tokens, over 10 times off the bundled US$4",
+        ),
+        (
+            bundled_with(|d| {
+                d["claude-opus-5-5"]["input_cost_per_token"] = json!(3.9e-07);
+            }),
+            "claude-opus-5-5 is priced at US$0.39 per million tokens, over 10 times off the bundled US$4",
+        ),
+    ] {
+        let got = checked(&bytes).expect_err(err);
+        assert!(got.starts_with(err), "{got}");
+    }
+}
+
+#[test]
+fn other_models_priced_0_or_above_1000_dollars_are_dropped() {
+    let bytes = bundled_with(|d| {
+        d.insert("free".into(), json!({"input_cost_per_token": 0}));
+        d.insert("dear".into(), json!({"input_cost_per_token": 1.001e-3}));
+        d.insert("top".into(), json!({"input_cost_per_token": 1e-3}));
+        d.insert(
+            "tiered".into(),
+            json!({"input_cost_per_token": 1e-6, "input_cost_per_token_above_200k_tokens": 0}),
+        );
+    });
+    let models = checked(&bytes).expect("valid");
+    assert!(!models.contains_key("free"));
+    assert!(!models.contains_key("dear"));
+    assert!(!models.contains_key("tiered"));
+    assert_eq!(models["top"].usd_per_mtok, 1000.0);
+}
+
+#[test]
+fn a_fetch_is_kept_and_prices_later_runs() {
+    let dir = folder("kept");
+    let bytes = fetched();
+    let (prices, warnings) = current(Some(dir.as_path()), Some(|| Ok(bytes.clone())));
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(opus(&prices), Some(5.0));
+    assert_eq!(prices.basis(), "prices_update");
+    let today = shown(
+        jiff::Timestamp::now()
+            .to_zoned_datetime(jiff::tz::TimeZone::UTC)
+            .date(),
+    );
+    let source = prices.source().expect("fetched");
+    assert_eq!(
+        source,
+        format!("prices fetched from {URL} on {today} with --prices-update")
+    );
+    assert!(prices.note().contains(&source), "{}", prices.note());
+    assert!(prices.note().contains("those prices leave out"));
+    assert_eq!(std::fs::read(dir.join("prices.json")).expect("kept"), bytes);
+    let names: Vec<_> = std::fs::read_dir(&dir)
+        .expect("folder")
+        .map(|e| e.expect("entry").file_name())
+        .collect();
+    assert_eq!(names, ["prices.json"], "no part file is left");
+
+    // A later run without the flag uses them.
+    let (later, warnings) = current(Some(dir.as_path()), NO_FETCH);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(opus(&later), Some(5.0));
+    assert_eq!(later.source(), Some(source));
+}
+
+#[test]
+fn a_failed_fetch_keeps_and_uses_the_earlier_prices() {
+    let dir = folder("failed");
+    let bytes = fetched();
+    current(Some(dir.as_path()), Some(|| Ok(bytes.clone())));
+    let fetches: [Box<dyn FnOnce() -> Fetch>; 3] = [
+        Box::new(|| Err("curl failed (exit status: 22)".to_owned())),
+        Box::new(|| Ok(b"{}".to_vec())),
+        Box::new(|| {
+            Ok(bundled_with(|d| {
+                d["claude-opus-5-5"]["input_cost_per_token"] = json!(-1);
+            }))
+        }),
+    ];
+    for fetch in fetches {
+        let (prices, warnings) = current(Some(dir.as_path()), Some(fetch));
+        assert_eq!(opus(&prices), Some(5.0));
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(
+            warnings[0].starts_with("--prices-update failed: ")
+                && warnings[0].ends_with("; using the prices an earlier fetch kept"),
+            "{warnings:?}"
+        );
+        assert_eq!(std::fs::read(dir.join("prices.json")).expect("kept"), bytes);
+    }
+}
+
+#[test]
+fn a_failed_fetch_with_nothing_kept_uses_the_bundled_prices() {
+    let dir = folder("nothing");
+    let (prices, warnings) = current(Some(dir.as_path()), Some(|| Err("boom".to_owned())));
+    assert_eq!(prices.basis(), "bundled");
+    assert_eq!(
+        warnings,
+        ["--prices-update failed: boom; using the bundled prices"]
+    );
+    assert!(!dir.join("prices.json").exists());
+}
+
+#[test]
+fn with_no_cache_folder_nothing_is_fetched() {
+    let (prices, warnings) = current(None, Some(|| -> Fetch { panic!("fetched") }));
+    assert_eq!(prices.basis(), "bundled");
+    assert_eq!(
+        warnings,
+        ["--prices-update failed: no cache folder to keep prices in; using the bundled prices"]
+    );
+    let (prices, warnings) = current(None, NO_FETCH);
+    assert_eq!(prices.basis(), "bundled");
+    assert!(warnings.is_empty());
+}
+
+#[test]
+fn prices_that_cannot_be_kept_are_not_used() {
+    let dir = folder("unwritable");
+    let blocker = dir.join("file");
+    std::fs::write(&blocker, "").expect("file");
+    let (prices, warnings) = current(
+        Some(blocker.join("cache").as_path()),
+        Some(|| Ok(fetched())),
+    );
+    assert_eq!(prices.basis(), "bundled");
+    assert_eq!(warnings.len(), 1);
+    assert!(
+        warnings[0].starts_with("--prices-update failed: cannot keep prices in "),
+        "{warnings:?}"
+    );
+}
+
+#[test]
+fn kept_prices_older_than_the_bundled_ones_are_not_used() {
+    let dir = folder("old");
+    let file = dir.join("prices.json");
+    std::fs::write(&file, fetched()).expect("kept");
+    // 1 November 2026, before the bundled prices were read.
+    let old = SystemTime::UNIX_EPOCH + Duration::from_secs(1_793_491_200);
+    File::options()
+        .write(true)
+        .open(&file)
+        .and_then(|f| f.set_modified(old))
+        .expect("set the time");
+    let (prices, warnings) = current(Some(dir.as_path()), NO_FETCH);
+    assert_eq!(prices.basis(), "bundled");
+    assert!(warnings.is_empty(), "{warnings:?}");
+}
+
+#[test]
+fn kept_prices_that_fail_the_checks_are_not_used() {
+    let dir = folder("bad");
+    std::fs::write(dir.join("prices.json"), "{}").expect("kept");
+    let (prices, warnings) = current(Some(dir.as_path()), NO_FETCH);
+    assert_eq!(prices.basis(), "bundled");
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0].starts_with("kept prices "), "{warnings:?}");
+    assert!(warnings[0].contains(" not used: "), "{warnings:?}");
+
+    // A folder in its place cannot be read.
+    let dir = folder("folder");
+    std::fs::create_dir(dir.join("prices.json")).expect("folder");
+    let (prices, warnings) = current(Some(dir.as_path()), NO_FETCH);
+    assert_eq!(prices.basis(), "bundled");
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+}
+
+#[test]
+fn days_show_as_the_report_writes_them() {
+    assert_eq!(shown(jiff::civil::date(2026, 11, 9)), "9 November 2026");
+    assert_eq!(shown(READ_ON), super::super::READ);
+}

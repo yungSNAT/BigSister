@@ -63,7 +63,7 @@ pub fn run(cli: &Cli, before: &str, after: &str) -> Result<String, String> {
         by_day: false,
         home: home.clone(),
         usd_per_mtok: cli.usd_per_mtok,
-        prices_file: prices.file().map(str::to_owned),
+        prices_source: prices.source(),
     };
     let mut a = measure(cli, &left, home.as_deref(), &prices, &programs, &opts)?;
     let b = measure(cli, &right, home.as_deref(), &prices, &programs, &opts)?;
@@ -204,10 +204,8 @@ fn measure(
     .collect();
     let basis = if cli.usd_per_mtok.is_some() {
         "usd_per_mtok"
-    } else if cli.prices.is_some() {
-        "prices_file"
     } else {
-        "bundled"
+        prices.basis()
     };
     Ok(Measured {
         snap: extract(&sections, exact_models, exact_bust_usd, exact_waste_usd),

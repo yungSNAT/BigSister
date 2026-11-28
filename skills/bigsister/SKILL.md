@@ -53,7 +53,7 @@ Fields ending `_tokens_est` are characters divided by 4; fields ending `_usd_est
 
 ## Privacy
 
-`bigsister` reads only local transcripts, makes no network calls and never prints message text, tool inputs or tool outputs. Output holds names, paths, counts, sizes and times; paths under the home folder start with `~`. Re-read file paths appear only with `--paths` and Git branch names only with `--by-branch`, so add those only when the user asks. Ask the user to read the output before sharing it.
+`bigsister` reads only local transcripts, makes no network call unless given `--prices-update` (one anonymous fetch of a public price file) and never prints message text, tool inputs or tool outputs. Output holds names, paths, counts, sizes and times; paths under the home folder start with `~`. Re-read file paths appear only with `--paths` and Git branch names only with `--by-branch`, so add those only when the user asks. Ask the user to read the output before sharing it.
 
 ## What it does not do
 

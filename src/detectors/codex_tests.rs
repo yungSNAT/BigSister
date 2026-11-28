@@ -91,7 +91,7 @@ const OPTS: Opts = Opts {
     by_day: false,
     home: None,
     usd_per_mtok: None,
-    prices_file: None,
+    prices_source: None,
 };
 
 /// A section's summary value under `key`, or null.

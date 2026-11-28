@@ -48,7 +48,7 @@ fn counted(dets: &[Box<dyn Detector>]) -> Value {
         by_day: false,
         home: None,
         usd_per_mtok: None,
-        prices_file: None,
+        prices_source: None,
     };
     dets[0].section(&opts).summary.swap_remove(0).1
 }

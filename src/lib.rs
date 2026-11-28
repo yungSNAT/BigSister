@@ -50,7 +50,7 @@ pub fn run(cli: &Cli) -> Result<String, String> {
         by_day: cli.by_day,
         home: home.clone(),
         usd_per_mtok: cli.usd_per_mtok,
-        prices_file: prices.file().map(str::to_owned),
+        prices_source: prices.source(),
     };
     let mut sections = build_sections(cli, &prices, &dets, &stats, &opts);
     if cli.command == cli::Command::All {
@@ -183,29 +183,40 @@ fn read_transcripts(
     Ok((scan::scan(&roots, since, prices, dets), skipped))
 }
 
-/// The bundled prices, or those of the price file `--prices` names.
+/// The prices of the price file `--prices` names; the bundled prices with
+/// `--usd-per-mtok`; else those `--prices-update` fetches or an earlier fetch kept, or the
+/// bundled prices, with a warning on standard error for each problem met.
 pub(crate) fn read_prices(cli: &Cli, home: Option<&str>) -> Result<prices::Prices, String> {
-    let Some(path) = &cli.prices else {
+    if let Some(path) = &cli.prices {
+        let shown = report::display_path(&path.display().to_string(), home);
+        let text = std::fs::read_to_string(path)
+            .map_err(|e| format!("cannot read price file {shown}: {e}"))?;
+        return prices::Prices::from_file(&text, &shown);
+    }
+    if cli.usd_per_mtok.is_some() {
         return Ok(prices::Prices::bundled());
-    };
-    let shown = report::display_path(&path.display().to_string(), home);
-    let text = std::fs::read_to_string(path)
-        .map_err(|e| format!("cannot read price file {shown}: {e}"))?;
-    prices::Prices::from_file(&text, &shown)
+    }
+    let (prices, warnings) = prices::update::current(
+        prices::update::cache_dir().as_deref(),
+        cli.prices_update.then_some(prices::update::curl),
+    );
+    for warning in warnings {
+        eprintln!("bigsister: {warning}");
+    }
+    Ok(prices)
 }
 
-/// Prices a section at `--usd-per-mtok`'s one rate, or names the price file in its note.
+/// Prices a section at `--usd-per-mtok`'s one rate, or names the prices in use in its note.
 pub(crate) fn price(cli: &Cli, prices: &prices::Prices, s: &mut report::Section) {
     let basis = if let Some(usd) = cli.usd_per_mtok {
         report::price(s, usd);
         "usd_per_mtok"
-    } else if cli.prices.is_some() {
-        for note in s.notes.iter_mut().filter(|n| *n == prices::NOTE) {
-            *note = prices.note();
-        }
-        "prices_file"
     } else {
-        "bundled"
+        let named = prices.note();
+        for note in s.notes.iter_mut().filter(|n| *n == prices::NOTE) {
+            note.clone_from(&named);
+        }
+        prices.basis()
     };
     let dollars = |c: &str| c.ends_with("_usd_est");
     if s.summary.iter().any(|(k, _)| dollars(k))

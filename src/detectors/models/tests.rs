@@ -13,7 +13,7 @@ fn days_list_latest_first_and_the_limit_keeps_the_latest() {
         by_day: true,
         home: None,
         usd_per_mtok: None,
-        prices_file: None,
+        prices_source: None,
     };
     let t = m.day_table(&opts);
     let days: Vec<&Value> = t.rows.iter().map(|r| &r[0]).collect();

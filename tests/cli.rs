@@ -49,7 +49,7 @@ fn run_env(args: &[&str], env: &[(&str, &Path)]) -> (i32, String, String) {
     )
     .expect("PATH");
     // An empty home folder, so that no default folder of the machine running the tests
-    // is read; a test can give its own.
+    // is read, kept prices included; a test can give its own.
     let home = Path::new(env!("CARGO_TARGET_TMPDIR")).join("home-empty");
     std::fs::create_dir_all(&home).expect("home folder");
     let out = Command::new(env!("CARGO_BIN_EXE_bigsister"))
@@ -57,6 +57,8 @@ fn run_env(args: &[&str], env: &[(&str, &Path)]) -> (i32, String, String) {
         .env("PATH", path)
         .env("HOME", &home)
         .env("USERPROFILE", &home)
+        .env("LOCALAPPDATA", &home)
+        .env_remove("XDG_CACHE_HOME")
         .envs(env.iter().copied())
         .current_dir(env!("CARGO_MANIFEST_DIR"))
         .output()
@@ -507,6 +509,122 @@ fn dollar_sections_name_the_basis_of_their_prices() {
     for section in ["pipes", "hooks"] {
         assert_eq!(basis(&all, section), Value::Null, "{section}");
     }
+}
+
+#[test]
+fn prices_update_does_not_go_with_a_price_file_or_a_rate() {
+    for other in [["--prices", "p.json"], ["--usd-per-mtok", "10"]] {
+        let (code, _, stderr) = run(&["models", "--prices-update", other[0], other[1]]);
+        assert_eq!(code, 2, "{stderr}");
+        assert!(stderr.contains("cannot be used with"), "{stderr}");
+    }
+}
+
+/// `--prices-update` through a stand-in `curl` first on `PATH`, which records its
+/// arguments and prints the bundled prices with Opus 5.5 at US$5, so no test touches
+/// the network.
+#[cfg(unix)]
+#[test]
+fn prices_update_fetches_checks_and_keeps_prices_for_later_runs() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("prices-update");
+    let _ = std::fs::remove_dir_all(&dir);
+    let bin = dir.join("bin");
+    std::fs::create_dir_all(&bin).expect("bin folder");
+    let curl = bin.join("curl");
+    std::fs::write(
+        &curl,
+        "#!/bin/sh\nprintf '%s\n' \"$@\" > \"${0%/*}/args.txt\"\nexec cat \"${0%/*}/prices.json\"\n",
+    )
+    .expect("stand-in curl");
+    std::fs::set_permissions(&curl, std::fs::Permissions::from_mode(0o755)).expect("execute bit");
+    let mut doc: Value =
+        serde_json::from_str(include_str!("../src/prices.json")).expect("bundled prices");
+    doc["claude-opus-5-5"]["input_cost_per_token"] = json!(5e-06);
+    let fetched = doc.to_string();
+    std::fs::write(bin.join("prices.json"), &fetched).expect("fetched prices");
+    let system = std::env::var_os("PATH").unwrap_or_default();
+    let path = PathBuf::from(
+        std::env::join_paths(
+            [bin.clone(), stubs().to_path_buf()]
+                .into_iter()
+                .chain(std::env::split_paths(&system)),
+        )
+        .expect("PATH"),
+    );
+    let cache = dir.join("cache");
+    let home = dir.join("home");
+    let report = |extra: &[&str], env: &[(&str, &Path)]| {
+        let mut args = vec![
+            "cache",
+            "--claude-root",
+            CACHE,
+            "--agent",
+            "claude",
+            "--since",
+            SINCE,
+            "--json",
+        ];
+        args.extend_from_slice(extra);
+        let (code, stdout, stderr) = run_env(&args, env);
+        assert_eq!(code, 0, "stderr: {stderr}");
+        let doc: Value = serde_json::from_str(&stdout).expect("valid JSON");
+        let first = find(
+            rows(&doc, "cache", 0),
+            &[("scope", json!("main")), ("cause", json!("first reply"))],
+        );
+        (
+            first["write_usd_est"].clone(),
+            doc["detectors"]["cache"]["summary"]["usd_basis"].clone(),
+            doc["detectors"]["cache"]["notes"].to_string(),
+            stderr,
+        )
+    };
+    let env = [
+        ("PATH", path.as_path()),
+        ("XDG_CACHE_HOME", cache.as_path()),
+    ];
+
+    // Opus 5.5 at US$5 instead of US$4 makes the first reply's US$5 of writes US$6.25.
+    let (usd, basis, notes, stderr) = report(&["--prices-update"], &env);
+    assert_eq!((usd, basis), (json!(6.25), json!("prices_update")));
+    assert!(notes.contains("prices fetched from https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json on "), "{notes}");
+    assert_eq!(stderr, "");
+    let kept = cache.join("bigsister").join("prices.json");
+    assert_eq!(std::fs::read_to_string(&kept).expect("kept"), fetched);
+    let args = std::fs::read_to_string(bin.join("args.txt")).expect("curl's arguments");
+    assert!(args.starts_with("-q\n"), "{args}");
+    assert!(
+        args.contains("--proto\n=https\n--proto-redir\n=https\n"),
+        "{args}"
+    );
+
+    // Later runs use the kept prices without fetching, and a failed fetch keeps them.
+    std::fs::remove_file(bin.join("prices.json")).expect("fetch fails from now on");
+    std::fs::remove_file(bin.join("args.txt")).expect("arguments cleared");
+    let (usd, basis, _, stderr) = report(&[], &env);
+    assert_eq!(
+        (usd, basis, stderr),
+        (json!(6.25), json!("prices_update"), String::new())
+    );
+    assert!(!bin.join("args.txt").exists(), "no fetch without the flag");
+    let (usd, basis, _, stderr) = report(&["--prices-update"], &env);
+    assert_eq!((usd, basis), (json!(6.25), json!("prices_update")));
+    assert_eq!(
+        stderr,
+        "bigsister: --prices-update failed: curl failed (exit status: 1); using the prices an earlier fetch kept\n"
+    );
+    assert_eq!(std::fs::read_to_string(&kept).expect("kept"), fetched);
+
+    // With nothing kept (here under ~/.cache), a failed fetch uses the bundled prices.
+    std::fs::create_dir_all(&home).expect("home folder");
+    let env = [("PATH", path.as_path()), ("HOME", home.as_path())];
+    let (usd, basis, _, stderr) = report(&["--prices-update"], &env);
+    assert_eq!((usd, basis), (json!(5.0), json!("bundled")));
+    assert_eq!(
+        stderr,
+        "bigsister: --prices-update failed: curl failed (exit status: 1); using the bundled prices\n"
+    );
 }
 
 #[test]

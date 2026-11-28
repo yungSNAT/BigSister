@@ -1,5 +1,6 @@
-//! Published prices for uncached input: a table bundled with the release, or a price
-//! file the user gives with `--prices`. Neither makes a network call.
+//! Published prices for uncached input: a table bundled with the release, a price file
+//! the user gives with `--prices`, or prices `--prices-update` fetched and kept (see
+//! [`update`]). Only `--prices-update` makes a network call.
 //!
 //! A price file is a JSON object keyed by the exact model id a transcript records:
 //! Claude Code's `message.model`, Codex's `turn_context` `model`. Each value is an object
@@ -15,6 +16,8 @@ use std::fmt;
 use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::Value;
 use serde_json::value::RawValue;
+
+pub mod update;
 
 /// When the bundled prices were read from Anthropic's and OpenAI's pricing pages.
 pub const READ: &str = "24 November 2026";
@@ -39,12 +42,21 @@ struct Price {
     above: Vec<(u64, f64)>,
 }
 
-/// The prices in use: the bundled ones, or a price file's.
+/// The prices in use: the bundled ones, a price file's or fetched ones.
 #[derive(Debug)]
 pub struct Prices {
     models: HashMap<String, Price>,
-    /// The price file as the report shows it, when one was given.
-    file: Option<String>,
+    source: Source,
+}
+
+/// Where the prices in use came from.
+#[derive(Debug, PartialEq)]
+enum Source {
+    Bundled,
+    /// The price file given with `--prices`, as the report shows it.
+    File(String),
+    /// Fetched with `--prices-update`, on this day (UTC), as the report shows it.
+    Fetched(String),
 }
 
 impl Prices {
@@ -56,7 +68,7 @@ impl Prices {
     pub fn bundled() -> Self {
         Self {
             models: parse(BUNDLED).expect("the bundled prices parse"),
-            file: None,
+            source: Source::Bundled,
         }
     }
 
@@ -69,7 +81,7 @@ impl Prices {
         let models = parse(text).map_err(|e| format!("price file {shown}: {e}"))?;
         Ok(Self {
             models,
-            file: Some(shown.to_owned()),
+            source: Source::File(shown.to_owned()),
         })
     }
 
@@ -98,21 +110,43 @@ impl Prices {
         self.models.get(model).map(|p| p.usd_per_mtok)
     }
 
-    /// The price file as the report shows it, when one was given.
+    /// The prices in use as the report names them, unless they are the bundled ones.
     #[must_use]
-    pub fn file(&self) -> Option<&str> {
-        self.file.as_deref()
+    pub fn source(&self) -> Option<String> {
+        match &self.source {
+            Source::Bundled => None,
+            Source::File(file) => Some(format!("the price file {file}, given with --prices")),
+            Source::Fetched(day) => Some(format!(
+                "prices fetched from {} on {day} with --prices-update",
+                update::URL
+            )),
+        }
+    }
+
+    /// The `usd_basis` of a section priced at each model's price.
+    #[must_use]
+    pub fn basis(&self) -> &'static str {
+        match self.source {
+            Source::Bundled => "bundled",
+            Source::File(_) => "prices_file",
+            Source::Fetched(_) => "prices_update",
+        }
     }
 
     /// The note of each section whose estimates are priced at each model's price.
     #[must_use]
     pub fn note(&self) -> String {
-        match &self.file {
-            None => NOTE.to_owned(),
-            Some(file) => format!(
-                "Dollars (usd est) price the characters of each estimate, divided by 4, once as uncached input at the price of the model whose reply read them in the price file {file}, given with --prices: an illustration, not a bill. Cached re-sends cost less and text kept in context costs again in later turns. Unpriced tokens est are those read by a model the file gives no price, by a model priced by prompt size whose prompt size is not recorded, or by no reply, and add no dollars."
-            ),
-        }
+        let Some(source) = self.source() else {
+            return NOTE.to_owned();
+        };
+        let lacking = if matches!(self.source, Source::File(_)) {
+            "the file gives no price"
+        } else {
+            "those prices leave out"
+        };
+        format!(
+            "Dollars (usd est) price the characters of each estimate, divided by 4, once as uncached input at the price of the model whose reply read them in {source}: an illustration, not a bill. Cached re-sends cost less and text kept in context costs again in later turns. Unpriced tokens est are those read by a model {lacking}, by a model priced by prompt size whose prompt size is not recorded, or by no reply, and add no dollars."
+        )
     }
 }
 

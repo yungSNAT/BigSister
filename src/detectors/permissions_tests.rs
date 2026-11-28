@@ -22,7 +22,7 @@ fn run(lines: &[(bool, String)]) -> Section {
         by_day: false,
         home: None,
         usd_per_mtok: None,
-        prices_file: None,
+        prices_source: None,
     })
 }
 
