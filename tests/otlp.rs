@@ -321,6 +321,7 @@ fn assert_mixed_memory_replies(files: &[Memory], since: &str, expected: u64) {
         paths: false,
         by_branch: false,
         by_day: false,
+        by_folder: false,
         home: None,
         usd_per_mtok: None,
         prices_source: None,

@@ -9,7 +9,7 @@ use serde_json::{Map, Value, json};
 use crate::scan::RootStats;
 
 /// Options that shape a detector's report.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct Opts {
     pub limit: usize,
     pub paths: bool,
@@ -17,6 +17,8 @@ pub struct Opts {
     pub by_branch: bool,
     /// Whether `models` also gives a table by local day.
     pub by_day: bool,
+    /// Whether `models` also gives a table by transcript folder.
+    pub by_folder: bool,
     /// The home folder with forward slashes, shown as `~`; compared case-insensitively.
     pub home: Option<String>,
     /// The rate given with `--usd-per-mtok`, for measured tokens a section prices itself.
