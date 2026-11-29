@@ -561,6 +561,27 @@ fn the_sample_gives_one_folder_row_in_text_json_and_csv() {
     );
 }
 
+/// Codex's default archive folder is checked with the other folders, so one that links
+/// to `sessions` is refused rather than read twice.
+#[cfg(unix)]
+#[test]
+fn a_default_codex_archive_linked_to_sessions_is_refused() {
+    let home = Path::new(env!("CARGO_TARGET_TMPDIR")).join("home-archive-link");
+    let _ = std::fs::remove_dir_all(&home);
+    let sessions = home.join(".codex/sessions");
+    std::fs::create_dir_all(&sessions).expect("sessions");
+    std::os::unix::fs::symlink(&sessions, home.join(".codex/archived_sessions")).expect("link");
+    let (code, _, stderr) = run_env(
+        &["polls", "--agent", "codex", "--since", SINCE],
+        &[("HOME", &home), ("USERPROFILE", &home)],
+    );
+    assert_eq!(code, 1, "{stderr}");
+    assert!(
+        stderr.contains("codex transcript folders overlap: "),
+        "{stderr}"
+    );
+}
+
 /// A folder given twice, or one inside another of the same agent, would count its
 /// transcripts twice, so the run is refused; folders of different agents may nest.
 #[test]
