@@ -41,36 +41,36 @@ pub struct Cli {
     #[arg(long, global = true, value_enum, default_value_t = AgentChoice::All)]
     pub agent: AgentChoice,
 
-    /// Claude Code transcript folder [default: ~/.claude/projects]
+    /// Claude Code transcript folder, repeatable [default: ~/.claude/projects]
     #[arg(long, global = true, value_name = "DIR")]
-    pub claude_root: Option<PathBuf>,
+    pub claude_root: Vec<PathBuf>,
 
-    /// Codex transcript folder [default: ~/.codex/sessions and ~/.codex/archived_sessions]
+    /// Codex transcript folder, repeatable [default: ~/.codex/sessions and ~/.codex/archived_sessions]
     #[arg(long, global = true, value_name = "DIR")]
-    pub codex_root: Option<PathBuf>,
+    pub codex_root: Vec<PathBuf>,
 
-    /// pi session folder [default: ~/.pi/agent/sessions]
+    /// pi session folder, repeatable [default: ~/.pi/agent/sessions]
     #[arg(long, global = true, value_name = "DIR")]
-    pub pi_root: Option<PathBuf>,
+    pub pi_root: Vec<PathBuf>,
 
-    /// OpenCode data folder, holding opencode.db [default: ~/.local/share/opencode]
+    /// OpenCode data folder, holding opencode.db, repeatable [default: ~/.local/share/opencode]
     #[arg(long, global = true, value_name = "DIR")]
-    pub opencode_root: Option<PathBuf>,
+    pub opencode_root: Vec<PathBuf>,
 
-    /// Gemini CLI session folder [default: ~/.gemini/tmp]
+    /// Gemini CLI session folder, repeatable [default: ~/.gemini/tmp]
     #[arg(long, global = true, value_name = "DIR")]
-    pub gemini_root: Option<PathBuf>,
+    pub gemini_root: Vec<PathBuf>,
 
-    /// Qwen Code session folder [default: ~/.qwen/projects]
+    /// Qwen Code session folder, repeatable [default: ~/.qwen/projects]
     #[arg(long, global = true, value_name = "DIR")]
-    pub qwen_root: Option<PathBuf>,
+    pub qwen_root: Vec<PathBuf>,
 
-    /// Antigravity conversation folder [default: ~/.gemini/antigravity/brain]
+    /// Antigravity conversation folder, repeatable [default: ~/.gemini/antigravity/brain]
     #[arg(long, global = true, value_name = "DIR")]
-    pub antigravity_root: Option<PathBuf>,
-    /// Folder of OTLP/JSON trace files holding GenAI spans (*.json, *.jsonl, *.jsonl.zst); read only when given. A session also read from transcripts counts twice
+    pub antigravity_root: Vec<PathBuf>,
+    /// Folder of OTLP/JSON trace files holding GenAI spans (*.json, *.jsonl, *.jsonl.zst), repeatable; read only when given. A session also read from transcripts counts twice
     #[arg(long, global = true, value_name = "DIR")]
-    pub otlp_root: Option<PathBuf>,
+    pub otlp_root: Vec<PathBuf>,
 
     /// Print one JSON object instead of tables
     #[arg(long, global = true)]
@@ -95,6 +95,10 @@ pub struct Cli {
     /// Also give input-side cost by the local day of each reply (models only)
     #[arg(long, global = true)]
     pub by_day: bool,
+
+    /// Also give input-side cost by transcript folder, such as one Claude config folder for each account (models only)
+    #[arg(long, global = true)]
+    pub by_folder: bool,
 
     /// Price every token estimate, and cache writes at their write multipliers, at this one rate in US dollars per million tokens, instead of each model's price (above 0, up to 1000)
     #[arg(long, global = true, value_name = "USD", value_parser = parse_usd_per_mtok)]

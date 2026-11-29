@@ -11,6 +11,7 @@ fn days_list_latest_first_and_the_limit_keeps_the_latest() {
         paths: false,
         by_branch: false,
         by_day: true,
+        by_folder: false,
         home: None,
         usd_per_mtok: None,
         prices_source: None,

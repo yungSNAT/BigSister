@@ -133,6 +133,9 @@ pub struct Models {
     branches: BTreeMap<String, Group>,
     /// By the local day of the reply's time, `YYYY-MM-DD`.
     days: BTreeMap<String, Group>,
+    /// By transcript folder, with its agent, in the order read: replies count under the
+    /// last.
+    folders: Vec<(Agent, std::path::PathBuf, Group)>,
     /// By main session id, the highest base input price of its replies' models in the
     /// window.
     parents: HashMap<String, f64>,
@@ -238,6 +241,11 @@ impl Detector for Models {
 
     fn prefilter(&self) -> Option<crate::scan::Prefilter> {
         Some(crate::scan::Prefilter::Exact(models_wants))
+    }
+
+    fn root(&mut self, agent: Agent, root: &std::path::Path) {
+        self.folders
+            .push((agent, root.to_path_buf(), Group::default()));
     }
 
     fn begin(&mut self, _s: &Session) {

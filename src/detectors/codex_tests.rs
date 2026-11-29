@@ -89,6 +89,7 @@ const OPTS: Opts = Opts {
     paths: false,
     by_branch: false,
     by_day: false,
+    by_folder: false,
     home: None,
     usd_per_mtok: None,
     prices_source: None,

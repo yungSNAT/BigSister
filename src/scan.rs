@@ -114,6 +114,9 @@ pub trait Detector {
     fn prefilter(&self) -> Option<Prefilter> {
         None
     }
+    /// The folder whose transcripts come next, of `agent`, as the report shows it
+    /// unshortened; called before each folder a detector reads.
+    fn root(&mut self, _agent: Agent, _root: &Path) {}
     fn begin(&mut self, _s: &Session) {}
     /// A pi session continues from an earlier entry than the last: the state of the path
     /// left behind is dropped, and the path to the branch point is replayed as copies.
@@ -293,6 +296,9 @@ fn scan_roots(
         if active.is_empty() {
             continue;
         }
+        for &i in &active {
+            dets[i].root(*agent, root);
+        }
         let mut st = RootStats::new(*agent, root.clone());
         if *agent == Agent::OpenCode {
             scan_opencode(root, &window, dets, &active, &mut st, &mut earlier);
@@ -403,6 +409,9 @@ fn scan_memory_files(
             .collect();
         if active.is_empty() {
             continue;
+        }
+        for &i in &active {
+            dets[i].root(agent, Path::new(root));
         }
         let mut st = RootStats::new(agent, PathBuf::from(root));
         // In the order `scan` reads a folder's files.

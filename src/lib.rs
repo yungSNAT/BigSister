@@ -48,6 +48,7 @@ pub fn run(cli: &Cli) -> Result<String, String> {
         paths: cli.paths,
         by_branch: cli.by_branch,
         by_day: cli.by_day,
+        by_folder: cli.by_folder,
         home: home.clone(),
         usd_per_mtok: cli.usd_per_mtok,
         prices_source: prices.source(),
@@ -176,7 +177,7 @@ fn read_transcripts(
             Vec::new(),
         ));
     }
-    if cli.agent == AgentChoice::Otlp && cli.otlp_root.is_none() {
+    if cli.agent == AgentChoice::Otlp && cli.otlp_root.is_empty() {
         return Err("--agent otlp reads only the folder --otlp-root gives".to_owned());
     }
     let (roots, skipped) = resolve_roots(cli, &read, home)?;
@@ -272,25 +273,21 @@ pub(crate) fn chosen(cli: &Cli) -> Option<Agent> {
     }
 }
 
-/// Each agent, the folder its option gives and its usual folder under the home folder.
-fn candidates(cli: &Cli) -> [(Agent, Option<PathBuf>, &'static str); 8] {
+/// Each agent, the folders its option gives and its usual folder under the home folder.
+fn candidates(cli: &Cli) -> [(Agent, &[PathBuf], &'static str); 8] {
     [
-        (Agent::Claude, cli.claude_root.clone(), ".claude/projects"),
-        (Agent::Codex, cli.codex_root.clone(), ".codex/sessions"),
-        (Agent::Pi, cli.pi_root.clone(), ".pi/agent/sessions"),
-        (
-            Agent::OpenCode,
-            cli.opencode_root.clone(),
-            ".local/share/opencode",
-        ),
-        (Agent::Gemini, cli.gemini_root.clone(), ".gemini/tmp"),
-        (Agent::Qwen, cli.qwen_root.clone(), ".qwen/projects"),
+        (Agent::Claude, &cli.claude_root, ".claude/projects"),
+        (Agent::Codex, &cli.codex_root, ".codex/sessions"),
+        (Agent::Pi, &cli.pi_root, ".pi/agent/sessions"),
+        (Agent::OpenCode, &cli.opencode_root, ".local/share/opencode"),
+        (Agent::Gemini, &cli.gemini_root, ".gemini/tmp"),
+        (Agent::Qwen, &cli.qwen_root, ".qwen/projects"),
         (
             Agent::Antigravity,
-            cli.antigravity_root.clone(),
+            &cli.antigravity_root,
             ".gemini/antigravity/brain",
         ),
-        (Agent::Otlp, cli.otlp_root.clone(), ""),
+        (Agent::Otlp, &cli.otlp_root, ""),
     ]
 }
 
@@ -309,26 +306,31 @@ pub(crate) fn resolve_roots(
         if !wanted(agent) {
             continue;
         }
-        let given = explicit.is_some();
-        let path = match explicit {
-            Some(p) => p,
+        let given = !explicit.is_empty();
+        let paths = if given {
+            explicit.to_vec()
+        } else if agent == Agent::Otlp {
             // OTLP files have no usual folder: they are read only from one given.
-            None if agent == Agent::Otlp => continue,
-            None => PathBuf::from(home.ok_or("cannot find the home folder")?).join(default),
-        };
-        let Some(problem) = folder_problem(&path) else {
-            roots.push((agent, path));
             continue;
+        } else {
+            vec![PathBuf::from(home.ok_or("cannot find the home folder")?).join(default)]
         };
-        let shown = report::display_path(&path.display().to_string(), home);
-        let message = format!("{} transcript folder {problem}: {shown}", agent.name());
-        if given || cli.agent != AgentChoice::All {
-            return Err(message);
+        for path in paths {
+            let Some(problem) = folder_problem(&path) else {
+                roots.push((agent, path));
+                continue;
+            };
+            let shown = report::display_path(&path.display().to_string(), home);
+            let message = format!("{} transcript folder {problem}: {shown}", agent.name());
+            if given || cli.agent != AgentChoice::All {
+                return Err(message);
+            }
+            skipped.push(message);
         }
-        skipped.push(message);
     }
+    overlap(&roots, home)?;
     if wanted(Agent::Codex)
-        && cli.codex_root.is_none()
+        && cli.codex_root.is_empty()
         && let Some(h) = home
     {
         add_codex_archive(h, &mut roots, &mut skipped);
@@ -342,6 +344,30 @@ pub(crate) fn resolve_roots(
         ));
     }
     Ok((roots, skipped))
+}
+
+/// Refuses 2 folders of one agent when one is the other or inside it, as their
+/// transcripts would count twice.
+fn overlap(roots: &[(Agent, PathBuf)], home: Option<&str>) -> Result<(), String> {
+    // Compared as the file system resolves them, so `a/../a` or a link is the folder itself.
+    let real: Vec<PathBuf> = roots
+        .iter()
+        .map(|(_, path)| std::fs::canonicalize(path).unwrap_or_else(|_| path.clone()))
+        .collect();
+    for (i, (agent, a)) in roots.iter().enumerate() {
+        for (j, (other, b)) in roots.iter().enumerate().skip(i + 1) {
+            if agent == other && (real[i].starts_with(&real[j]) || real[j].starts_with(&real[i])) {
+                let shown = |p: &PathBuf| report::display_path(&p.display().to_string(), home);
+                return Err(format!(
+                    "{} transcript folders overlap: {} and {}",
+                    agent.name(),
+                    shown(a),
+                    shown(b)
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Why a transcript folder cannot be scanned, if it cannot.

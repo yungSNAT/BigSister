@@ -166,7 +166,7 @@ bigsister context --sample
 | `--since` | `7d` | Start of the window: `Nd`, `Nh`, a date (local midnight) or an RFC 3339 time |
 | `--sample` | off | Read the sample transcripts built into `bigsister` instead of your folders, from 2026-11-01; not with `--since` or a folder option |
 | `--agent` | `all` | `claude`, `codex`, `pi`, `opencode`, `gemini`, `qwen`, `antigravity`, `otlp` or `all` |
-| `--claude-root DIR` | `~/.claude/projects` | Claude Code transcript folder |
+| `--claude-root DIR` | `~/.claude/projects` | Claude Code transcript folder; give it once for each folder to read, such as each account's config folder |
 | `--codex-root DIR` | `~/.codex/sessions` and `~/.codex/archived_sessions` | Codex transcript folder; a given folder replaces both |
 | `--pi-root DIR` | `~/.pi/agent/sessions` | pi session folder |
 | `--opencode-root DIR` | `~/.local/share/opencode` | OpenCode data folder, holding `opencode.db` |
@@ -180,9 +180,12 @@ bigsister context --sample
 | `--paths` | off | List the most re-read file paths |
 | `--by-branch` | off | Add a `models` table of input-side cost by the Git branch each reply records; off by default, as branch names can be private |
 | `--by-day` | off | Add a `models` table of input-side cost by the local day of each reply, latest first, so `--limit` keeps the latest days |
+| `--by-folder` | off | Add a `models` table of input-side cost by transcript folder, so 2 Claude config folders signed in to 2 accounts show apart; `bigsister` reads no account name, email or id |
 | `--usd-per-mtok USD` | off | Price every token estimate, and `cache`'s write tokens at its write multipliers, at this one rate in US dollars per million tokens, instead of each model's price (above 0, up to 1000) |
 | `--prices FILE` | the bundled prices | Price token estimates from this price file instead; not with `--usd-per-mtok` |
 | `--prices-update` | off | Fetch current prices, check them and keep them for later runs (below); not with `--prices` or `--usd-per-mtok` |
+
+Each folder option can be given more than once. Two folders of one agent where one is the other or inside it are refused, as their transcripts would count twice.
 
 To let a coding agent answer plain-language questions such as 'where did my usage go' or 'is my cache expiring' from this report, give it the skill in [`skills/bigsister/SKILL.md`](skills/bigsister/SKILL.md).
 
@@ -208,6 +211,8 @@ Exit codes: 0 success, 1 a runtime error such as a missing transcript folder or 
 ## Privacy
 
 Output holds tool, skill and MCP server names, model ids, reasoning effort labels, subagent types, compaction triggers, OTLP operation names, permission decision sources, reasons, rule sources and auto mode categories (as Claude Code's known values only), instruction file paths, hook names and labels, attachment types, entry points, command verb classes, the scanned folders, counts, sizes and times. Paths under your home folder start with `~`. Re-read file paths appear only with `--paths`, and Git branch names only with `--by-branch`. OpenCode's database also holds account tokens and credentials: `bigsister` reads a copy of it in memory, SQLite refuses it a read of any table but `session`, `message` and `part`, and it takes no lock and opens, writes and creates no file beside the database. From OpenCode's first write after it starts until its write-ahead log is emptied, as on a clean stop, the log holds records and the database counts as unreadable: the report says why beside the count, and the remedy is to quit OpenCode and run again. A killed OpenCode leaves the database unreadable until it next starts and stops cleanly. A tool or skill name, model id, effort label, subagent type, compaction trigger or OTLP operation name that is not letters, digits and `_`, `-`, `.` or `:` prints as `(other)`, as does a Git branch unless each of its `/`-separated parts is. A verb class or hook label prints only the name of a program found on your machine (a common command, a common PowerShell cmdlet, a program on `PATH` or an existing script); anything else prints as `(other)`, so labels can differ between machines. A script written as a network share path, such as `\\host\share\run.ps1`, is never looked up on disk, because the lookup would contact that host; only its file name is checked. A path your system maps to a network location, such as a drive letter mapped to a share or an automounted folder, is looked up like a local path. Read the output before you share it.
+
+`--by-folder` names each transcript folder as the report's list of folders already does; it reads nothing more.
 
 Nothing is fetched unless you pass `--prices-update`. With it, `bigsister` runs `curl` once, without a shell and with fixed arguments, for an anonymous HTTPS GET of `https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json`, following at most 2 redirects, each to an HTTPS address. Each request carries the User-Agent `bigsister/<version>` and curl's `Accept: */*`, and nothing about your transcripts, folders, models, account or machine; no cookie or other header is added, and `curl` reads no config file. The server sees your IP address, as for any download. If your environment sets a proxy, `curl` goes through it: the proxy sees your IP address and the address fetched, the server sees the proxy's, and any credentials in the proxy setting go to the proxy. `curl` also follows your environment's other settings for it, such as `NO_PROXY` and, outside Windows, the CA certificate settings `CURL_CA_BUNDLE`, `SSL_CERT_FILE` and `SSL_CERT_DIR` (Windows' `curl.exe` uses Schannel, which ignores them); whatever file a changed CA setting lets through must still pass every check above. On Windows `bigsister` runs `curl.exe` from the System32 folder, never from `PATH` or the current folder; elsewhere it runs the first `curl` in an absolute folder on `PATH`, skipping empty, `.` and other relative entries, which would search the current folder, and when there is none the fetch fails with the warning 'curl not found'.
 

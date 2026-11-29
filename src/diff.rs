@@ -58,12 +58,10 @@ pub fn run(cli: &Cli, before: &str, after: &str) -> Result<String, String> {
     let programs = Rc::new(Programs::from_env());
     let opts = Opts {
         limit: usize::MAX,
-        paths: false,
-        by_branch: false,
-        by_day: false,
         home: home.clone(),
         usd_per_mtok: cli.usd_per_mtok,
         prices_source: prices.source(),
+        ..Opts::default()
     };
     let mut a = measure(cli, &left, home.as_deref(), &prices, &programs, &opts)?;
     let b = measure(cli, &right, home.as_deref(), &prices, &programs, &opts)?;

@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use super::*;
 use crate::detectors::cache::input_price;
 use crate::prices::Prices;
-use crate::report::{Opts, Table};
+use crate::report::{Opts, Table, display_path};
 use crate::scan::Session;
 
 /// The section's notes.
@@ -21,6 +21,9 @@ pub(super) fn notes(opts: &Opts, has_otlp_dropped: bool) -> Vec<String> {
     ];
     if opts.by_branch {
         notes.push(format!("By Git branch (--by-branch) groups the same replies by the gitBranch Claude Code records on each reply, the branch checked out in its working folder when it was written, not the branch its work was later merged to; {NONE} marks a reply that records none, an empty one or one that is not text, and (other) a branch whose name holds characters other than letters, digits and _, -, ., : or / between non-empty parts, or is over 128 characters long. Its dollars are the same estimate as above, rounded to cents in each row, so its total can differ from the first table's by a few cents."));
+    }
+    if opts.by_folder {
+        notes.push("By transcript folder (--by-folder) groups the same replies by the folder each was read from, as the report lists its roots: one row for each folder a --claude-root or --otlp-root gives, or the default folder, so Claude config folders signed in to different accounts can be told apart. bigsister reads no account name, email or id: a folder that 2 accounts used in turn is one row. Its dollars are the same estimate as above, rounded to cents in each row.".to_owned());
     }
     if opts.by_day {
         notes.push(format!("By local day (--by-day) groups the same replies by the day of each reply's recorded time in this machine's time zone (UTC when it cannot be found), latest first, so --limit keeps the latest days; {NONE} marks a reply whose time does not read. Its dollars are the same estimate as above, rounded to cents in each row."));
@@ -88,6 +91,9 @@ impl Models {
             .or_default()
             .add(reply, weighted, price);
         self.add_by_branch_and_day(v, reply, weighted, price);
+        if let Some((_, _, folder)) = self.folders.last_mut() {
+            folder.add(reply, weighted, price);
+        }
         if price.is_none() {
             let tokens = reply.input.saturating_add(u.write).saturating_add(u.read);
             self.unpriced_tokens = self.unpriced_tokens.saturating_add(tokens);
@@ -124,12 +130,14 @@ impl Models {
             .add(reply, weighted, price);
     }
 
-    /// The first table, then optional branch, day and excluded OTLP operation tables.
+    /// The first table, then optional branch, day, folder and excluded OTLP operation
+    /// tables.
     pub(super) fn tables(&self, opts: &Opts) -> Vec<Table> {
         [
             Some(self.table(opts)),
             opts.by_branch.then(|| self.branch_table(opts)),
             opts.by_day.then(|| self.day_table(opts)),
+            opts.by_folder.then(|| self.folder_table(opts)),
             (!self.otlp_dropped.is_empty()).then(|| self.otlp_dropped_table(opts)),
         ]
         .into_iter()
@@ -166,6 +174,7 @@ impl Models {
             groups: BTreeMap::new(),
             branches: BTreeMap::new(),
             days: BTreeMap::new(),
+            folders: Vec::new(),
             parents: HashMap::new(),
             unsure: HashSet::new(),
             subs: Vec::new(),
@@ -316,6 +325,21 @@ impl Models {
         group_table(
             "By Git branch, most input dollars first",
             &["branch"],
+            groups,
+            opts,
+        )
+    }
+
+    /// The table by transcript folder, shown as the report shows its roots, most input
+    /// dollars first.
+    fn folder_table(&self, opts: &Opts) -> Table {
+        let groups = self.folders.iter().map(|(agent, root, g)| {
+            let shown = display_path(&root.display().to_string(), opts.home.as_deref());
+            (vec![json!(agent.name()), json!(shown)], g)
+        });
+        group_table(
+            "By transcript folder, most input dollars first",
+            &["agent", "folder"],
             groups,
             opts,
         )
