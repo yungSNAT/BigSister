@@ -180,7 +180,7 @@ bigsister context --sample
 | `--paths` | off | List the most re-read file paths |
 | `--by-branch` | off | Add a `models` table of input-side cost by the Git branch each reply records; off by default, as branch names can be private |
 | `--by-day` | off | Add a `models` table of input-side cost by the local day of each reply, latest first, so `--limit` keeps the latest days |
-| `--by-folder` | off | Add a `models` table of input-side cost by transcript folder, so 2 Claude config folders signed in to 2 accounts show apart; `bigsister` reads no account name, email or id |
+| `--by-folder` | off | Add a `models` table of input-side cost by transcript folder, so 2 Claude config folders signed in to 2 accounts show apart; each reply counts under the one folder where `models` counts it (an OTLP export of a Claude reply under the Claude folder), so the rows add up to the `models` table; `bigsister` reads no account name, email or id |
 | `--usd-per-mtok USD` | off | Price every token estimate, and `cache`'s write tokens at its write multipliers, at this one rate in US dollars per million tokens, instead of each model's price (above 0, up to 1000) |
 | `--prices FILE` | the bundled prices | Price token estimates from this price file instead; not with `--usd-per-mtok` |
 | `--prices-update` | off | Fetch current prices, check them and keep them for later runs (below); not with `--prices` or `--usd-per-mtok` |

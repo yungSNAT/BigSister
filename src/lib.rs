@@ -328,13 +328,13 @@ pub(crate) fn resolve_roots(
             skipped.push(message);
         }
     }
-    overlap(&roots, home)?;
     if wanted(Agent::Codex)
         && cli.codex_root.is_empty()
         && let Some(h) = home
     {
         add_codex_archive(h, &mut roots, &mut skipped);
     }
+    overlap(&roots, home)?;
     // With no folder tried, as for `hooks --agent codex`, each section notes that
     // none of its transcripts were scanned.
     if roots.is_empty() && !skipped.is_empty() {
