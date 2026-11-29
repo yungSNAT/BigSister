@@ -203,14 +203,8 @@ fn price(model: &str, entry: &Value, written: &RawValue) -> Result<Option<Price>
     let entry = entry
         .as_object()
         .ok_or_else(|| format!("{model}: not a JSON object"))?;
-    // serde counts the line and column from the entry's start, not the file's: cut them.
-    serde_json::from_str::<UniqueKeys>(written.get()).map_err(|e| {
-        let e = e.to_string();
-        format!(
-            "{model}: {}",
-            e.rsplit_once(" at line ").map_or(e.as_str(), |(e, _)| e)
-        )
-    })?;
+    serde_json::from_str::<UniqueKeys>(written.get())
+        .map_err(|e| format!("{model}: {}", unplaced(&e)))?;
     let written: HashMap<String, Box<RawValue>> =
         serde_json::from_str(written.get()).map_err(|e| e.to_string())?;
     let mut base = None;
@@ -266,6 +260,15 @@ fn too_small(written: &str) -> bool {
         && written
             .parse::<f64>()
             .is_ok_and(|n| n.abs() < f64::MIN_POSITIVE)
+}
+
+/// `e`'s message without its line and column, which serde counts from the start of the
+/// text it parsed, here one entry, not the file.
+fn unplaced(e: &serde_json::Error) -> String {
+    let e = e.to_string();
+    e.rsplit_once(" at line ")
+        .map_or(e.as_str(), |(message, _)| message)
+        .to_owned()
 }
 
 /// A JSON value none of whose objects repeats a key; with `false`, only its own keys are
