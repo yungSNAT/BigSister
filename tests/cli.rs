@@ -664,6 +664,51 @@ fn a_warning_never_prints_the_price_file_s_control_characters() {
     assert!(!stderr.trim_end().contains(char::is_control), "{stderr:?}");
 }
 
+/// The environment that gives `bigsister` its own home folder `home`, and the path from
+/// `home` of the file in which it keeps fetched prices on this platform.
+fn own_home(home: &Path) -> (Vec<(&'static str, PathBuf)>, &'static str) {
+    let kept = if cfg!(windows) {
+        "AppData/Local/bigsister/prices.json"
+    } else if cfg!(target_os = "macos") {
+        "Library/Caches/bigsister/prices.json"
+    } else {
+        ".cache/bigsister/prices.json"
+    };
+    let env = vec![
+        ("HOME", home.to_path_buf()),
+        ("USERPROFILE", home.to_path_buf()),
+        ("LOCALAPPDATA", home.join("AppData/Local")),
+        ("XDG_CACHE_HOME", home.join(".cache")),
+    ];
+    (env, kept)
+}
+
+/// A warning quoting a kept file shows the file's path from `~`, puts no bidirectional
+/// or invisible format character on the terminal and stops after 300 characters.
+#[test]
+fn a_kept_file_s_warning_is_short_shows_no_format_character_and_starts_from_home() {
+    let home = Path::new(env!("CARGO_TARGET_TMPDIR")).join("prices-warning");
+    let _ = std::fs::remove_dir_all(&home);
+    let (env, kept) = own_home(&home);
+    let file = home.join(kept);
+    std::fs::create_dir_all(file.parent().expect("cache folder")).expect("cache folder");
+    let env: Vec<_> = env.iter().map(|(k, v)| (*k, v.as_path())).collect();
+    let warning = |text: &str| {
+        std::fs::write(&file, text).expect("kept prices");
+        let (code, _, stderr) = run_env(&MODELS_ARGS, &env);
+        assert_eq!(code, 0, "{stderr}");
+        stderr
+    };
+    // A repeated key is quoted: here with a right-to-left override and a zero-width space.
+    let stderr = warning(r#"{"\u202eab\u200bc": 1, "\u202eab\u200bc": 1}"#);
+    let start = format!("bigsister: kept prices ~/{kept} not used: ?ab?c appears twice");
+    assert!(stderr.starts_with(&start), "{stderr:?}");
+    let long = "A".repeat(1000);
+    let stderr = warning(&format!(r#"{{"{long}": 1, "{long}": 1}}"#));
+    assert!(stderr.ends_with("...\n"), "{stderr:?}");
+    assert_eq!(stderr.trim_end().chars().count(), "bigsister: ".len() + 303);
+}
+
 /// A `curl` in a relative `PATH` entry, here `bin`, the empty entry and `.`, all from
 /// the current folder, never runs.
 #[cfg(unix)]

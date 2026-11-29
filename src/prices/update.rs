@@ -317,4 +317,6 @@ fn shown(day: jiff::civil::Date) -> String {
 }
 
 #[cfg(test)]
+mod kept_tests;
+#[cfg(test)]
 mod tests;

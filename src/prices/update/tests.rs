@@ -6,7 +6,7 @@ use super::*;
 use crate::prices::BUNDLED;
 
 /// A fresh, empty folder for one test.
-fn folder(name: &str) -> PathBuf {
+pub(super) fn folder(name: &str) -> PathBuf {
     // nosemgrep: rust.lang.security.temp-dir.temp-dir -- a test fixture folder; no security decision rests on it
     let dir = std::env::temp_dir().join(format!("bigsister-update-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -15,24 +15,24 @@ fn folder(name: &str) -> PathBuf {
 }
 
 /// The bundled price file with `change` made to it, as bytes.
-fn bundled_with(change: impl FnOnce(&mut serde_json::Map<String, Value>)) -> Vec<u8> {
+pub(super) fn bundled_with(change: impl FnOnce(&mut serde_json::Map<String, Value>)) -> Vec<u8> {
     let mut doc: Value = serde_json::from_str(BUNDLED).expect("bundled JSON");
     change(doc.as_object_mut().expect("an object"));
     doc.to_string().into_bytes()
 }
 
 /// The bundled price file with claude-opus-5-5 at US$5 per million tokens.
-fn fetched() -> Vec<u8> {
+pub(super) fn fetched() -> Vec<u8> {
     bundled_with(|d| {
         d["claude-opus-5-5"]["input_cost_per_token"] = json!(5e-06);
     })
 }
 
 /// What a fetch gives.
-type Fetch = Result<Vec<u8>, String>;
+pub(super) type Fetch = Result<Vec<u8>, String>;
 
 /// No fetch, as without `--prices-update`.
-const NO_FETCH: Option<fn() -> Fetch> = None;
+pub(super) const NO_FETCH: Option<fn() -> Fetch> = None;
 
 fn opus(prices: &Prices) -> Option<f64> {
     prices.base_usd_per_mtok("claude-opus-5-5")
@@ -287,7 +287,7 @@ fn a_fetch_is_kept_and_prices_later_runs() {
     let source = prices.source().expect("fetched");
     assert_eq!(
         source,
-        format!("prices fetched from {URL} on {today} with --prices-update")
+        format!("prices fetched from {URL} on {today} (UTC) with --prices-update")
     );
     assert!(prices.note().contains(&source), "{}", prices.note());
     assert!(prices.note().contains("those prices leave out"));
@@ -422,7 +422,7 @@ fn the_day_shown_is_the_kept_file_s_own() {
     assert_eq!(
         prices.source(),
         Some(format!(
-            "prices fetched from {URL} on {} with --prices-update",
+            "prices fetched from {URL} on {} (UTC) with --prices-update",
             shown(day)
         ))
     );
