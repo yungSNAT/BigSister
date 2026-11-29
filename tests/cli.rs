@@ -487,6 +487,118 @@ fn models_give_cost_by_local_day_only_when_asked() {
 }
 
 #[test]
+fn models_give_cost_by_transcript_folder_only_when_asked() {
+    // 2 Claude folders, as 2 config folders signed in to 2 accounts leave them.
+    let doc = models_report(&["--claude-root", MODELS_TIERS, "--by-folder"]);
+    let tables = &doc["detectors"]["models"]["tables"];
+    assert_eq!(tables.as_array().map(Vec::len), Some(2));
+    let notes = doc["detectors"]["models"]["notes"].to_string();
+    assert!(notes.contains("--by-folder"), "{notes}");
+    let shown: Vec<Value> = doc["roots"]
+        .as_array()
+        .expect("roots")
+        .iter()
+        .map(|r| r["root"].clone())
+        .collect();
+    assert_eq!(shown.len(), 2, "{shown:?}");
+    // Each folder's row holds what a run on that folder alone counts.
+    for (folder, root) in shown.iter().zip([MODELS, MODELS_TIERS]) {
+        let (code, stdout, stderr) = run(&[
+            "models",
+            "--claude-root",
+            root,
+            "--agent",
+            "claude",
+            "--since",
+            SINCE,
+            "--json",
+        ]);
+        assert_eq!(code, 0, "{stderr}");
+        let alone: Value = serde_json::from_str(&stdout).expect("valid JSON");
+        let replies = &alone["detectors"]["models"]["summary"]["replies"];
+        let usd: f64 = rows(&alone, "models", 0)
+            .iter()
+            .map(|row| row["input_usd_est"].as_f64().unwrap_or(0.0))
+            .sum();
+        let row = find(
+            rows(&doc, "models", 1),
+            &[("agent", json!("claude")), ("folder", folder.clone())],
+        );
+        assert_eq!(&row["replies"], replies, "{folder}");
+        let got = row["input_usd_est"].as_f64().expect("dollars");
+        assert!((got - usd).abs() < 0.015, "{folder}: {got} {usd}");
+    }
+    let plain = models_report(&["--claude-root", MODELS_TIERS]);
+    assert_eq!(
+        plain["detectors"]["models"]["tables"]
+            .as_array()
+            .map(Vec::len),
+        Some(1)
+    );
+    let notes = plain["detectors"]["models"]["notes"].to_string();
+    assert!(!notes.contains("--by-folder"), "{notes}");
+}
+
+/// The sample is one folder, shown as the report shows its root, in every format.
+#[test]
+fn the_sample_gives_one_folder_row_in_text_json_and_csv() {
+    let (code, stdout, stderr) = run(&["models", "--sample", "--by-folder", "--json"]);
+    assert_eq!(code, 0, "{stderr}");
+    let doc: Value = serde_json::from_str(&stdout).expect("valid JSON");
+    let folders: Vec<Value> = rows(&doc, "models", 1)
+        .iter()
+        .map(|row| cells(row, &["agent", "folder"]))
+        .collect();
+    assert_eq!(folders, [json!(["claude", "(bundled sample)"])]);
+    let (code, text, stderr) = run(&["models", "--sample", "--by-folder"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(text.contains("By transcript folder"), "{text}");
+    let (code, csv, stderr) = run(&["models", "--sample", "--by-folder", "--csv"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(
+        csv.contains("models,cell,1,0,folder,\"\"\"(bundled sample)\"\"\""),
+        "{csv}"
+    );
+}
+
+/// A folder given twice, or one inside another of the same agent, would count its
+/// transcripts twice, so the run is refused; folders of different agents may nest.
+#[test]
+fn overlapping_transcript_folders_are_refused() {
+    let inner = format!("{MODELS}/proj-m");
+    for (a, b) in [
+        (MODELS, MODELS),
+        (MODELS, inner.as_str()),
+        (inner.as_str(), MODELS),
+    ] {
+        let (code, _, stderr) = run(&[
+            "models",
+            "--claude-root",
+            a,
+            "--claude-root",
+            b,
+            "--since",
+            SINCE,
+        ]);
+        assert_eq!(code, 1, "{a} {b}: {stderr}");
+        assert!(
+            stderr.contains("claude transcript folders overlap: "),
+            "{a} {b}: {stderr}"
+        );
+    }
+    let (code, _, stderr) = run(&[
+        "all",
+        "--claude-root",
+        MODELS,
+        "--pi-root",
+        &inner,
+        "--since",
+        SINCE,
+    ]);
+    assert_eq!(code, 0, "{stderr}");
+}
+
+#[test]
 fn dollar_sections_name_the_basis_of_their_prices() {
     let basis =
         |doc: &Value, section: &str| doc["detectors"][section]["summary"]["usd_basis"].clone();
