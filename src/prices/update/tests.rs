@@ -410,6 +410,25 @@ fn kept_prices_that_fail_the_checks_are_not_used() {
     assert_eq!(warnings.len(), 1, "{warnings:?}");
 }
 
+/// The fetch day shown is the kept file's modification day, as a later run reads it,
+/// not the time the fetch began (here 18 November 2026).
+#[test]
+fn the_day_shown_is_the_kept_file_s_own() {
+    let dir = folder("day");
+    let file = dir.join("prices.json");
+    let began = jiff::Timestamp::from_second(1_795_000_000).expect("a time");
+    let prices = keep(&file, &fetched(), began).expect("kept");
+    let day = modified_day(&File::open(&file).expect("kept")).expect("a day");
+    assert_eq!(
+        prices.source(),
+        Some(format!(
+            "prices fetched from {URL} on {} with --prices-update",
+            shown(day)
+        ))
+    );
+    assert_ne!(shown(day), "18 November 2026");
+}
+
 #[test]
 fn days_show_as_the_report_writes_them() {
     assert_eq!(shown(jiff::civil::date(2026, 11, 9)), "9 November 2026");

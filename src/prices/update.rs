@@ -240,7 +240,7 @@ fn checked(bytes: &[u8]) -> Result<HashMap<String, Price>, String> {
 
 /// Keeps `bytes`, once they pass [`checked`], as `file`: written beside it, under a name
 /// unique to this process and time `now`, then renamed over it, so a reader never sees
-/// part of a file.
+/// part of a file. The prices are dated by the kept file's modification day.
 fn keep(file: &Path, bytes: &[u8], now: jiff::Timestamp) -> Result<Prices, String> {
     let models = checked(bytes)?;
     let dir = file.parent().expect("a file in the cache folder");
@@ -261,10 +261,19 @@ fn keep(file: &Path, bytes: &[u8], now: jiff::Timestamp) -> Result<Prices, Strin
         let _ = std::fs::remove_file(&part);
         return Err(format!("cannot keep prices in {}: {e}", dir.display()));
     }
-    let today = now.to_zoned_datetime(jiff::tz::TimeZone::UTC).date();
+    // The day shown is the kept file's own, as later runs read it.
+    let day = File::open(file)
+        .map_err(|e| e.to_string())
+        .and_then(|f| modified_day(&f))
+        .map_err(|e| {
+            format!(
+                "cannot read when prices were kept in {}: {e}",
+                dir.display()
+            )
+        })?;
     Ok(Prices {
         models,
-        source: Source::Fetched(shown(today)),
+        source: Source::Fetched(shown(day)),
     })
 }
 
