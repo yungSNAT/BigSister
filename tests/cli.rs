@@ -695,8 +695,9 @@ fn a_kept_file_s_warning_is_short_shows_no_format_character_and_starts_from_home
         stderr
     };
     // A repeated key is quoted: here with a right-to-left override and a zero-width space.
-    let stderr = warning(r#"{"\u202eab\u200bc": 1, "\u202eab\u200bc": 1}"#);
-    let start = format!("bigsister: kept prices ~/{kept} not used: ?ab?c appears twice");
+    let stderr =
+        warning(r#"{"\u202eab\u200bc\u061cd\u206ae": 1, "\u202eab\u200bc\u061cd\u206ae": 1}"#);
+    let start = format!("bigsister: kept prices ~/{kept} not used: ?ab?c?d?e appears twice");
     assert!(stderr.starts_with(&start), "{stderr:?}");
     let long = "A".repeat(1000);
     let stderr = warning(&format!(r#"{{"{long}": 1, "{long}": 1}}"#));

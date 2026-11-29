@@ -26,7 +26,7 @@ fn kept_prices_dated_after_today_are_not_used() {
     let file = dir.join("prices.json");
     std::fs::write(&file, fetched()).expect("kept");
     dated(&file, 4_070_908_800);
-    let (prices, warnings) = current(Some(dir.as_path()), NO_FETCH, &usable_days(), None);
+    let (prices, warnings) = current(Some(dir.as_path()), NO_FETCH, usable_days, None);
     assert_eq!(prices.basis(), "bundled");
     assert!(warnings.is_empty(), "{warnings:?}");
 }
@@ -39,7 +39,7 @@ fn kept_prices_dated_the_day_the_bundled_prices_were_read_are_used() {
     let file = dir.join("prices.json");
     std::fs::write(&file, fetched()).expect("kept");
     dated(&file, 1_795_521_600);
-    let (prices, warnings) = current(Some(dir.as_path()), NO_FETCH, &usable_days(), None);
+    let (prices, warnings) = current(Some(dir.as_path()), NO_FETCH, usable_days, None);
     assert!(warnings.is_empty(), "{warnings:?}");
     assert_eq!(prices.basis(), "prices_update");
 }
@@ -123,7 +123,7 @@ fn a_failed_rename_leaves_no_part_file_and_paths_show_from_home() {
     std::fs::create_dir_all(cache.join("prices.json")).expect("a folder in the way");
     let home = crate::report::display_path(&dir.display().to_string(), None);
     let fetch = Some(|| Ok(fetched()));
-    let (prices, warnings) = current(Some(cache.as_path()), fetch, &ALL_DAYS, Some(&home));
+    let (prices, warnings) = current(Some(cache.as_path()), fetch, || ALL_DAYS, Some(&home));
     assert_eq!(prices.basis(), "bundled");
     assert_eq!(warnings.len(), 2, "{warnings:?}");
     assert!(
@@ -154,4 +154,44 @@ fn a_relative_or_empty_xdg_cache_home_is_not_used() {
     assert_eq!(xdg_cache(None, Some(home.clone())), fallback);
     assert_eq!(xdg_cache(Some(xdg.as_os_str()), Some(home)), Some(xdg));
     assert_eq!(xdg_cache(None, None), None);
+}
+
+/// A key repeated inside the entry of a model not bundled skips that entry; inside a
+/// bundled model's entry it still refuses the file.
+#[test]
+fn a_repeated_key_inside_an_entry_is_skipped_unless_its_model_is_bundled() {
+    let bundled = String::from_utf8(bundled_with(|_| {})).expect("UTF-8");
+    let dup = r#"{"dup": {"input_cost_per_token": 1e-6, "input_cost_per_token": 2e-6}, "#;
+    let models = checked(bundled.replacen('{', dup, 1).as_bytes()).expect("valid");
+    assert!(!models.contains_key("dup"));
+    let opus = r#""claude-opus-5-5":{"#;
+    let bad = bundled.replacen(opus, &format!("{opus}\"input_cost_per_token\":4e-6,"), 1);
+    assert_ne!(bad, bundled);
+    let err = checked(bad.as_bytes()).expect_err("a bundled entry stays strict");
+    assert!(
+        err.starts_with("claude-opus-5-5: input_cost_per_token appears twice"),
+        "{err}"
+    );
+}
+
+/// The usable days are read after the fetch, so a fetch that ends past UTC midnight is
+/// judged by the day it ends on: here no day is usable until the fetch is done.
+#[test]
+fn the_usable_days_are_read_after_the_fetch() {
+    let dir = folder("midnight");
+    let done = std::cell::Cell::new(false);
+    let fetch = || {
+        done.set(true);
+        Ok(fetched())
+    };
+    let days = || {
+        if done.get() {
+            ALL_DAYS
+        } else {
+            Date::MIN..=Date::MIN
+        }
+    };
+    let (prices, warnings) = current(Some(dir.as_path()), Some(fetch), days, None);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(prices.basis(), "prices_update");
 }

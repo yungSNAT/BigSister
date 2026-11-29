@@ -199,7 +199,7 @@ pub(crate) fn read_prices(cli: &Cli, home: Option<&str>) -> Result<prices::Price
     let (prices, warnings) = prices::update::current(
         prices::update::cache_dir().as_deref(),
         cli.prices_update.then_some(prices::update::curl),
-        &prices::update::usable_days(),
+        prices::update::usable_days,
         home,
     );
     for warning in warnings {

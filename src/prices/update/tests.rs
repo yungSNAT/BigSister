@@ -285,7 +285,7 @@ fn a_fetch_is_kept_and_prices_later_runs() {
     let (prices, warnings) = current(
         Some(dir.as_path()),
         Some(|| Ok(bytes.clone())),
-        &ALL_DAYS,
+        || ALL_DAYS,
         None,
     );
     assert!(warnings.is_empty(), "{warnings:?}");
@@ -310,7 +310,7 @@ fn a_fetch_is_kept_and_prices_later_runs() {
     assert_eq!(names, ["prices.json"], "no part file is left");
 
     // A later run without the flag uses them.
-    let (later, warnings) = current(Some(dir.as_path()), NO_FETCH, &ALL_DAYS, None);
+    let (later, warnings) = current(Some(dir.as_path()), NO_FETCH, || ALL_DAYS, None);
     assert!(warnings.is_empty(), "{warnings:?}");
     assert_eq!(opus(&later), Some(5.0));
     assert_eq!(later.source(), Some(source));
@@ -323,7 +323,7 @@ fn a_failed_fetch_keeps_and_uses_the_earlier_prices() {
     current(
         Some(dir.as_path()),
         Some(|| Ok(bytes.clone())),
-        &ALL_DAYS,
+        || ALL_DAYS,
         None,
     );
     let fetches: [Box<dyn FnOnce() -> Fetch>; 3] = [
@@ -336,7 +336,7 @@ fn a_failed_fetch_keeps_and_uses_the_earlier_prices() {
         }),
     ];
     for fetch in fetches {
-        let (prices, warnings) = current(Some(dir.as_path()), Some(fetch), &ALL_DAYS, None);
+        let (prices, warnings) = current(Some(dir.as_path()), Some(fetch), || ALL_DAYS, None);
         assert_eq!(opus(&prices), Some(5.0));
         assert_eq!(warnings.len(), 1, "{warnings:?}");
         assert!(
@@ -354,7 +354,7 @@ fn a_failed_fetch_with_nothing_kept_uses_the_bundled_prices() {
     let (prices, warnings) = current(
         Some(dir.as_path()),
         Some(|| Err("boom".to_owned())),
-        &ALL_DAYS,
+        || ALL_DAYS,
         None,
     );
     assert_eq!(prices.basis(), "bundled");
@@ -370,7 +370,7 @@ fn with_no_cache_folder_nothing_is_fetched() {
     let (prices, warnings) = current(
         None,
         Some(|| -> Fetch { panic!("fetched") }),
-        &ALL_DAYS,
+        || ALL_DAYS,
         None,
     );
     assert_eq!(prices.basis(), "bundled");
@@ -378,7 +378,7 @@ fn with_no_cache_folder_nothing_is_fetched() {
         warnings,
         ["--prices-update failed: no cache folder to keep prices in; using the bundled prices"]
     );
-    let (prices, warnings) = current(None, NO_FETCH, &ALL_DAYS, None);
+    let (prices, warnings) = current(None, NO_FETCH, || ALL_DAYS, None);
     assert_eq!(prices.basis(), "bundled");
     assert!(warnings.is_empty());
 }
@@ -391,7 +391,7 @@ fn prices_that_cannot_be_kept_are_not_used() {
     let (prices, warnings) = current(
         Some(blocker.join("cache").as_path()),
         Some(|| Ok(fetched())),
-        &ALL_DAYS,
+        || ALL_DAYS,
         None,
     );
     assert_eq!(prices.basis(), "bundled");
@@ -416,7 +416,7 @@ fn kept_prices_older_than_the_bundled_ones_are_not_used() {
         .and_then(|f| f.set_modified(old))
         .expect("set the time");
     assert_eq!(*usable_days().start(), READ_ON);
-    let (prices, warnings) = current(Some(dir.as_path()), NO_FETCH, &usable_days(), None);
+    let (prices, warnings) = current(Some(dir.as_path()), NO_FETCH, usable_days, None);
     assert_eq!(prices.basis(), "bundled");
     assert!(warnings.is_empty(), "{warnings:?}");
 }
@@ -425,7 +425,7 @@ fn kept_prices_older_than_the_bundled_ones_are_not_used() {
 fn kept_prices_that_fail_the_checks_are_not_used() {
     let dir = folder("bad");
     std::fs::write(dir.join("prices.json"), "{}").expect("kept");
-    let (prices, warnings) = current(Some(dir.as_path()), NO_FETCH, &ALL_DAYS, None);
+    let (prices, warnings) = current(Some(dir.as_path()), NO_FETCH, || ALL_DAYS, None);
     assert_eq!(prices.basis(), "bundled");
     assert_eq!(warnings.len(), 1);
     assert!(warnings[0].starts_with("kept prices "), "{warnings:?}");
@@ -434,7 +434,7 @@ fn kept_prices_that_fail_the_checks_are_not_used() {
     // A folder in its place cannot be read.
     let dir = folder("folder");
     std::fs::create_dir(dir.join("prices.json")).expect("folder");
-    let (prices, warnings) = current(Some(dir.as_path()), NO_FETCH, &ALL_DAYS, None);
+    let (prices, warnings) = current(Some(dir.as_path()), NO_FETCH, || ALL_DAYS, None);
     assert_eq!(prices.basis(), "bundled");
     assert_eq!(warnings.len(), 1, "{warnings:?}");
 }
