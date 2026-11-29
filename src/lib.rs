@@ -200,8 +200,10 @@ pub(crate) fn read_prices(cli: &Cli, home: Option<&str>) -> Result<prices::Price
         prices::update::cache_dir().as_deref(),
         cli.prices_update.then_some(prices::update::curl),
     );
+    // A warning can quote the fetched file, so no control character of it reaches the
+    // terminal.
     for warning in warnings {
-        eprintln!("bigsister: {warning}");
+        eprintln!("bigsister: {}", warning.replace(char::is_control, "?"));
     }
     Ok(prices)
 }

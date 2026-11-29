@@ -58,7 +58,7 @@ where
     let mut failed = None;
     if let Some(fetch) = fetch {
         let fetched = match &file {
-            Some(file) => fetch().and_then(|bytes| keep(file, &bytes)),
+            Some(file) => fetch().and_then(|bytes| keep(file, &bytes, jiff::Timestamp::now())),
             None => Err("no cache folder to keep prices in".to_owned()),
         };
         match fetched {
@@ -89,9 +89,10 @@ where
 /// Fetches [`URL`] with the system's `curl`.
 ///
 /// # Errors
-/// Fails when `curl` cannot run or exits with an error, or the file is over the cap.
+/// Fails when `curl` is not found, cannot run or exits with an error, or the file is over
+/// the cap.
 pub fn curl() -> Result<Vec<u8>, String> {
-    let mut cmd = Command::new(program());
+    let mut cmd = Command::new(program()?);
     cmd.args(args());
     run(cmd, CAP)
 }
@@ -99,8 +100,8 @@ pub fn curl() -> Result<Vec<u8>, String> {
 /// `curl` from the System32 folder, never from `PATH` or the current folder: an empty
 /// or relative `SystemRoot` gives way to `C:\Windows`.
 #[cfg(windows)]
-fn program() -> PathBuf {
-    windows_curl(std::env::var_os("SystemRoot").as_deref())
+fn program() -> Result<PathBuf, String> {
+    Ok(windows_curl(std::env::var_os("SystemRoot").as_deref()))
 }
 
 /// `curl.exe` in the System32 folder of `root`, or of `C:\Windows` unless `root` is
@@ -113,9 +114,24 @@ fn windows_curl(root: Option<&std::ffi::OsStr>) -> PathBuf {
 }
 
 /// `curl` from `PATH`.
-#[cfg(not(windows))]
-fn program() -> PathBuf {
-    PathBuf::from("curl")
+#[cfg(unix)]
+fn program() -> Result<PathBuf, String> {
+    path_curl(&std::env::var_os("PATH").unwrap_or_default())
+}
+
+/// The first runnable `curl` in the absolute folders of `path`. An empty, `.` or other
+/// relative entry would search the current folder, often a cloned repository, so it is
+/// skipped, as [`crate::programs`] does.
+#[cfg(unix)]
+fn path_curl(path: &std::ffi::OsStr) -> Result<PathBuf, String> {
+    use std::os::unix::fs::PermissionsExt;
+    std::env::split_paths(path)
+        .filter(|d| d.is_absolute())
+        .map(|d| d.join("curl"))
+        .find(|f| {
+            std::fs::metadata(f).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        })
+        .ok_or_else(|| "curl not found".to_owned())
 }
 
 /// `curl`'s arguments: no config file (`-q` must come first), HTTPS only, at most 2
@@ -184,9 +200,9 @@ fn read_capped(r: impl Read, cap: u64) -> Result<Vec<u8>, String> {
 
 /// The models a fetched price file prices, all or nothing. It must parse as a `--prices`
 /// file does; an entry priced 0 or above [`MOST_USD_PER_MTOK`], at any prompt size, is
-/// dropped, so it reads as unpriced; and every bundled model must keep a price, and each
-/// of its prompt-size tiers, within a factor of 10 of its bundled one, which catches a
-/// file of another shape or unit.
+/// dropped, so it reads as unpriced; and every bundled model must keep exactly its
+/// bundled prompt-size tiers, and a price at each, and its base price, within a factor of
+/// 10 of the bundled one, which catches a file of another shape or unit.
 fn checked(bytes: &[u8]) -> Result<HashMap<String, Price>, String> {
     let text = std::str::from_utf8(bytes).map_err(|_| "not UTF-8 text".to_owned())?;
     let mut models = parse(text)?;
@@ -195,17 +211,23 @@ fn checked(bytes: &[u8]) -> Result<HashMap<String, Price>, String> {
             .chain(p.above.iter().map(|&(_, usd)| usd))
             .all(|usd| usd > 0.0 && usd <= MOST_USD_PER_MTOK)
     });
+    let tiers = |p: &Price| p.above.iter().map(|&(most, _)| most).collect::<Vec<_>>();
     for (model, bundled) in Prices::bundled().models {
         let got = models
             .get(&model)
             .ok_or_else(|| format!("{model}, a bundled model, has no usable price"))?;
-        let base = (String::new(), bundled.usd_per_mtok, Some(got.usd_per_mtok));
-        let tiers = bundled.above.iter().map(|&(most, want)| {
-            let usd = got.above.iter().find(|t| t.0 == most).map(|t| t.1);
-            (format!(" above {most} tokens"), want, usd)
-        });
-        for (prompt, want, usd) in std::iter::once(base).chain(tiers) {
-            let usd = usd.ok_or_else(|| format!("{model} has no price{prompt}"))?;
+        if tiers(got) != tiers(&bundled) {
+            return Err(format!(
+                "{model} has prompt-size tiers above {:?} tokens, not the bundled {:?}",
+                tiers(got),
+                tiers(&bundled)
+            ));
+        }
+        let base = (String::new(), bundled.usd_per_mtok, got.usd_per_mtok);
+        let above = bundled.above.iter().zip(&got.above);
+        let above =
+            above.map(|(&(most, want), &(_, usd))| (format!(" above {most} tokens"), want, usd));
+        for (prompt, want, usd) in std::iter::once(base).chain(above) {
             if usd < want / 10.0 || usd > want * 10.0 {
                 return Err(format!(
                     "{model} is priced{prompt} at US${usd} per million tokens, over 10 times off the bundled US${want}"
@@ -216,12 +238,13 @@ fn checked(bytes: &[u8]) -> Result<HashMap<String, Price>, String> {
     Ok(models)
 }
 
-/// Keeps `bytes`, once they pass [`checked`], as `file`: written beside it, then renamed
-/// over it, so a reader never sees part of a file.
-fn keep(file: &Path, bytes: &[u8]) -> Result<Prices, String> {
+/// Keeps `bytes`, once they pass [`checked`], as `file`: written beside it, under a name
+/// unique to this process and time `now`, then renamed over it, so a reader never sees
+/// part of a file.
+fn keep(file: &Path, bytes: &[u8], now: jiff::Timestamp) -> Result<Prices, String> {
     let models = checked(bytes)?;
     let dir = file.parent().expect("a file in the cache folder");
-    let part = dir.join(format!("prices.json.{}.part", std::process::id()));
+    let part = dir.join(part_name(now));
     // A file left at the part file's name, or a link planted there, is removed, not
     // followed: the new one is created afresh.
     let _ = std::fs::remove_file(&part);
@@ -238,13 +261,21 @@ fn keep(file: &Path, bytes: &[u8]) -> Result<Prices, String> {
         let _ = std::fs::remove_file(&part);
         return Err(format!("cannot keep prices in {}: {e}", dir.display()));
     }
-    let today = jiff::Timestamp::now()
-        .to_zoned_datetime(jiff::tz::TimeZone::UTC)
-        .date();
+    let today = now.to_zoned_datetime(jiff::tz::TimeZone::UTC).date();
     Ok(Prices {
         models,
         source: Source::Fetched(shown(today)),
     })
+}
+
+/// The part file's name for this process at time `now`: 2 runs sharing a cache folder and
+/// a process id, as containers can, still write apart.
+fn part_name(now: jiff::Timestamp) -> String {
+    format!(
+        "prices.json.{}.{}.part",
+        std::process::id(),
+        now.as_nanosecond()
+    )
 }
 
 /// The prices an earlier fetch kept as `file`, if it exists and is newer than the

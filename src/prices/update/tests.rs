@@ -72,17 +72,55 @@ fn curl_runs_with_no_config_file_https_only_and_a_size_cap() {
 
 #[test]
 fn curl_comes_from_system32_on_windows_and_path_elsewhere() {
-    let program = program();
-    if cfg!(windows) {
-        assert!(program.is_absolute(), "{}", program.display());
-        assert!(
-            program.ends_with(r"System32\curl.exe"),
-            "{}",
-            program.display()
-        );
+    let program = program().expect("curl is installed");
+    assert!(program.is_absolute(), "{}", program.display());
+    let name = if cfg!(windows) {
+        r"System32\curl.exe"
     } else {
-        assert_eq!(program, PathBuf::from("curl"));
-    }
+        "curl"
+    };
+    assert!(program.ends_with(name), "{}", program.display());
+}
+
+/// Only absolute `PATH` folders are searched: a stray `:`, `.` or a relative entry would
+/// search from the current folder, and the relative one here holds a runnable `curl`.
+#[cfg(unix)]
+#[test]
+fn curl_is_found_only_in_absolute_path_folders() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = folder("path");
+    let program = |name: &str, mode: u32| {
+        let curl = dir.join(name).join("curl");
+        std::fs::create_dir_all(dir.join(name)).expect("folder");
+        std::fs::write(&curl, "#!/bin/sh\n").expect("stand-in curl");
+        std::fs::set_permissions(&curl, std::fs::Permissions::from_mode(mode)).expect("mode");
+        curl
+    };
+    program("bin", 0o755);
+    program("plain", 0o644);
+    let good = program("good", 0o755);
+    // `bin` as reached from the current folder: up to `/`, then down.
+    let ups = std::env::current_dir()
+        .expect("current folder")
+        .components()
+        .count()
+        - 1;
+    let relative = std::iter::repeat_n("..", ups)
+        .collect::<PathBuf>()
+        .join(dir.strip_prefix("/").expect("absolute"))
+        .join("bin");
+    assert!(relative.join("curl").is_file(), "{}", relative.display());
+    let mut entries = vec![
+        PathBuf::new(),
+        PathBuf::from("."),
+        relative,
+        dir.join("plain"),
+        dir.join("missing"),
+    ];
+    let path = |entries: &[PathBuf]| std::env::join_paths(entries).expect("PATH");
+    assert_eq!(path_curl(&path(&entries)), Err("curl not found".to_owned()));
+    entries.push(dir.join("good"));
+    assert_eq!(path_curl(&path(&entries)), Ok(good));
 }
 
 #[test]
@@ -171,16 +209,48 @@ fn bundled_prompt_size_tiers_must_keep_their_price_too() {
             "gpt-6.2-astra is priced above 272000 tokens at US$161 per million tokens, over 10 times off the bundled US$16"
         )
     );
-    let missing = bundled_with(|d| {
+}
+
+#[test]
+fn bundled_models_keep_exactly_their_prompt_size_tiers() {
+    let tier = |d: &mut serde_json::Map<String, Value>| {
         d["gpt-6.2-astra"]
             .as_object_mut()
             .expect("an entry")
-            .remove("input_cost_per_token_above_272k_tokens");
-    });
-    assert_eq!(
-        checked(&missing).err().as_deref(),
-        Some("gpt-6.2-astra has no price above 272000 tokens")
-    );
+            .remove("input_cost_per_token_above_272k_tokens")
+            .expect("a tier")
+    };
+    for (bytes, err) in [
+        // The review's input: a tier on a model with none, at the US$1,000 cap, would
+        // price every Opus 5.5 read at 250 times the bundled price.
+        (
+            bundled_with(|d| {
+                d["claude-opus-5-5"]["input_cost_per_token_above_0k_tokens"] = json!(1e-3);
+            }),
+            "claude-opus-5-5 has prompt-size tiers above [0] tokens, not the bundled []",
+        ),
+        (
+            bundled_with(|d| {
+                d["gpt-6.2-astra"]["input_cost_per_token_above_1000k_tokens"] = json!(1.6e-05);
+            }),
+            "gpt-6.2-astra has prompt-size tiers above [272000, 1000000] tokens, not the bundled [272000]",
+        ),
+        (
+            bundled_with(|d| {
+                tier(d);
+            }),
+            "gpt-6.2-astra has prompt-size tiers above [] tokens, not the bundled [272000]",
+        ),
+        (
+            bundled_with(|d| {
+                let usd = tier(d);
+                d["gpt-6.2-astra"]["input_cost_per_token_above_200k_tokens"] = usd;
+            }),
+            "gpt-6.2-astra has prompt-size tiers above [200000] tokens, not the bundled [272000]",
+        ),
+    ] {
+        assert_eq!(checked(&bytes).err().as_deref(), Some(err));
+    }
 }
 
 #[test]
@@ -364,15 +434,26 @@ fn windows_curl_never_comes_from_a_relative_folder() {
 }
 
 #[test]
+fn part_files_are_unique_to_the_process_and_the_time() {
+    let now = jiff::Timestamp::from_nanosecond(1_795_000_000_123_456_789).expect("a time");
+    let later = jiff::Timestamp::from_nanosecond(1_795_000_000_123_456_790).expect("a time");
+    let name = part_name(now);
+    assert_eq!(
+        name,
+        format!(
+            "prices.json.{}.1795000000123456789.part",
+            std::process::id()
+        )
+    );
+    assert_ne!(name, part_name(later));
+}
+
+#[test]
 fn a_file_left_at_the_part_name_is_replaced() {
     let dir = folder("part");
-    std::fs::write(
-        dir.join(format!("prices.json.{}.part", std::process::id())),
-        "junk",
-    )
-    .expect("left part file");
-    let (prices, warnings) = current(Some(dir.as_path()), Some(|| Ok(fetched())));
-    assert!(warnings.is_empty(), "{warnings:?}");
+    let now = jiff::Timestamp::now();
+    std::fs::write(dir.join(part_name(now)), "junk").expect("left part file");
+    let prices = keep(&dir.join("prices.json"), &fetched(), now).expect("kept");
     assert_eq!(opus(&prices), Some(5.0));
     assert_eq!(
         std::fs::read(dir.join("prices.json")).expect("kept"),
@@ -388,10 +469,9 @@ fn a_link_planted_at_the_part_name_is_not_followed() {
     std::fs::write(&sentinel, "keep me").expect("sentinel");
     let cache = dir.join("cache");
     std::fs::create_dir(&cache).expect("cache");
-    let part = cache.join(format!("prices.json.{}.part", std::process::id()));
-    std::os::unix::fs::symlink(&sentinel, &part).expect("link");
-    let (prices, warnings) = current(Some(cache.as_path()), Some(|| Ok(fetched())));
-    assert!(warnings.is_empty(), "{warnings:?}");
+    let now = jiff::Timestamp::now();
+    std::os::unix::fs::symlink(&sentinel, cache.join(part_name(now))).expect("link");
+    let prices = keep(&cache.join("prices.json"), &fetched(), now).expect("kept");
     assert_eq!(opus(&prices), Some(5.0));
     assert_eq!(
         std::fs::read_to_string(&sentinel).expect("sentinel"),

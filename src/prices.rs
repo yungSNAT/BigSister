@@ -99,8 +99,13 @@ impl Prices {
             return Some(price.usd_per_mtok);
         }
         let tokens = prompt_tokens()?;
-        let tier = price.above.iter().rev().find(|(most, _)| tokens > *most);
-        Some(tier.map_or(price.usd_per_mtok, |&(_, usd)| usd))
+        // A binary search over the sorted tiers: a file can give a model very many.
+        let below = price.above.partition_point(|&(most, _)| tokens > most);
+        Some(
+            price.above[..below]
+                .last()
+                .map_or(price.usd_per_mtok, |&(_, usd)| usd),
+        )
     }
 
     /// The price of `model`'s uncached input for the shortest prompt, if it has one: a
