@@ -356,7 +356,7 @@ fn windows_curl_never_comes_from_a_relative_folder() {
             "{root:?}"
         );
     }
-    let root = std::env::temp_dir();
+    let root = Path::new(if cfg!(windows) { r"D:\Win" } else { "/win" });
     assert_eq!(
         windows_curl(Some(root.as_os_str())),
         root.join(r"System32\curl.exe")
