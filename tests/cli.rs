@@ -4306,6 +4306,27 @@ fn output_to_a_closed_pipe_exits_0() {
     assert!(out.stderr.is_empty(), "{out:?}");
 }
 
+/// The tests give the binary its own empty home, so a kept price file on the machine
+/// running them, here one that fails its check, puts no warning on their output.
+#[test]
+fn a_failing_kept_file_on_the_test_machine_leaves_the_pipe_test_passing() {
+    let home = Path::new(env!("CARGO_TARGET_TMPDIR")).join("prices-machine");
+    let _ = std::fs::remove_dir_all(&home);
+    let (env, kept) = own_home(&home);
+    let file = home.join(kept);
+    std::fs::create_dir_all(file.parent().expect("cache folder")).expect("cache folder");
+    std::fs::write(&file, "{}").expect("kept prices");
+    // nosemgrep: rust.lang.security.current-exe.current-exe -- the test reruns its own binary as a second process; no trust decision rests on the path
+    let out = Command::new(std::env::current_exe().expect("test binary"))
+        .args(["--exact", "output_to_a_closed_pipe_exits_0"])
+        .envs(env)
+        .output()
+        .expect("test binary runs");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{stdout}");
+    assert!(stdout.contains("1 passed"), "{stdout}");
+}
+
 /// Output that cannot be written, as to a full disc, fails and says why.
 #[cfg(target_os = "linux")]
 #[test]
