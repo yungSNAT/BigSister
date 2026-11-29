@@ -41,6 +41,19 @@ fn run(args: &[&str]) -> (i32, String, String) {
     run_env(args, &[])
 }
 
+/// The binary with an empty home folder, so that no default folder of the machine running
+/// the tests is read, kept prices included; a test can give its own.
+fn bigsister() -> Command {
+    let home = Path::new(env!("CARGO_TARGET_TMPDIR")).join("home-empty");
+    std::fs::create_dir_all(&home).expect("home folder");
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_bigsister"));
+    cmd.env("HOME", &home)
+        .env("USERPROFILE", &home)
+        .env("LOCALAPPDATA", &home)
+        .env_remove("XDG_CACHE_HOME");
+    cmd
+}
+
 /// As `run`, with extra environment variables.
 fn run_env(args: &[&str], env: &[(&str, &Path)]) -> (i32, String, String) {
     let system = std::env::var_os("PATH").unwrap_or_default();
@@ -48,17 +61,9 @@ fn run_env(args: &[&str], env: &[(&str, &Path)]) -> (i32, String, String) {
         std::iter::once(stubs().to_path_buf()).chain(std::env::split_paths(&system)),
     )
     .expect("PATH");
-    // An empty home folder, so that no default folder of the machine running the tests
-    // is read, kept prices included; a test can give its own.
-    let home = Path::new(env!("CARGO_TARGET_TMPDIR")).join("home-empty");
-    std::fs::create_dir_all(&home).expect("home folder");
-    let out = Command::new(env!("CARGO_BIN_EXE_bigsister"))
+    let out = bigsister()
         .args(args)
         .env("PATH", path)
-        .env("HOME", &home)
-        .env("USERPROFILE", &home)
-        .env("LOCALAPPDATA", &home)
-        .env_remove("XDG_CACHE_HOME")
         .envs(env.iter().copied())
         .current_dir(env!("CARGO_MANIFEST_DIR"))
         .output()
@@ -4425,7 +4430,7 @@ fn no_transcript_folder_points_to_the_sample() {
 fn output_to_a_closed_pipe_exits_0() {
     let (reader, writer) = std::io::pipe().expect("pipe");
     drop(reader);
-    let out = Command::new(env!("CARGO_BIN_EXE_bigsister"))
+    let out = bigsister()
         .args(["all", "--sample"])
         .stdout(writer)
         .output()
@@ -4442,7 +4447,7 @@ fn output_that_cannot_be_written_fails_naming_the_error() {
         .write(true)
         .open("/dev/full")
         .expect("/dev/full");
-    let out = Command::new(env!("CARGO_BIN_EXE_bigsister"))
+    let out = bigsister()
         .args(["all", "--sample"])
         .stdout(full)
         .output()
