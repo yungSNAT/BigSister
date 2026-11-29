@@ -34,6 +34,9 @@ pub(super) type Fetch = Result<Vec<u8>, String>;
 /// No fetch, as without `--prices-update`.
 pub(super) const NO_FETCH: Option<fn() -> Fetch> = None;
 
+/// Every day, so that a test of something else holds on any day the suite runs.
+pub(super) const ALL_DAYS: RangeInclusive<Date> = Date::MIN..=Date::MAX;
+
 fn opus(prices: &Prices) -> Option<f64> {
     prices.base_usd_per_mtok("claude-opus-5-5")
 }
@@ -70,9 +73,13 @@ fn curl_runs_with_no_config_file_https_only_and_a_size_cap() {
     assert!(URL.starts_with("https://"));
 }
 
+/// On a machine without `curl`, only Unix can find none.
 #[test]
 fn curl_comes_from_system32_on_windows_and_path_elsewhere() {
-    let program = program().expect("curl is installed");
+    let program = match program() {
+        Err(e) if cfg!(unix) => return assert_eq!(e, "curl not found"),
+        found => found.expect("curl from System32"),
+    };
     assert!(program.is_absolute(), "{}", program.display());
     let name = if cfg!(windows) {
         r"System32\curl.exe"
@@ -275,19 +282,23 @@ fn other_models_priced_0_or_above_1000_dollars_are_dropped() {
 fn a_fetch_is_kept_and_prices_later_runs() {
     let dir = folder("kept");
     let bytes = fetched();
-    let (prices, warnings) = current(Some(dir.as_path()), Some(|| Ok(bytes.clone())));
+    let (prices, warnings) = current(
+        Some(dir.as_path()),
+        Some(|| Ok(bytes.clone())),
+        &ALL_DAYS,
+        None,
+    );
     assert!(warnings.is_empty(), "{warnings:?}");
     assert_eq!(opus(&prices), Some(5.0));
     assert_eq!(prices.basis(), "prices_update");
-    let today = shown(
-        jiff::Timestamp::now()
-            .to_zoned_datetime(jiff::tz::TimeZone::UTC)
-            .date(),
-    );
+    let day = modified_day(&File::open(dir.join("prices.json")).expect("kept")).expect("a day");
     let source = prices.source().expect("fetched");
     assert_eq!(
         source,
-        format!("prices fetched from {URL} on {today} (UTC) with --prices-update")
+        format!(
+            "prices fetched from {URL} on {} (UTC) with --prices-update",
+            shown(day)
+        )
     );
     assert!(prices.note().contains(&source), "{}", prices.note());
     assert!(prices.note().contains("those prices leave out"));
@@ -299,7 +310,7 @@ fn a_fetch_is_kept_and_prices_later_runs() {
     assert_eq!(names, ["prices.json"], "no part file is left");
 
     // A later run without the flag uses them.
-    let (later, warnings) = current(Some(dir.as_path()), NO_FETCH);
+    let (later, warnings) = current(Some(dir.as_path()), NO_FETCH, &ALL_DAYS, None);
     assert!(warnings.is_empty(), "{warnings:?}");
     assert_eq!(opus(&later), Some(5.0));
     assert_eq!(later.source(), Some(source));
@@ -309,7 +320,12 @@ fn a_fetch_is_kept_and_prices_later_runs() {
 fn a_failed_fetch_keeps_and_uses_the_earlier_prices() {
     let dir = folder("failed");
     let bytes = fetched();
-    current(Some(dir.as_path()), Some(|| Ok(bytes.clone())));
+    current(
+        Some(dir.as_path()),
+        Some(|| Ok(bytes.clone())),
+        &ALL_DAYS,
+        None,
+    );
     let fetches: [Box<dyn FnOnce() -> Fetch>; 3] = [
         Box::new(|| Err("curl failed (exit status: 22)".to_owned())),
         Box::new(|| Ok(b"{}".to_vec())),
@@ -320,7 +336,7 @@ fn a_failed_fetch_keeps_and_uses_the_earlier_prices() {
         }),
     ];
     for fetch in fetches {
-        let (prices, warnings) = current(Some(dir.as_path()), Some(fetch));
+        let (prices, warnings) = current(Some(dir.as_path()), Some(fetch), &ALL_DAYS, None);
         assert_eq!(opus(&prices), Some(5.0));
         assert_eq!(warnings.len(), 1, "{warnings:?}");
         assert!(
@@ -335,7 +351,12 @@ fn a_failed_fetch_keeps_and_uses_the_earlier_prices() {
 #[test]
 fn a_failed_fetch_with_nothing_kept_uses_the_bundled_prices() {
     let dir = folder("nothing");
-    let (prices, warnings) = current(Some(dir.as_path()), Some(|| Err("boom".to_owned())));
+    let (prices, warnings) = current(
+        Some(dir.as_path()),
+        Some(|| Err("boom".to_owned())),
+        &ALL_DAYS,
+        None,
+    );
     assert_eq!(prices.basis(), "bundled");
     assert_eq!(
         warnings,
@@ -346,13 +367,18 @@ fn a_failed_fetch_with_nothing_kept_uses_the_bundled_prices() {
 
 #[test]
 fn with_no_cache_folder_nothing_is_fetched() {
-    let (prices, warnings) = current(None, Some(|| -> Fetch { panic!("fetched") }));
+    let (prices, warnings) = current(
+        None,
+        Some(|| -> Fetch { panic!("fetched") }),
+        &ALL_DAYS,
+        None,
+    );
     assert_eq!(prices.basis(), "bundled");
     assert_eq!(
         warnings,
         ["--prices-update failed: no cache folder to keep prices in; using the bundled prices"]
     );
-    let (prices, warnings) = current(None, NO_FETCH);
+    let (prices, warnings) = current(None, NO_FETCH, &ALL_DAYS, None);
     assert_eq!(prices.basis(), "bundled");
     assert!(warnings.is_empty());
 }
@@ -365,6 +391,8 @@ fn prices_that_cannot_be_kept_are_not_used() {
     let (prices, warnings) = current(
         Some(blocker.join("cache").as_path()),
         Some(|| Ok(fetched())),
+        &ALL_DAYS,
+        None,
     );
     assert_eq!(prices.basis(), "bundled");
     // Unix also warns that the kept file cannot be read through a file; Windows calls it
@@ -387,7 +415,8 @@ fn kept_prices_older_than_the_bundled_ones_are_not_used() {
         .open(&file)
         .and_then(|f| f.set_modified(old))
         .expect("set the time");
-    let (prices, warnings) = current(Some(dir.as_path()), NO_FETCH);
+    assert_eq!(*usable_days().start(), READ_ON);
+    let (prices, warnings) = current(Some(dir.as_path()), NO_FETCH, &usable_days(), None);
     assert_eq!(prices.basis(), "bundled");
     assert!(warnings.is_empty(), "{warnings:?}");
 }
@@ -396,7 +425,7 @@ fn kept_prices_older_than_the_bundled_ones_are_not_used() {
 fn kept_prices_that_fail_the_checks_are_not_used() {
     let dir = folder("bad");
     std::fs::write(dir.join("prices.json"), "{}").expect("kept");
-    let (prices, warnings) = current(Some(dir.as_path()), NO_FETCH);
+    let (prices, warnings) = current(Some(dir.as_path()), NO_FETCH, &ALL_DAYS, None);
     assert_eq!(prices.basis(), "bundled");
     assert_eq!(warnings.len(), 1);
     assert!(warnings[0].starts_with("kept prices "), "{warnings:?}");
@@ -405,7 +434,7 @@ fn kept_prices_that_fail_the_checks_are_not_used() {
     // A folder in its place cannot be read.
     let dir = folder("folder");
     std::fs::create_dir(dir.join("prices.json")).expect("folder");
-    let (prices, warnings) = current(Some(dir.as_path()), NO_FETCH);
+    let (prices, warnings) = current(Some(dir.as_path()), NO_FETCH, &ALL_DAYS, None);
     assert_eq!(prices.basis(), "bundled");
     assert_eq!(warnings.len(), 1, "{warnings:?}");
 }
@@ -417,7 +446,7 @@ fn the_day_shown_is_the_kept_file_s_own() {
     let dir = folder("day");
     let file = dir.join("prices.json");
     let began = jiff::Timestamp::from_second(1_795_000_000).expect("a time");
-    let prices = keep(&file, &fetched(), began).expect("kept");
+    let prices = keep(&file, &fetched(), began, &ALL_DAYS, None).expect("kept");
     let day = modified_day(&File::open(&file).expect("kept")).expect("a day");
     assert_eq!(
         prices.source(),
@@ -472,7 +501,7 @@ fn a_file_left_at_the_part_name_is_replaced() {
     let dir = folder("part");
     let now = jiff::Timestamp::now();
     std::fs::write(dir.join(part_name(now)), "junk").expect("left part file");
-    let prices = keep(&dir.join("prices.json"), &fetched(), now).expect("kept");
+    let prices = keep(&dir.join("prices.json"), &fetched(), now, &ALL_DAYS, None).expect("kept");
     assert_eq!(opus(&prices), Some(5.0));
     assert_eq!(
         std::fs::read(dir.join("prices.json")).expect("kept"),
@@ -490,7 +519,7 @@ fn a_link_planted_at_the_part_name_is_not_followed() {
     std::fs::create_dir(&cache).expect("cache");
     let now = jiff::Timestamp::now();
     std::os::unix::fs::symlink(&sentinel, cache.join(part_name(now))).expect("link");
-    let prices = keep(&cache.join("prices.json"), &fetched(), now).expect("kept");
+    let prices = keep(&cache.join("prices.json"), &fetched(), now, &ALL_DAYS, None).expect("kept");
     assert_eq!(opus(&prices), Some(5.0));
     assert_eq!(
         std::fs::read_to_string(&sentinel).expect("sentinel"),

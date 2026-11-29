@@ -9,8 +9,12 @@
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{ErrorKind, Read, Write};
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::{Duration, SystemTime};
+
+use jiff::civil::Date;
 
 use super::{Price, Prices, Source, parse};
 
@@ -22,9 +26,9 @@ pub const URL: &str =
 /// The most bytes a fetched or kept price file may hold.
 const CAP: u64 = 16 * 1024 * 1024;
 
-/// The day the bundled prices were read ([`super::READ`]); kept prices fetched on or
-/// before it are older than the bundled ones and not used.
-const READ_ON: jiff::civil::Date = jiff::civil::date(2026, 11, 24);
+/// The day the bundled prices were read ([`super::READ`]); kept prices fetched before it
+/// are older than the bundled ones and not used.
+const READ_ON: Date = jiff::civil::date(2026, 11, 24);
 
 /// The most a fetched price may be, in US dollars per million tokens, as for
 /// `--usd-per-mtok`.
@@ -39,18 +43,41 @@ pub fn cache_dir() -> Option<PathBuf> {
     #[cfg(target_os = "macos")]
     let dir = std::env::home_dir().map(|h| h.join("Library/Caches"));
     #[cfg(not(any(windows, target_os = "macos")))]
-    let dir = std::env::var_os("XDG_CACHE_HOME")
-        .map(PathBuf::from)
-        .filter(|d| d.is_absolute())
-        .or_else(|| std::env::home_dir().map(|h| h.join(".cache")));
+    let dir = xdg_cache(
+        std::env::var_os("XDG_CACHE_HOME").as_deref(),
+        std::env::home_dir(),
+    );
     dir.filter(|d| d.is_absolute()).map(|d| d.join("bigsister"))
+}
+
+/// The folder `$XDG_CACHE_HOME` names, as `xdg`, unless it is empty or relative; else
+/// `.cache` in `home`.
+#[cfg(any(not(any(windows, target_os = "macos")), test))]
+fn xdg_cache(xdg: Option<&std::ffi::OsStr>, home: Option<PathBuf>) -> Option<PathBuf> {
+    xdg.map(PathBuf::from)
+        .filter(|d| d.is_absolute())
+        .or_else(|| home.map(|h| h.join(".cache")))
+}
+
+/// The days, in UTC, kept prices may be dated: from the day the bundled prices were read
+/// to today, so a file dated later, as a wrong clock or `touch` can leave it, is not used.
+#[must_use]
+pub fn usable_days() -> RangeInclusive<Date> {
+    let today = jiff::Timestamp::now().to_zoned_datetime(jiff::tz::TimeZone::UTC);
+    READ_ON..=today.date()
 }
 
 /// The prices to use when neither `--prices` nor `--usd-per-mtok` is given, and a
 /// warning for each problem met. With `fetch` (`--prices-update`), the prices it fetches,
 /// kept in `dir`; without it, or when it fails, the prices an earlier fetch kept in `dir`
-/// if they pass [`checked`] and are newer than the bundled ones; else the bundled ones.
-pub fn current<F>(dir: Option<&Path>, fetch: Option<F>) -> (Prices, Vec<String>)
+/// if they pass [`checked`] and are dated within `days`; else the bundled ones. Warnings
+/// show paths under the home folder `home` from `~`.
+pub fn current<F>(
+    dir: Option<&Path>,
+    fetch: Option<F>,
+    days: &RangeInclusive<Date>,
+    home: Option<&str>,
+) -> (Prices, Vec<String>)
 where
     F: FnOnce() -> Result<Vec<u8>, String>,
 {
@@ -58,7 +85,9 @@ where
     let mut failed = None;
     if let Some(fetch) = fetch {
         let fetched = match &file {
-            Some(file) => fetch().and_then(|bytes| keep(file, &bytes, jiff::Timestamp::now())),
+            Some(file) => {
+                fetch().and_then(|bytes| keep(file, &bytes, jiff::Timestamp::now(), days, home))
+            }
             None => Err("no cache folder to keep prices in".to_owned()),
         };
         match fetched {
@@ -67,7 +96,7 @@ where
         }
     }
     let mut warnings = Vec::new();
-    let prices = match file.as_deref().map(kept) {
+    let prices = match file.as_deref().map(|f| kept(f, days, home)) {
         Some(Ok(Some(prices))) => prices,
         Some(Err(e)) => {
             warnings.push(e);
@@ -199,20 +228,22 @@ fn read_capped(r: impl Read, cap: u64) -> Result<Vec<u8>, String> {
 }
 
 /// The models a fetched price file prices, all or nothing. It must parse as a `--prices`
-/// file does; an entry priced 0 or above [`MOST_USD_PER_MTOK`], at any prompt size, is
+/// file does, except that a malformed entry of a model not bundled is skipped; an entry
+/// priced 0 or above [`MOST_USD_PER_MTOK`], at any prompt size, is
 /// dropped, so it reads as unpriced; and every bundled model must keep exactly its
 /// bundled prompt-size tiers, and a price at each, and its base price, within a factor of
 /// 10 of the bundled one, which catches a file of another shape or unit.
 fn checked(bytes: &[u8]) -> Result<HashMap<String, Price>, String> {
     let text = std::str::from_utf8(bytes).map_err(|_| "not UTF-8 text".to_owned())?;
-    let mut models = parse(text)?;
+    let bundled = Prices::bundled().models;
+    let mut models = parse(text, |model| !bundled.contains_key(model))?;
     models.retain(|_, p| {
         std::iter::once(p.usd_per_mtok)
             .chain(p.above.iter().map(|&(_, usd)| usd))
             .all(|usd| usd > 0.0 && usd <= MOST_USD_PER_MTOK)
     });
     let tiers = |p: &Price| p.above.iter().map(|&(most, _)| most).collect::<Vec<_>>();
-    for (model, bundled) in Prices::bundled().models {
+    for (model, bundled) in bundled {
         let got = models
             .get(&model)
             .ok_or_else(|| format!("{model}, a bundled model, has no usable price"))?;
@@ -240,35 +271,65 @@ fn checked(bytes: &[u8]) -> Result<HashMap<String, Price>, String> {
 
 /// Keeps `bytes`, once they pass [`checked`], as `file`: written beside it, under a name
 /// unique to this process and time `now`, then renamed over it, so a reader never sees
-/// part of a file. The prices are dated by the kept file's modification day.
-fn keep(file: &Path, bytes: &[u8], now: jiff::Timestamp) -> Result<Prices, String> {
+/// part of a file. The prices are dated by the written file's modification day, which
+/// the rename keeps and later runs read; a day outside `days`, on which later runs would
+/// not use them, is refused before the rename, so the earlier kept prices stay.
+fn keep(
+    file: &Path,
+    bytes: &[u8],
+    now: jiff::Timestamp,
+    days: &RangeInclusive<Date>,
+    home: Option<&str>,
+) -> Result<Prices, String> {
     let models = checked(bytes)?;
     let dir = file.parent().expect("a file in the cache folder");
     let part = dir.join(part_name(now));
+    let cannot = |e| format!("cannot keep prices in {}: {e}", from_home(dir, home));
     // A file left at the part file's name, or a link planted there, is removed, not
     // followed: the new one is created afresh.
     let _ = std::fs::remove_file(&part);
-    let written = std::fs::create_dir_all(dir)
-        .and_then(|()| {
-            File::options()
-                .write(true)
-                .create_new(true)
-                .open(&part)?
-                .write_all(bytes)
-        })
-        .and_then(|()| std::fs::rename(&part, file));
-    if let Err(e) = written {
+    let written = std::fs::create_dir_all(dir).and_then(|()| {
+        File::options()
+            .write(true)
+            .create_new(true)
+            .open(&part)?
+            .write_all(bytes)
+    });
+    let day = written.map_err(cannot).and_then(|()| {
+        let day = modified_day(&File::open(&part).map_err(|e| e.to_string())?)?;
+        if days.contains(&day) {
+            return Ok(day);
+        }
+        let (from, to) = (shown(*days.start()), shown(*days.end()));
+        let day = shown(day);
+        Err(format!(
+            "prices dated {day} (UTC) are not used, only those dated {from} to {to}"
+        ))
+    });
+    let kept = day.and_then(|day| std::fs::rename(&part, file).map(|()| day).map_err(cannot));
+    if kept.is_err() {
         let _ = std::fs::remove_file(&part);
-        return Err(format!("cannot keep prices in {}: {e}", dir.display()));
     }
-    // The day shown is the kept file's own, as later runs read it.
-    let opened = File::open(file).map_err(|e| e.to_string());
-    let day = opened.and_then(|f| modified_day(&f));
-    let day = day.map_err(|e| format!("cannot read the kept prices' time: {e}"))?;
+    sweep(dir);
     Ok(Prices {
         models,
-        source: Source::Fetched(shown(day)),
+        source: Source::Fetched(shown(kept?)),
     })
+}
+
+/// Removes the part files in `dir` last written over a day ago, which a run stopped
+/// before its rename left; a newer one may be another run's.
+fn sweep(dir: &Path) {
+    let day_ago = SystemTime::now() - Duration::from_secs(24 * 60 * 60);
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        let modified = entry.metadata().and_then(|m| m.modified());
+        let old = modified.is_ok_and(|t| t < day_ago);
+        if old && name.starts_with("prices.json.") && name.ends_with(".part") {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
 }
 
 /// The part file's name for this process at time `now`: 2 runs sharing a cache folder and
@@ -281,14 +342,17 @@ fn part_name(now: jiff::Timestamp) -> String {
     )
 }
 
-/// The prices an earlier fetch kept as `file`, if it exists and is newer than the
-/// bundled prices.
-fn kept(file: &Path) -> Result<Option<Prices>, String> {
+/// The prices an earlier fetch kept as `file`, if it exists and is dated within `days`.
+fn kept(
+    file: &Path,
+    days: &RangeInclusive<Date>,
+    home: Option<&str>,
+) -> Result<Option<Prices>, String> {
     let read = match File::open(file) {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
         opened => opened.map_err(|e| e.to_string()).and_then(|f| {
             let day = modified_day(&f)?;
-            if day <= READ_ON {
+            if !days.contains(&day) {
                 return Ok(None);
             }
             let models = checked(&read_capped(f, CAP)?)?;
@@ -298,11 +362,16 @@ fn kept(file: &Path) -> Result<Option<Prices>, String> {
             }))
         }),
     };
-    read.map_err(|e| format!("kept prices {} not used: {e}", file.display()))
+    read.map_err(|e| format!("kept prices {} not used: {e}", from_home(file, home)))
+}
+
+/// `path` as the report shows paths: from `~` when it is under the home folder `home`.
+fn from_home(path: &Path, home: Option<&str>) -> String {
+    crate::report::display_path(&path.display().to_string(), home)
 }
 
 /// The day, in UTC, `f` was last written.
-fn modified_day(f: &File) -> Result<jiff::civil::Date, String> {
+fn modified_day(f: &File) -> Result<Date, String> {
     let modified = f.metadata().and_then(|m| m.modified());
     let at = jiff::Timestamp::try_from(modified.map_err(|e| e.to_string())?);
     Ok(at
@@ -312,7 +381,7 @@ fn modified_day(f: &File) -> Result<jiff::civil::Date, String> {
 }
 
 /// A day as the report shows it, such as `29 November 2026`.
-fn shown(day: jiff::civil::Date) -> String {
+fn shown(day: Date) -> String {
     day.strftime("%-d %B %Y").to_string()
 }
 

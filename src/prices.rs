@@ -67,7 +67,7 @@ impl Prices {
     #[must_use]
     pub fn bundled() -> Self {
         Self {
-            models: parse(BUNDLED).expect("the bundled prices parse"),
+            models: parse(BUNDLED, |_| false).expect("the bundled prices parse"),
             source: Source::Bundled,
         }
     }
@@ -78,7 +78,7 @@ impl Prices {
     /// Returns a message naming the file and the first entry that is not a price, as
     /// [`parse`] finds it.
     pub fn from_file(text: &str, shown: &str) -> Result<Self, String> {
-        let models = parse(text).map_err(|e| format!("price file {shown}: {e}"))?;
+        let models = parse(text, |_| false).map_err(|e| format!("price file {shown}: {e}"))?;
         Ok(Self {
             models,
             source: Source::File(shown.to_owned()),
@@ -122,7 +122,7 @@ impl Prices {
             Source::Bundled => None,
             Source::File(file) => Some(format!("the price file {file}, given with --prices")),
             Source::Fetched(day) => Some(format!(
-                "prices fetched from {} on {day} with --prices-update",
+                "prices fetched from {} on {day} (UTC) with --prices-update",
                 update::URL
             )),
         }
@@ -167,8 +167,9 @@ const BASE: &str = "input_cost_per_token";
 /// above 0 but too small for an f64 to hold whole (below about 2.2e-308), a tier
 /// field not written as `input_cost_per_token_above_<N>k_tokens` with N a whole number
 /// without leading zeros
-/// and a tier without `input_cost_per_token`, and when no model has a price at all.
-fn parse(text: &str) -> Result<HashMap<String, Price>, String> {
+/// and a tier without `input_cost_per_token`, and when no model has a price at all. An
+/// entry malformed in one of these ways is left out instead when `skip` holds for its model.
+fn parse(text: &str, skip: impl Fn(&str) -> bool) -> Result<HashMap<String, Price>, String> {
     let doc: Value = serde_json::from_str(text).map_err(|e| format!("not valid JSON: {e}"))?;
     serde_json::from_str::<UniqueKeys>(text).map_err(|e| e.to_string())?;
     let entries = doc
@@ -179,8 +180,12 @@ fn parse(text: &str) -> Result<HashMap<String, Price>, String> {
         serde_json::from_str(text).map_err(|e| e.to_string())?;
     let mut models = HashMap::new();
     for (model, entry) in entries {
-        if let Some(price) = price(model, entry, &written[model])? {
-            models.insert(model.clone(), price);
+        match price(model, entry, &written[model]) {
+            Ok(Some(price)) => {
+                models.insert(model.clone(), price);
+            }
+            Err(e) if !skip(model) => return Err(e),
+            _ => {}
         }
     }
     if models.is_empty() {

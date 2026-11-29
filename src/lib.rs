@@ -199,13 +199,36 @@ pub(crate) fn read_prices(cli: &Cli, home: Option<&str>) -> Result<prices::Price
     let (prices, warnings) = prices::update::current(
         prices::update::cache_dir().as_deref(),
         cli.prices_update.then_some(prices::update::curl),
+        &prices::update::usable_days(),
+        home,
     );
-    // A warning can quote the fetched file, so no control character of it reaches the
-    // terminal.
     for warning in warnings {
-        eprintln!("bigsister: {}", warning.replace(char::is_control, "?"));
+        eprintln!("bigsister: {}", printable(&warning));
     }
     Ok(prices)
+}
+
+/// The most characters of a warning printed.
+const WARNING_CHARS: usize = 300;
+
+/// `warning`, which can quote a fetched file, as printed: each control character, and
+/// each character that reorders or hides text (bidirectional controls, zero-width
+/// characters, line and paragraph separators, the byte order mark), as `?`, and at most
+/// [`WARNING_CHARS`] characters, then `...`.
+fn printable(warning: &str) -> String {
+    let hidden = |c: char| {
+        c.is_control()
+            || matches!(c, '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}')
+    };
+    let mut shown: String = warning
+        .chars()
+        .take(WARNING_CHARS)
+        .map(|c| if hidden(c) { '?' } else { c })
+        .collect();
+    if warning.chars().nth(WARNING_CHARS).is_some() {
+        shown.push_str("...");
+    }
+    shown
 }
 
 /// Prices a section at `--usd-per-mtok`'s one rate, or names the prices in use in its note.

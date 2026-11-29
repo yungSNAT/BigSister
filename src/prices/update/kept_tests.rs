@@ -1,11 +1,11 @@
-//! Which kept prices are used, which fetched entries are skipped, and which part files are
-//! swept.
+//! Where prices are kept, which kept prices are used, which fetched entries are skipped,
+//! and which part files are swept.
 
 use std::time::{Duration, SystemTime};
 
 use serde_json::json;
 
-use super::tests::{NO_FETCH, bundled_with, fetched, folder};
+use super::tests::{ALL_DAYS, NO_FETCH, bundled_with, fetched, folder};
 use super::*;
 
 /// Sets `file`'s modification time to `secs` seconds after 1970.
@@ -26,7 +26,7 @@ fn kept_prices_dated_after_today_are_not_used() {
     let file = dir.join("prices.json");
     std::fs::write(&file, fetched()).expect("kept");
     dated(&file, 4_070_908_800);
-    let (prices, warnings) = current(Some(dir.as_path()), NO_FETCH);
+    let (prices, warnings) = current(Some(dir.as_path()), NO_FETCH, &usable_days(), None);
     assert_eq!(prices.basis(), "bundled");
     assert!(warnings.is_empty(), "{warnings:?}");
 }
@@ -39,7 +39,7 @@ fn kept_prices_dated_the_day_the_bundled_prices_were_read_are_used() {
     let file = dir.join("prices.json");
     std::fs::write(&file, fetched()).expect("kept");
     dated(&file, 1_795_521_600);
-    let (prices, warnings) = current(Some(dir.as_path()), NO_FETCH);
+    let (prices, warnings) = current(Some(dir.as_path()), NO_FETCH, &usable_days(), None);
     assert!(warnings.is_empty(), "{warnings:?}");
     assert_eq!(prices.basis(), "prices_update");
 }
@@ -82,7 +82,76 @@ fn part_files_left_over_a_day_ago_are_swept() {
         dated(file, secs - 2 * 86_400);
     }
     dated(&fresh, secs - 3_600);
-    keep(&dir.join("prices.json"), &fetched(), now).expect("kept");
+    keep(&dir.join("prices.json"), &fetched(), now, &ALL_DAYS, None).expect("kept");
     assert!(!old.exists());
     assert!(fresh.exists() && other.exists());
+}
+
+/// A fetch later runs would not use, as with a clock behind the bundled prices' day, is
+/// refused with its day, and the earlier kept prices stay.
+#[test]
+fn a_fetch_dated_outside_the_usable_days_is_refused_with_its_day() {
+    let dir = folder("outside");
+    let file = dir.join("prices.json");
+    std::fs::write(&file, "earlier").expect("earlier prices");
+    let later = jiff::civil::date(2999, 1, 1)..=jiff::civil::date(2999, 12, 31);
+    let now = jiff::Timestamp::now();
+    let err = keep(&file, &fetched(), now, &later, None).expect_err("refused");
+    let day = err
+        .strip_prefix("prices dated ")
+        .and_then(|e| {
+            e.strip_suffix(
+                " (UTC) are not used, only those dated 1 January 2999 to 31 December 2999",
+            )
+        })
+        .expect(&err);
+    assert!(Date::strptime("%d %B %Y", day).is_ok(), "{err}");
+    assert_eq!(std::fs::read_to_string(&file).expect("kept"), "earlier");
+    assert_eq!(
+        std::fs::read_dir(&dir).expect("folder").count(),
+        1,
+        "no part file is left"
+    );
+}
+
+/// When the rename fails, here onto a folder, the part file goes and the warnings show
+/// the cache folder from `~`.
+#[test]
+fn a_failed_rename_leaves_no_part_file_and_paths_show_from_home() {
+    let dir = folder("rename");
+    let cache = dir.join("cache");
+    std::fs::create_dir_all(cache.join("prices.json")).expect("a folder in the way");
+    let home = crate::report::display_path(&dir.display().to_string(), None);
+    let fetch = Some(|| Ok(fetched()));
+    let (prices, warnings) = current(Some(cache.as_path()), fetch, &ALL_DAYS, Some(&home));
+    assert_eq!(prices.basis(), "bundled");
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    assert!(
+        warnings[0].starts_with("--prices-update failed: cannot keep prices in ~/cache: "),
+        "{warnings:?}"
+    );
+    assert!(
+        warnings[1].starts_with("kept prices ~/cache/prices.json not used: "),
+        "{warnings:?}"
+    );
+    assert_eq!(
+        std::fs::read_dir(&cache).expect("folder").count(),
+        1,
+        "no part file is left"
+    );
+}
+
+/// An empty or relative `XDG_CACHE_HOME` gives way to `~/.cache`.
+#[test]
+fn a_relative_or_empty_xdg_cache_home_is_not_used() {
+    let home = PathBuf::from(if cfg!(windows) { r"C:\home" } else { "/home/u" });
+    let xdg = home.join("xdg");
+    let fallback = Some(home.join(".cache"));
+    for value in ["", "cache", "./cache"] {
+        let got = xdg_cache(Some(std::ffi::OsStr::new(value)), Some(home.clone()));
+        assert_eq!(got, fallback, "{value:?}");
+    }
+    assert_eq!(xdg_cache(None, Some(home.clone())), fallback);
+    assert_eq!(xdg_cache(Some(xdg.as_os_str()), Some(home)), Some(xdg));
+    assert_eq!(xdg_cache(None, None), None);
 }
