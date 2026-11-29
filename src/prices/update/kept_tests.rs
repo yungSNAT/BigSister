@@ -82,7 +82,7 @@ fn part_files_left_over_a_day_ago_are_swept() {
         dated(file, secs - 2 * 86_400);
     }
     dated(&fresh, secs - 3_600);
-    keep(&dir.join("prices.json"), &fetched(), now, &ALL_DAYS, None).expect("kept");
+    keep(&dir.join("prices.json"), &fetched(), now, || ALL_DAYS, None).expect("kept");
     assert!(!old.exists());
     assert!(fresh.exists() && other.exists());
 }
@@ -96,7 +96,7 @@ fn a_fetch_dated_outside_the_usable_days_is_refused_with_its_day() {
     std::fs::write(&file, "earlier").expect("earlier prices");
     let later = jiff::civil::date(2999, 1, 1)..=jiff::civil::date(2999, 12, 31);
     let now = jiff::Timestamp::now();
-    let err = keep(&file, &fetched(), now, &later, None).expect_err("refused");
+    let err = keep(&file, &fetched(), now, || later.clone(), None).expect_err("refused");
     let day = err
         .strip_prefix("prices dated ")
         .and_then(|e| {

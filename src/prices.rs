@@ -203,7 +203,14 @@ fn price(model: &str, entry: &Value, written: &RawValue) -> Result<Option<Price>
     let entry = entry
         .as_object()
         .ok_or_else(|| format!("{model}: not a JSON object"))?;
-    serde_json::from_str::<UniqueKeys>(written.get()).map_err(|e| format!("{model}: {e}"))?;
+    // serde counts the line and column from the entry's start, not the file's: cut them.
+    serde_json::from_str::<UniqueKeys>(written.get()).map_err(|e| {
+        let e = e.to_string();
+        format!(
+            "{model}: {}",
+            e.rsplit_once(" at line ").map_or(e.as_str(), |(e, _)| e)
+        )
+    })?;
     let written: HashMap<String, Box<RawValue>> =
         serde_json::from_str(written.get()).map_err(|e| e.to_string())?;
     let mut base = None;
