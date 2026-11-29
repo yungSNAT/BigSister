@@ -70,8 +70,8 @@ pub fn usable_days() -> RangeInclusive<Date> {
 /// The prices to use when neither `--prices` nor `--usd-per-mtok` is given, and a
 /// warning for each problem met. With `fetch` (`--prices-update`), the prices it fetches,
 /// kept in `dir`; without it, or when it fails, the prices an earlier fetch kept in `dir`
-/// if they pass [`checked`] and are dated within `days()`; else the bundled ones. Warnings
-/// show paths under the home folder `home` from `~`.
+/// if they pass [`checked`] and are dated within `days()`, read after any fetch; else the
+/// bundled ones. Warnings show paths under the home folder `home` from `~`.
 pub fn current<F, D>(
     dir: Option<&Path>,
     fetch: Option<F>,
@@ -83,12 +83,11 @@ where
     D: Fn() -> RangeInclusive<Date>,
 {
     let file = dir.map(|d| d.join("prices.json"));
-    let usable = days();
     let mut failed = None;
     if let Some(fetch) = fetch {
         let fetched = match &file {
             Some(file) => {
-                fetch().and_then(|bytes| keep(file, &bytes, jiff::Timestamp::now(), &usable, home))
+                fetch().and_then(|bytes| keep(file, &bytes, jiff::Timestamp::now(), &days(), home))
             }
             None => Err("no cache folder to keep prices in".to_owned()),
         };
@@ -98,7 +97,7 @@ where
         }
     }
     let mut warnings = Vec::new();
-    let prices = match file.as_deref().map(|f| kept(f, &usable, home)) {
+    let prices = match file.as_deref().map(|f| kept(f, &days(), home)) {
         Some(Ok(Some(prices))) => prices,
         Some(Err(e)) => {
             warnings.push(e);

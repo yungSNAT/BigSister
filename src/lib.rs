@@ -212,13 +212,14 @@ pub(crate) fn read_prices(cli: &Cli, home: Option<&str>) -> Result<prices::Price
 const WARNING_CHARS: usize = 300;
 
 /// `warning`, which can quote a fetched file, as printed: each control character, and
-/// each character that reorders or hides text (bidirectional controls, zero-width
-/// characters, line and paragraph separators, the byte order mark), as `?`, and at most
+/// each character that reorders or hides text (bidirectional marks, embeddings,
+/// overrides and isolates, zero-width and invisible characters, line and paragraph
+/// separators, the deprecated format characters, the byte order mark), as `?`, and at most
 /// [`WARNING_CHARS`] characters, then `...`.
 fn printable(warning: &str) -> String {
     let hidden = |c: char| {
         c.is_control()
-            || matches!(c, '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}')
+            || matches!(c, '\u{061C}' | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{FEFF}')
     };
     let mut shown: String = warning
         .chars()

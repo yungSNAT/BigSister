@@ -171,10 +171,13 @@ const BASE: &str = "input_cost_per_token";
 /// entry malformed in one of these ways is left out instead when `skip` holds for its model.
 fn parse(text: &str, skip: impl Fn(&str) -> bool) -> Result<HashMap<String, Price>, String> {
     let doc: Value = serde_json::from_str(text).map_err(|e| format!("not valid JSON: {e}"))?;
-    serde_json::from_str::<UniqueKeys>(text).map_err(|e| e.to_string())?;
     let entries = doc
         .as_object()
         .ok_or("not a JSON object of model ids and their prices")?;
+    // Model ids repeat in no file; a key repeated inside an entry makes that entry
+    // malformed, which `price` reports.
+    let mut top = serde_json::Deserializer::from_str(text);
+    de::Deserializer::deserialize_any(&mut top, UniqueKeys(false)).map_err(|e| e.to_string())?;
     // Each entry's text as the file writes it, which keeps a price's digits whole.
     let written: HashMap<String, Box<RawValue>> =
         serde_json::from_str(text).map_err(|e| e.to_string())?;
@@ -200,6 +203,7 @@ fn price(model: &str, entry: &Value, written: &RawValue) -> Result<Option<Price>
     let entry = entry
         .as_object()
         .ok_or_else(|| format!("{model}: not a JSON object"))?;
+    serde_json::from_str::<UniqueKeys>(written.get()).map_err(|e| format!("{model}: {e}"))?;
     let written: HashMap<String, Box<RawValue>> =
         serde_json::from_str(written.get()).map_err(|e| e.to_string())?;
     let mut base = None;
@@ -257,12 +261,13 @@ fn too_small(written: &str) -> bool {
             .is_ok_and(|n| n.abs() < f64::MIN_POSITIVE)
 }
 
-/// A JSON value none of whose objects repeats a key.
-struct UniqueKeys;
+/// A JSON value none of whose objects repeats a key; with `false`, only its own keys are
+/// checked, not those of the values inside it.
+struct UniqueKeys(bool);
 
 impl<'de> Deserialize<'de> for UniqueKeys {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        d.deserialize_any(UniqueKeys)
+        d.deserialize_any(UniqueKeys(true))
     }
 }
 
@@ -281,7 +286,11 @@ impl<'de> Visitor<'de> for UniqueKeys {
                     "{key} appears twice in one object"
                 )));
             }
-            map.next_value::<UniqueKeys>()?;
+            if self.0 {
+                map.next_value::<UniqueKeys>()?;
+            } else {
+                map.next_value::<de::IgnoredAny>()?;
+            }
         }
         Ok(self)
     }
