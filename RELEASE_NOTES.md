@@ -14,7 +14,7 @@ BigSister v0.2.1 adds a `permissions` section, a `diff` command, Antigravity's l
 - `--by-day` adds a `models` table of input-side cost by the local day of each reply, latest first.
 - OpenTelemetry GenAI spans in OTLP/JSON trace files (`--otlp-root`, `--agent otlp`), from any agent that records them, for `models` (cost by model, with cache reads and writes) and `tools` (calls and errors). A span counts as a reply only when its `gen_ai.operation.name` is absent or names an inference operation (`chat`, `generate_content`, `text_completion` or `realtime_inference`), so embeddings and agent spans are not counted as replies, and those with a model and token usage are counted by operation in the `otlp_non_inference_spans` summary key and the `models` table of excluded operations; a span exported again counts once, and when an Anthropic export records the conversation and the response or tool call ID, a matching in-window Claude reply or completed Claude call is counted in its place.
 
-## Fixes
+## Fixes since v0.2.0
 
 - `scan`: scope cross-file UUID deduplication to Claude Code and pi so Gemini CLI, Qwen Code and OpenCode per-session short IDs never collide across files or agents.
 
@@ -42,7 +42,7 @@ BigSister is ShaphansAudit renamed, with 4 new report sections, 4 more agents, p
 - The run header gives the reason each unreadable file or folder was unreadable.
 - `--json` prints `schema_version` 2, which adds the dollar and unpriced columns, each root's `unreadable_reasons` and the new sections.
 
-## Fixes
+## Fixes since v0.1.0
 
 - A Claude record copied into another transcript, as when a session is resumed, counts once, as does a reply another transcript holds under new uuids.
 - Codex commands are paired with the result records Codex writes as each ends; a command or read path that a cell builds from values is skipped rather than guessed.
