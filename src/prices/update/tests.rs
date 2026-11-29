@@ -317,6 +317,58 @@ fn a_fetch_is_kept_and_prices_later_runs() {
 }
 
 #[test]
+fn a_fetch_keeps_only_the_price_fields_of_the_models_it_prices() {
+    let dir = folder("only-prices");
+    let mut text = String::from_utf8(bundled_with(|d| {
+        d["claude-opus-5-5"]["max_input_tokens"] = json!(1_000_000);
+        d.insert("unpriced".into(), json!({"mode": "chat"}));
+        d.insert("free".into(), json!({"input_cost_per_token": 0}));
+        d.insert("odd".into(), json!(5));
+    }))
+    .expect("UTF-8");
+    // A price with more digits than an f64 holds is kept as the fetched file writes it.
+    text.pop();
+    text.push_str(r#","precise":{"input_cost_per_token":3.0000000000000001e-06,"input_cost_per_token_batches":1e-06}}"#);
+    let (prices, warnings) = current(
+        Some(dir.as_path()),
+        Some(|| Ok(text.clone().into_bytes())),
+        || ALL_DAYS,
+        None,
+    );
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let kept = std::fs::read_to_string(dir.join("prices.json")).expect("kept");
+    assert!(
+        kept.contains(r#""precise":{"input_cost_per_token":3.0000000000000001e-06}"#),
+        "{kept}"
+    );
+    let doc: Value = serde_json::from_str(&kept).expect("kept JSON");
+    let mut want: Vec<_> = Prices::bundled().models.into_keys().collect();
+    want.push("precise".to_owned());
+    want.sort();
+    let got: Vec<_> = doc
+        .as_object()
+        .expect("an object")
+        .keys()
+        .cloned()
+        .collect();
+    assert_eq!(got, want);
+    assert_eq!(
+        doc["claude-opus-5-5"],
+        json!({"input_cost_per_token": 4e-06})
+    );
+
+    let (later, warnings) = current(Some(dir.as_path()), NO_FETCH, || ALL_DAYS, None);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    for model in &want {
+        assert_eq!(
+            later.base_usd_per_mtok(model),
+            prices.base_usd_per_mtok(model),
+            "{model}"
+        );
+    }
+}
+
+#[test]
 fn a_failed_fetch_keeps_and_uses_the_earlier_prices() {
     let dir = folder("failed");
     let bytes = fetched();

@@ -6,7 +6,7 @@
 //! a time limit and a size cap. Nothing fetched prices a run, or is written, before it
 //! passes [`checked`].
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
 use std::io::{ErrorKind, Read, Write};
 use std::ops::RangeInclusive;
@@ -15,8 +15,9 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime};
 
 use jiff::civil::Date;
+use serde_json::value::RawValue;
 
-use super::{Price, Prices, Source, parse};
+use super::{BASE, Price, Prices, Source, parse, tier};
 
 /// The only address `--prices-update` fetches: LiteLLM's price file, in the format
 /// `--prices` reads.
@@ -270,8 +271,29 @@ fn checked(bytes: &[u8]) -> Result<HashMap<String, Price>, String> {
     Ok(models)
 }
 
-/// Keeps `bytes`, once they pass [`checked`], as `file`: written beside it, under a name
-/// unique to this process and time `now`, then renamed over it, so a reader never sees
+/// The price file `bytes`, whose checked prices are `models`, cut to the entries of those
+/// models and to their price fields, each as `bytes` writes it, in sorted order: a small
+/// part of a fetched file, which later runs read and check again.
+fn only_prices(bytes: &[u8], models: &HashMap<String, Price>) -> Vec<u8> {
+    let written: HashMap<String, Box<RawValue>> =
+        serde_json::from_slice(bytes).expect("a checked file is a JSON object");
+    let kept: BTreeMap<&str, BTreeMap<String, Box<RawValue>>> = models
+        .keys()
+        .map(|model| {
+            let entry: BTreeMap<String, Box<RawValue>> =
+                serde_json::from_str(written[model].get()).expect("a priced entry is an object");
+            let fields = entry
+                .into_iter()
+                .filter(|(f, _)| f == BASE || tier(f).is_some());
+            (model.as_str(), fields.collect())
+        })
+        .collect();
+    serde_json::to_vec(&kept).expect("JSON text")
+}
+
+/// Keeps the prices in `bytes`, once they pass [`checked`], as `file` ([`only_prices`]):
+/// written beside it, under a name unique to this process and time `now`, then renamed
+/// over it, so a reader never sees
 /// part of a file. The prices are dated by the written file's modification day, which
 /// the rename keeps and later runs read; a day outside `days()`, read once the file is
 /// written, on which later runs would not use them, is refused before the rename, so the
@@ -284,6 +306,7 @@ fn keep(
     home: Option<&str>,
 ) -> Result<Prices, String> {
     let models = checked(bytes)?;
+    let bytes = &only_prices(bytes, &models);
     let dir = file.parent().expect("a file in the cache folder");
     let part = dir.join(part_name(now));
     let cannot = |e| format!("cannot keep prices in {}: {e}", from_home(dir, home));

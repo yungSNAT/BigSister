@@ -158,6 +158,13 @@ impl Prices {
 /// The field holding the price of one uncached input token.
 const BASE: &str = "input_cost_per_token";
 
+/// The `<N>k` of a tier field, `input_cost_per_token_above_<N>k_tokens`, if `field` is one.
+fn tier(field: &str) -> Option<&str> {
+    field
+        .strip_prefix("input_cost_per_token_above_")
+        .and_then(|rest| rest.strip_suffix("_tokens"))
+}
+
 /// The models a price file prices.
 ///
 /// # Errors
@@ -212,10 +219,7 @@ fn price(model: &str, entry: &Value, written: &RawValue) -> Result<Option<Price>
     for (field, value) in entry {
         let most = if field == BASE {
             None
-        } else if let Some(n) = field
-            .strip_prefix("input_cost_per_token_above_")
-            .and_then(|rest| rest.strip_suffix("_tokens"))
-        {
+        } else if let Some(n) = tier(field) {
             Some(thousands(n).ok_or_else(|| {
                 format!("{model}: {field}: a tier is written input_cost_per_token_above_<N>k_tokens, N a whole number")
             })?)
