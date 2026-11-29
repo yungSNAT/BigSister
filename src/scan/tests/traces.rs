@@ -49,7 +49,7 @@ fn assert_dynamic_blob(dets: &[Box<dyn Detector>]) {
         by_day: false,
         home: None,
         usd_per_mtok: None,
-        prices_file: None,
+        prices_source: None,
     };
     assert_eq!(
         dets[0].section(&opts).summary,
@@ -226,7 +226,7 @@ fn parallel_scan_preserves_cross_file_order_and_deduplication_trace() {
         by_day: false,
         home: None,
         usd_per_mtok: None,
-        prices_file: None,
+        prices_source: None,
     };
     assert_eq!(
         dets[0].section(&opts).summary,
@@ -304,7 +304,7 @@ fn non_claude_agents_do_not_collide_on_short_per_session_ids() {
         by_day: false,
         home: None,
         usd_per_mtok: None,
-        prices_file: None,
+        prices_source: None,
     };
     assert_eq!(
         dets[0].section(&opts).summary,

@@ -21,8 +21,8 @@ pub struct Opts {
     pub home: Option<String>,
     /// The rate given with `--usd-per-mtok`, for measured tokens a section prices itself.
     pub usd_per_mtok: Option<f64>,
-    /// The price file given with `--prices`, as the report shows it.
-    pub prices_file: Option<String>,
+    /// The prices in use as the report names them, unless they are the bundled ones.
+    pub prices_source: Option<String>,
 }
 
 /// One table in a section. Column names are `snake_case`; the text view spaces them.

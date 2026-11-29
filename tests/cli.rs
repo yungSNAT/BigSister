@@ -49,7 +49,7 @@ fn run_env(args: &[&str], env: &[(&str, &Path)]) -> (i32, String, String) {
     )
     .expect("PATH");
     // An empty home folder, so that no default folder of the machine running the tests
-    // is read; a test can give its own.
+    // is read, kept prices included; a test can give its own.
     let home = Path::new(env!("CARGO_TARGET_TMPDIR")).join("home-empty");
     std::fs::create_dir_all(&home).expect("home folder");
     let out = Command::new(env!("CARGO_BIN_EXE_bigsister"))
@@ -57,6 +57,8 @@ fn run_env(args: &[&str], env: &[(&str, &Path)]) -> (i32, String, String) {
         .env("PATH", path)
         .env("HOME", &home)
         .env("USERPROFILE", &home)
+        .env("LOCALAPPDATA", &home)
+        .env_remove("XDG_CACHE_HOME")
         .envs(env.iter().copied())
         .current_dir(env!("CARGO_MANIFEST_DIR"))
         .output()
@@ -507,6 +509,232 @@ fn dollar_sections_name_the_basis_of_their_prices() {
     for section in ["pipes", "hooks"] {
         assert_eq!(basis(&all, section), Value::Null, "{section}");
     }
+}
+
+#[test]
+fn prices_update_does_not_go_with_a_price_file_or_a_rate() {
+    for other in [["--prices", "p.json"], ["--usd-per-mtok", "10"]] {
+        let (code, _, stderr) = run(&["models", "--prices-update", other[0], other[1]]);
+        assert_eq!(code, 2, "{stderr}");
+        assert!(stderr.contains("cannot be used with"), "{stderr}");
+    }
+}
+
+/// `--prices-update` through a stand-in `curl` first on `PATH`, which records its
+/// arguments and prints the bundled prices with Opus 5.5 at US$5, so no test touches
+/// the network.
+#[cfg(unix)]
+#[test]
+fn prices_update_fetches_checks_and_keeps_prices_for_later_runs() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("prices-update");
+    let _ = std::fs::remove_dir_all(&dir);
+    let bin = dir.join("bin");
+    std::fs::create_dir_all(&bin).expect("bin folder");
+    let curl = bin.join("curl");
+    std::fs::write(
+        &curl,
+        "#!/bin/sh\nprintf '%s\n' \"$@\" > \"${0%/*}/args.txt\"\nexec cat \"${0%/*}/prices.json\"\n",
+    )
+    .expect("stand-in curl");
+    std::fs::set_permissions(&curl, std::fs::Permissions::from_mode(0o755)).expect("execute bit");
+    let mut doc: Value =
+        serde_json::from_str(include_str!("../src/prices.json")).expect("bundled prices");
+    doc["claude-opus-5-5"]["input_cost_per_token"] = json!(5e-06);
+    let fetched = doc.to_string();
+    std::fs::write(bin.join("prices.json"), &fetched).expect("fetched prices");
+    let system = std::env::var_os("PATH").unwrap_or_default();
+    let path = PathBuf::from(
+        std::env::join_paths(
+            [bin.clone(), stubs().to_path_buf()]
+                .into_iter()
+                .chain(std::env::split_paths(&system)),
+        )
+        .expect("PATH"),
+    );
+    let report = |extra: &[&str], env: &[(&str, &Path)]| {
+        let mut args = vec![
+            "cache",
+            "--claude-root",
+            CACHE,
+            "--agent",
+            "claude",
+            "--since",
+            SINCE,
+            "--json",
+        ];
+        args.extend_from_slice(extra);
+        let (code, stdout, stderr) = run_env(&args, env);
+        assert_eq!(code, 0, "stderr: {stderr}");
+        let doc: Value = serde_json::from_str(&stdout).expect("valid JSON");
+        let first = find(
+            rows(&doc, "cache", 0),
+            &[("scope", json!("main")), ("cause", json!("first reply"))],
+        );
+        (
+            first["write_usd_est"].clone(),
+            doc["detectors"]["cache"]["summary"]["usd_basis"].clone(),
+            doc["detectors"]["cache"]["notes"].to_string(),
+            stderr,
+        )
+    };
+    let (env, kept) = own_home(&dir.join("home"));
+    let kept = dir.join("home").join(kept);
+    let mut env: Vec<_> = env.iter().map(|(k, v)| (*k, v.as_path())).collect();
+    env.push(("PATH", path.as_path()));
+
+    // Opus 5.5 at US$5 instead of US$4 makes the first reply's US$5 of writes US$6.25.
+    let (usd, basis, notes, stderr) = report(&["--prices-update"], &env);
+    assert_eq!((usd, basis), (json!(6.25), json!("prices_update")));
+    assert!(notes.contains("prices fetched from https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json on "), "{notes}");
+    assert_eq!(stderr, "");
+    assert_eq!(std::fs::read_to_string(&kept).expect("kept"), fetched);
+    let args = std::fs::read_to_string(bin.join("args.txt")).expect("curl's arguments");
+    assert!(args.starts_with("-q\n"), "{args}");
+    assert!(
+        args.contains("--proto\n=https\n--proto-redir\n=https\n"),
+        "{args}"
+    );
+
+    // Later runs use the kept prices without fetching, and a failed fetch keeps them.
+    std::fs::remove_file(bin.join("prices.json")).expect("fetch fails from now on");
+    std::fs::remove_file(bin.join("args.txt")).expect("arguments cleared");
+    let (usd, basis, _, stderr) = report(&[], &env);
+    assert_eq!(
+        (usd, basis, stderr),
+        (json!(6.25), json!("prices_update"), String::new())
+    );
+    assert!(!bin.join("args.txt").exists(), "no fetch without the flag");
+    let (usd, basis, _, stderr) = report(&["--prices-update"], &env);
+    assert_eq!((usd, basis), (json!(6.25), json!("prices_update")));
+    assert_eq!(
+        stderr,
+        "bigsister: --prices-update failed: curl failed (exit status: 1); using the prices an earlier fetch kept\n"
+    );
+    assert_eq!(std::fs::read_to_string(&kept).expect("kept"), fetched);
+
+    // With nothing kept (here in another home folder), a failed fetch uses the bundled
+    // prices.
+    let (env, _) = own_home(&dir.join("other-home"));
+    let mut env: Vec<_> = env.iter().map(|(k, v)| (*k, v.as_path())).collect();
+    env.push(("PATH", path.as_path()));
+    let (usd, basis, _, stderr) = report(&["--prices-update"], &env);
+    assert_eq!((usd, basis), (json!(5.0), json!("bundled")));
+    assert_eq!(
+        stderr,
+        "bigsister: --prices-update failed: curl failed (exit status: 1); using the bundled prices\n"
+    );
+}
+
+/// The `models` report's arguments over the `MODELS` fixtures.
+const MODELS_ARGS: [&str; 8] = [
+    "models",
+    "--claude-root",
+    MODELS,
+    "--agent",
+    "claude",
+    "--since",
+    SINCE,
+    "--json",
+];
+
+/// A warning quoting a price file prints none of its control characters: this model
+/// name, repeated, would set the window title and clear the screen.
+#[test]
+fn a_warning_never_prints_the_price_file_s_control_characters() {
+    let home = Path::new(env!("CARGO_TARGET_TMPDIR")).join("prices-control");
+    let _ = std::fs::remove_dir_all(&home);
+    let (env, kept) = own_home(&home);
+    let file = home.join(kept);
+    std::fs::create_dir_all(file.parent().expect("cache folder")).expect("cache folder");
+    std::fs::write(
+        &file,
+        r#"{"\u001b]0;x\u0007\u001b[2J": {}, "\u001b]0;x\u0007\u001b[2J": {}}"#,
+    )
+    .expect("kept prices");
+    let env: Vec<_> = env.iter().map(|(k, v)| (*k, v.as_path())).collect();
+    let (code, _, stderr) = run_env(&MODELS_ARGS, &env);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(stderr.contains(": ?]0;x??[2J appears twice"), "{stderr:?}");
+    assert!(!stderr.trim_end().contains(char::is_control), "{stderr:?}");
+}
+
+/// The environment that gives `bigsister` its own home folder `home`, and the path from
+/// `home` of the file in which it keeps fetched prices on this platform.
+fn own_home(home: &Path) -> (Vec<(&'static str, PathBuf)>, &'static str) {
+    let kept = if cfg!(windows) {
+        "AppData/Local/bigsister/prices.json"
+    } else if cfg!(target_os = "macos") {
+        "Library/Caches/bigsister/prices.json"
+    } else {
+        ".cache/bigsister/prices.json"
+    };
+    let env = vec![
+        ("HOME", home.to_path_buf()),
+        ("USERPROFILE", home.to_path_buf()),
+        ("LOCALAPPDATA", home.join("AppData/Local")),
+        ("XDG_CACHE_HOME", home.join(".cache")),
+    ];
+    (env, kept)
+}
+
+/// A warning quoting a kept file shows the file's path from `~`, puts no bidirectional
+/// or invisible format character on the terminal and stops after 300 characters.
+#[test]
+fn a_kept_file_s_warning_is_short_shows_no_format_character_and_starts_from_home() {
+    let home = Path::new(env!("CARGO_TARGET_TMPDIR")).join("prices-warning");
+    let _ = std::fs::remove_dir_all(&home);
+    let (env, kept) = own_home(&home);
+    let file = home.join(kept);
+    std::fs::create_dir_all(file.parent().expect("cache folder")).expect("cache folder");
+    let env: Vec<_> = env.iter().map(|(k, v)| (*k, v.as_path())).collect();
+    let warning = |text: &str| {
+        std::fs::write(&file, text).expect("kept prices");
+        let (code, _, stderr) = run_env(&MODELS_ARGS, &env);
+        assert_eq!(code, 0, "{stderr}");
+        stderr
+    };
+    // A repeated key is quoted: here with a right-to-left override and a zero-width space.
+    let stderr =
+        warning(r#"{"\u202eab\u200bc\u061cd\u206ae": 1, "\u202eab\u200bc\u061cd\u206ae": 1}"#);
+    let start = format!("bigsister: kept prices ~/{kept} not used: ?ab?c?d?e appears twice");
+    assert!(stderr.starts_with(&start), "{stderr:?}");
+    let long = "A".repeat(1000);
+    let stderr = warning(&format!(r#"{{"{long}": 1, "{long}": 1}}"#));
+    assert!(stderr.ends_with("...\n"), "{stderr:?}");
+    assert_eq!(stderr.trim_end().chars().count(), "bigsister: ".len() + 303);
+}
+
+/// A `curl` in a relative `PATH` entry, here `bin`, the empty entry and `.`, all from
+/// the current folder, never runs.
+#[cfg(unix)]
+#[test]
+fn prices_update_never_runs_a_curl_from_the_current_folder() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("prices-relative");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("bin")).expect("bin folder");
+    for curl in [dir.join("curl"), dir.join("bin").join("curl")] {
+        std::fs::write(&curl, "#!/bin/sh\ntouch \"$0.ran\"\nexit 1\n").expect("planted curl");
+        std::fs::set_permissions(&curl, std::fs::Permissions::from_mode(0o755)).expect("mode");
+    }
+    let (env, _) = own_home(&dir.join("home"));
+    let mut args = MODELS_ARGS.to_vec();
+    args.push("--prices-update");
+    let out = Command::new(env!("CARGO_BIN_EXE_bigsister"))
+        .args(&args)
+        .env("PATH", "bin::.")
+        .envs(env)
+        .current_dir(&dir)
+        .output()
+        .expect("binary runs");
+    let stderr = String::from_utf8(out.stderr).expect("UTF-8");
+    assert_eq!(out.status.code(), Some(0), "{stderr}");
+    assert_eq!(
+        stderr,
+        "bigsister: --prices-update failed: curl not found; using the bundled prices\n"
+    );
+    assert!(!dir.join("curl.ran").exists() && !dir.join("bin/curl.ran").exists());
 }
 
 #[test]
@@ -2223,6 +2451,8 @@ fn paths_under_home_start_with_a_tilde() {
         ])
         .env("HOME", home)
         .env("USERPROFILE", home)
+        .env("LOCALAPPDATA", home)
+        .env_remove("XDG_CACHE_HOME")
         .output()
         .expect("binary runs");
     assert!(out.status.success());

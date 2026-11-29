@@ -54,6 +54,7 @@ fn diff_cli(before: String, after: String, json: bool, csv: bool) -> Cli {
         by_day: false,
         usd_per_mtok: None,
         prices: None,
+        prices_update: false,
     }
 }
 
@@ -100,7 +101,7 @@ fuzz_target!(|data: &[u8]| {
         by_day: true,
         home: None,
         usd_per_mtok: None,
-        prices_file: None,
+        prices_source: None,
     };
     let sections: Vec<_> = dets.iter().map(|d| d.section(&opts)).collect();
     let meta = Meta {

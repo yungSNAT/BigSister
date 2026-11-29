@@ -34,6 +34,8 @@ mod forensics {
             .args(args)
             .env("HOME", &home)
             .env("USERPROFILE", &home)
+            .env("LOCALAPPDATA", &home)
+            .env_remove("XDG_CACHE_HOME")
             .output()
             .expect("run bigsister");
         (

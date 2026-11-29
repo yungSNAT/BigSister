@@ -37,7 +37,7 @@ fn table_cells(d: &Rereads, title: &str, keys: &[&str]) -> Value {
         by_day: false,
         home: None,
         usd_per_mtok: None,
-        prices_file: None,
+        prices_source: None,
     };
     let section = d.section(&opts);
     let table = section

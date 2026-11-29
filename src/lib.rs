@@ -50,7 +50,7 @@ pub fn run(cli: &Cli) -> Result<String, String> {
         by_day: cli.by_day,
         home: home.clone(),
         usd_per_mtok: cli.usd_per_mtok,
-        prices_file: prices.file().map(str::to_owned),
+        prices_source: prices.source(),
     };
     let mut sections = build_sections(cli, &prices, &dets, &stats, &opts);
     if cli.command == cli::Command::All {
@@ -183,29 +183,66 @@ fn read_transcripts(
     Ok((scan::scan(&roots, since, prices, dets), skipped))
 }
 
-/// The bundled prices, or those of the price file `--prices` names.
+/// The prices of the price file `--prices` names; the bundled prices with
+/// `--usd-per-mtok`; else those `--prices-update` fetches or an earlier fetch kept, or the
+/// bundled prices, with a warning on standard error for each problem met.
 pub(crate) fn read_prices(cli: &Cli, home: Option<&str>) -> Result<prices::Prices, String> {
-    let Some(path) = &cli.prices else {
+    if let Some(path) = &cli.prices {
+        let shown = report::display_path(&path.display().to_string(), home);
+        let text = std::fs::read_to_string(path)
+            .map_err(|e| format!("cannot read price file {shown}: {e}"))?;
+        return prices::Prices::from_file(&text, &shown);
+    }
+    if cli.usd_per_mtok.is_some() {
         return Ok(prices::Prices::bundled());
-    };
-    let shown = report::display_path(&path.display().to_string(), home);
-    let text = std::fs::read_to_string(path)
-        .map_err(|e| format!("cannot read price file {shown}: {e}"))?;
-    prices::Prices::from_file(&text, &shown)
+    }
+    let (prices, warnings) = prices::update::current(
+        prices::update::cache_dir().as_deref(),
+        cli.prices_update.then_some(prices::update::curl),
+        prices::update::usable_days,
+        home,
+    );
+    for warning in warnings {
+        eprintln!("bigsister: {}", printable(&warning));
+    }
+    Ok(prices)
 }
 
-/// Prices a section at `--usd-per-mtok`'s one rate, or names the price file in its note.
+/// The most characters of a warning printed.
+const WARNING_CHARS: usize = 300;
+
+/// `warning`, which can quote a fetched file, as printed: each control character, and
+/// each character that reorders or hides text (bidirectional marks, embeddings,
+/// overrides and isolates, zero-width and invisible characters, line and paragraph
+/// separators, the deprecated format characters, the byte order mark), as `?`, and at most
+/// [`WARNING_CHARS`] characters, then `...`.
+fn printable(warning: &str) -> String {
+    let hidden = |c: char| {
+        c.is_control()
+            || matches!(c, '\u{061C}' | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{FEFF}')
+    };
+    let mut shown: String = warning
+        .chars()
+        .take(WARNING_CHARS)
+        .map(|c| if hidden(c) { '?' } else { c })
+        .collect();
+    if warning.chars().nth(WARNING_CHARS).is_some() {
+        shown.push_str("...");
+    }
+    shown
+}
+
+/// Prices a section at `--usd-per-mtok`'s one rate, or names the prices in use in its note.
 pub(crate) fn price(cli: &Cli, prices: &prices::Prices, s: &mut report::Section) {
     let basis = if let Some(usd) = cli.usd_per_mtok {
         report::price(s, usd);
         "usd_per_mtok"
-    } else if cli.prices.is_some() {
-        for note in s.notes.iter_mut().filter(|n| *n == prices::NOTE) {
-            *note = prices.note();
-        }
-        "prices_file"
     } else {
-        "bundled"
+        let named = prices.note();
+        for note in s.notes.iter_mut().filter(|n| *n == prices::NOTE) {
+            note.clone_from(&named);
+        }
+        prices.basis()
     };
     let dollars = |c: &str| c.ends_with("_usd_est");
     if s.summary.iter().any(|(k, _)| dollars(k))
