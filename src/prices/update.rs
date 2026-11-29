@@ -262,15 +262,9 @@ fn keep(file: &Path, bytes: &[u8], now: jiff::Timestamp) -> Result<Prices, Strin
         return Err(format!("cannot keep prices in {}: {e}", dir.display()));
     }
     // The day shown is the kept file's own, as later runs read it.
-    let day = File::open(file)
-        .map_err(|e| e.to_string())
-        .and_then(|f| modified_day(&f))
-        .map_err(|e| {
-            format!(
-                "cannot read when prices were kept in {}: {e}",
-                dir.display()
-            )
-        })?;
+    let opened = File::open(file).map_err(|e| e.to_string());
+    let day = opened.and_then(|f| modified_day(&f));
+    let day = day.map_err(|e| format!("cannot read the kept prices' time: {e}"))?;
     Ok(Prices {
         models,
         source: Source::Fetched(shown(day)),
