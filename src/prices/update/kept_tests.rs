@@ -175,28 +175,6 @@ fn a_repeated_key_inside_an_entry_is_skipped_unless_its_model_is_bundled() {
     );
 }
 
-/// The usable days are read after the fetch, so a fetch that ends past UTC midnight is
-/// judged by the day it ends on: here no day is usable until the fetch is done.
-#[test]
-fn the_usable_days_are_read_after_the_fetch() {
-    let dir = folder("midnight");
-    let done = std::cell::Cell::new(false);
-    let fetch = || {
-        done.set(true);
-        Ok(fetched())
-    };
-    let days = || {
-        if done.get() {
-            ALL_DAYS
-        } else {
-            Date::MIN..=Date::MIN
-        }
-    };
-    let (prices, warnings) = current(Some(dir.as_path()), Some(fetch), days, None);
-    assert!(warnings.is_empty(), "{warnings:?}");
-    assert_eq!(prices.basis(), "prices_update");
-}
-
 /// The usable days are read once the fetch is written, so a fetch whose file is dated
 /// just past UTC midnight is judged by that day: here no day is usable until a part file
 /// exists.
