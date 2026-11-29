@@ -627,6 +627,76 @@ fn prices_update_fetches_checks_and_keeps_prices_for_later_runs() {
     );
 }
 
+/// The `models` report's arguments over the `MODELS` fixtures.
+const MODELS_ARGS: [&str; 8] = [
+    "models",
+    "--claude-root",
+    MODELS,
+    "--agent",
+    "claude",
+    "--since",
+    SINCE,
+    "--json",
+];
+
+/// A warning quoting a price file prints none of its control characters: this model
+/// name would set the window title and clear the screen.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn a_warning_never_prints_the_price_file_s_control_characters() {
+    let cache = Path::new(env!("CARGO_TARGET_TMPDIR")).join("prices-control");
+    std::fs::create_dir_all(cache.join("bigsister")).expect("cache folder");
+    std::fs::write(
+        cache.join("bigsister").join("prices.json"),
+        r#"{"\u001b]0;x\u0007\u001b[2J": {"input_cost_per_token": -1}}"#,
+    )
+    .expect("kept prices");
+    let env = [
+        ("LOCALAPPDATA", cache.as_path()),
+        ("XDG_CACHE_HOME", cache.as_path()),
+    ];
+    let (code, _, stderr) = run_env(&MODELS_ARGS, &env);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(
+        stderr.ends_with(": ?]0;x??[2J: input_cost_per_token: not a number of at least 0\n"),
+        "{stderr:?}"
+    );
+    assert!(!stderr.trim_end().contains(char::is_control), "{stderr:?}");
+}
+
+/// A `curl` in a relative `PATH` entry, here `bin`, the empty entry and `.`, all from
+/// the current folder, never runs.
+#[cfg(unix)]
+#[test]
+fn prices_update_never_runs_a_curl_from_the_current_folder() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("prices-relative");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("bin")).expect("bin folder");
+    for curl in [dir.join("curl"), dir.join("bin").join("curl")] {
+        std::fs::write(&curl, "#!/bin/sh\ntouch \"$0.ran\"\nexit 1\n").expect("planted curl");
+        std::fs::set_permissions(&curl, std::fs::Permissions::from_mode(0o755)).expect("mode");
+    }
+    let home = Path::new(env!("CARGO_TARGET_TMPDIR")).join("home-empty");
+    let mut args = MODELS_ARGS.to_vec();
+    args.push("--prices-update");
+    let out = Command::new(env!("CARGO_BIN_EXE_bigsister"))
+        .args(&args)
+        .env("PATH", "bin::.")
+        .env("HOME", &home)
+        .env("XDG_CACHE_HOME", dir.join("cache"))
+        .current_dir(&dir)
+        .output()
+        .expect("binary runs");
+    let stderr = String::from_utf8(out.stderr).expect("UTF-8");
+    assert_eq!(out.status.code(), Some(0), "{stderr}");
+    assert_eq!(
+        stderr,
+        "bigsister: --prices-update failed: curl not found; using the bundled prices\n"
+    );
+    assert!(!dir.join("curl.ran").exists() && !dir.join("bin/curl.ran").exists());
+}
+
 #[test]
 fn models_rank_subagents_at_a_price_file_s_prices() {
     // Fable 5.2 at US$2 under Opus 5.5 at US$4 puts the Fable subagent below its parent's
