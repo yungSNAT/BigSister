@@ -446,7 +446,7 @@ fn the_day_shown_is_the_kept_file_s_own() {
     let dir = folder("day");
     let file = dir.join("prices.json");
     let began = jiff::Timestamp::from_second(1_795_000_000).expect("a time");
-    let prices = keep(&file, &fetched(), began, &ALL_DAYS, None).expect("kept");
+    let prices = keep(&file, &fetched(), began, || ALL_DAYS, None).expect("kept");
     let day = modified_day(&File::open(&file).expect("kept")).expect("a day");
     assert_eq!(
         prices.source(),
@@ -501,7 +501,7 @@ fn a_file_left_at_the_part_name_is_replaced() {
     let dir = folder("part");
     let now = jiff::Timestamp::now();
     std::fs::write(dir.join(part_name(now)), "junk").expect("left part file");
-    let prices = keep(&dir.join("prices.json"), &fetched(), now, &ALL_DAYS, None).expect("kept");
+    let prices = keep(&dir.join("prices.json"), &fetched(), now, || ALL_DAYS, None).expect("kept");
     assert_eq!(opus(&prices), Some(5.0));
     assert_eq!(
         std::fs::read(dir.join("prices.json")).expect("kept"),
@@ -519,7 +519,14 @@ fn a_link_planted_at_the_part_name_is_not_followed() {
     std::fs::create_dir(&cache).expect("cache");
     let now = jiff::Timestamp::now();
     std::os::unix::fs::symlink(&sentinel, cache.join(part_name(now))).expect("link");
-    let prices = keep(&cache.join("prices.json"), &fetched(), now, &ALL_DAYS, None).expect("kept");
+    let prices = keep(
+        &cache.join("prices.json"),
+        &fetched(),
+        now,
+        || ALL_DAYS,
+        None,
+    )
+    .expect("kept");
     assert_eq!(opus(&prices), Some(5.0));
     assert_eq!(
         std::fs::read_to_string(&sentinel).expect("sentinel"),

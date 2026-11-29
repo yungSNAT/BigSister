@@ -70,8 +70,8 @@ pub fn usable_days() -> RangeInclusive<Date> {
 /// The prices to use when neither `--prices` nor `--usd-per-mtok` is given, and a
 /// warning for each problem met. With `fetch` (`--prices-update`), the prices it fetches,
 /// kept in `dir`; without it, or when it fails, the prices an earlier fetch kept in `dir`
-/// if they pass [`checked`] and are dated within `days()`, read after any fetch; else the
-/// bundled ones. Warnings show paths under the home folder `home` from `~`.
+/// if they pass [`checked`] and are dated within `days()`, read once a fetch is written;
+/// else the bundled ones. Warnings show paths under the home folder `home` from `~`.
 pub fn current<F, D>(
     dir: Option<&Path>,
     fetch: Option<F>,
@@ -87,7 +87,7 @@ where
     if let Some(fetch) = fetch {
         let fetched = match &file {
             Some(file) => {
-                fetch().and_then(|bytes| keep(file, &bytes, jiff::Timestamp::now(), &days(), home))
+                fetch().and_then(|bytes| keep(file, &bytes, jiff::Timestamp::now(), &days, home))
             }
             None => Err("no cache folder to keep prices in".to_owned()),
         };
@@ -273,13 +273,14 @@ fn checked(bytes: &[u8]) -> Result<HashMap<String, Price>, String> {
 /// Keeps `bytes`, once they pass [`checked`], as `file`: written beside it, under a name
 /// unique to this process and time `now`, then renamed over it, so a reader never sees
 /// part of a file. The prices are dated by the written file's modification day, which
-/// the rename keeps and later runs read; a day outside `days`, on which later runs would
-/// not use them, is refused before the rename, so the earlier kept prices stay.
+/// the rename keeps and later runs read; a day outside `days()`, read once the file is
+/// written, on which later runs would not use them, is refused before the rename, so the
+/// earlier kept prices stay.
 fn keep(
     file: &Path,
     bytes: &[u8],
     now: jiff::Timestamp,
-    days: &RangeInclusive<Date>,
+    days: impl Fn() -> RangeInclusive<Date>,
     home: Option<&str>,
 ) -> Result<Prices, String> {
     let models = checked(bytes)?;
@@ -298,6 +299,7 @@ fn keep(
     });
     let day = written.map_err(cannot).and_then(|()| {
         let day = modified_day(&File::open(&part).map_err(|e| e.to_string())?)?;
+        let days = days();
         if days.contains(&day) {
             return Ok(day);
         }

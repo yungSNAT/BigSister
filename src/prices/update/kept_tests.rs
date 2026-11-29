@@ -82,7 +82,7 @@ fn part_files_left_over_a_day_ago_are_swept() {
         dated(file, secs - 2 * 86_400);
     }
     dated(&fresh, secs - 3_600);
-    keep(&dir.join("prices.json"), &fetched(), now, &ALL_DAYS, None).expect("kept");
+    keep(&dir.join("prices.json"), &fetched(), now, || ALL_DAYS, None).expect("kept");
     assert!(!old.exists());
     assert!(fresh.exists() && other.exists());
 }
@@ -96,7 +96,7 @@ fn a_fetch_dated_outside_the_usable_days_is_refused_with_its_day() {
     std::fs::write(&file, "earlier").expect("earlier prices");
     let later = jiff::civil::date(2999, 1, 1)..=jiff::civil::date(2999, 12, 31);
     let now = jiff::Timestamp::now();
-    let err = keep(&file, &fetched(), now, &later, None).expect_err("refused");
+    let err = keep(&file, &fetched(), now, || later.clone(), None).expect_err("refused");
     let day = err
         .strip_prefix("prices dated ")
         .and_then(|e| {
@@ -167,10 +167,11 @@ fn a_repeated_key_inside_an_entry_is_skipped_unless_its_model_is_bundled() {
     let opus = r#""claude-opus-5-5":{"#;
     let bad = bundled.replacen(opus, &format!("{opus}\"input_cost_per_token\":4e-6,"), 1);
     assert_ne!(bad, bundled);
+    // No line and column: serde counts them from the entry's start, not the file's.
     let err = checked(bad.as_bytes()).expect_err("a bundled entry stays strict");
-    assert!(
-        err.starts_with("claude-opus-5-5: input_cost_per_token appears twice"),
-        "{err}"
+    assert_eq!(
+        err,
+        "claude-opus-5-5: input_cost_per_token appears twice in one object"
     );
 }
 
@@ -192,6 +193,29 @@ fn the_usable_days_are_read_after_the_fetch() {
         }
     };
     let (prices, warnings) = current(Some(dir.as_path()), Some(fetch), days, None);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(prices.basis(), "prices_update");
+}
+
+/// The usable days are read once the fetch is written, so a fetch whose file is dated
+/// just past UTC midnight is judged by that day: here no day is usable until a part file
+/// exists.
+#[test]
+fn the_usable_days_are_read_once_the_fetch_is_written() {
+    let dir = folder("written");
+    let days = || {
+        let parts = std::fs::read_dir(&dir).into_iter().flatten().flatten();
+        if parts
+            .map(|e| e.file_name())
+            .any(|name| name.to_string_lossy().ends_with(".part"))
+        {
+            ALL_DAYS
+        } else {
+            Date::MIN..=Date::MIN
+        }
+    };
+    let fetch = Some(|| Ok(fetched()));
+    let (prices, warnings) = current(Some(dir.as_path()), fetch, days, None);
     assert!(warnings.is_empty(), "{warnings:?}");
     assert_eq!(prices.basis(), "prices_update");
 }
