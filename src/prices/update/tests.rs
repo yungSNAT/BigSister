@@ -41,95 +41,6 @@ fn opus(prices: &Prices) -> Option<f64> {
     prices.base_usd_per_mtok("claude-opus-5-5")
 }
 
-/// A command run by the platform's shell.
-fn shell(script: &str) -> Command {
-    let (program, flag) = if cfg!(windows) {
-        ("cmd", "/C")
-    } else {
-        ("sh", "-c")
-    };
-    let mut cmd = Command::new(program);
-    cmd.args([flag, script]);
-    cmd
-}
-
-#[test]
-fn curl_runs_with_no_config_file_https_only_and_a_size_cap() {
-    let args = args();
-    assert_eq!(args[0], "-q", "-q must come first to skip .curlrc");
-    let text = args.join(" ");
-    for part in [
-        "--fail",
-        "--max-redirs 2",
-        "--proto =https",
-        "--proto-redir =https",
-        "--max-time 60",
-        "--max-filesize 16777216",
-        &format!("--user-agent bigsister/{}", env!("CARGO_PKG_VERSION")),
-    ] {
-        assert!(text.contains(part), "{part} in {text}");
-    }
-    assert_eq!(args.last().map(String::as_str), Some(URL));
-    assert!(URL.starts_with("https://"));
-}
-
-/// On a machine without `curl`, only Unix can find none.
-#[test]
-fn curl_comes_from_system32_on_windows_and_path_elsewhere() {
-    let program = match program() {
-        Err(e) if cfg!(unix) => return assert_eq!(e, "curl not found"),
-        found => found.expect("curl from System32"),
-    };
-    assert!(program.is_absolute(), "{}", program.display());
-    let name = if cfg!(windows) {
-        r"System32\curl.exe"
-    } else {
-        "curl"
-    };
-    assert!(program.ends_with(name), "{}", program.display());
-}
-
-/// Only absolute `PATH` folders are searched: a stray `:`, `.` or a relative entry would
-/// search from the current folder, and the relative one here holds a runnable `curl`.
-#[cfg(unix)]
-#[test]
-fn curl_is_found_only_in_absolute_path_folders() {
-    use std::os::unix::fs::PermissionsExt;
-    let dir = folder("path");
-    let program = |name: &str, mode: u32| {
-        let curl = dir.join(name).join("curl");
-        std::fs::create_dir_all(dir.join(name)).expect("folder");
-        std::fs::write(&curl, "#!/bin/sh\n").expect("stand-in curl");
-        std::fs::set_permissions(&curl, std::fs::Permissions::from_mode(mode)).expect("mode");
-        curl
-    };
-    program("bin", 0o755);
-    program("plain", 0o644);
-    let good = program("good", 0o755);
-    // `bin` as reached from the current folder: up to `/`, then down.
-    let ups = std::env::current_dir()
-        .expect("current folder")
-        .components()
-        .count()
-        - 1;
-    let relative = std::iter::repeat_n("..", ups)
-        .collect::<PathBuf>()
-        .join(dir.strip_prefix("/").expect("absolute"))
-        .join("bin");
-    assert!(relative.join("curl").is_file(), "{}", relative.display());
-    let mut entries = vec![
-        PathBuf::new(),
-        PathBuf::from("."),
-        relative,
-        dir.join("plain"),
-        dir.join("missing"),
-    ];
-    let path = |entries: &[PathBuf]| std::env::join_paths(entries).expect("PATH");
-    assert_eq!(path_curl(&path(&entries)), Err("curl not found".to_owned()));
-    entries.push(dir.join("good"));
-    assert_eq!(path_curl(&path(&entries)), Ok(good));
-}
-
 #[test]
 fn the_cache_folder_is_absolute_and_bigsister_s_own() {
     if let Some(dir) = cache_dir() {
@@ -139,26 +50,6 @@ fn the_cache_folder_is_absolute_and_bigsister_s_own() {
             dir.display()
         );
     }
-}
-
-#[test]
-fn a_run_gives_its_output_only_on_success_and_under_the_cap() {
-    let out = run(shell("echo 0123456789"), 100).expect("echo runs");
-    assert!(out.starts_with(b"0123456789"), "{out:?}");
-    assert_eq!(
-        run(shell("echo 0123456789"), 4),
-        Err("more than 4 bytes".to_owned())
-    );
-    let failed = run(shell("exit 22"), 100).expect_err("exit 22 fails");
-    assert!(
-        failed.starts_with("curl failed (") && failed.contains("22"),
-        "{failed}"
-    );
-    let missing = run(Command::new("bigsister-no-such-program"), 100).expect_err("missing");
-    assert!(
-        missing.starts_with("cannot run bigsister-no-such-program: "),
-        "{missing}"
-    );
 }
 
 #[test]
@@ -328,7 +219,7 @@ fn a_fetch_keeps_only_the_price_fields_of_the_models_it_prices() {
     .expect("UTF-8");
     // A price with more digits than an f64 holds is kept as the fetched file writes it.
     text.pop();
-    text.push_str(r#","precise":{"input_cost_per_token":3.0000000000000001e-06,"input_cost_per_token_batches":1e-06}}"#);
+    text.push_str(r#","precise":{"input_cost_per_token":3.0000000000000001e-06,"input_cost_per_token_above_200k_tokens":6e-06,"input_cost_per_token_batches":1e-06}}"#);
     let (prices, warnings) = current(
         Some(dir.as_path()),
         Some(|| Ok(text.clone().into_bytes())),
@@ -338,7 +229,7 @@ fn a_fetch_keeps_only_the_price_fields_of_the_models_it_prices() {
     assert!(warnings.is_empty(), "{warnings:?}");
     let kept = std::fs::read_to_string(dir.join("prices.json")).expect("kept");
     assert!(
-        kept.contains(r#""precise":{"input_cost_per_token":3.0000000000000001e-06}"#),
+        kept.contains(r#""precise":{"input_cost_per_token":3.0000000000000001e-06,"input_cost_per_token_above_200k_tokens":6e-06}"#),
         "{kept}"
     );
     let doc: Value = serde_json::from_str(&kept).expect("kept JSON");
@@ -359,13 +250,7 @@ fn a_fetch_keeps_only_the_price_fields_of_the_models_it_prices() {
 
     let (later, warnings) = current(Some(dir.as_path()), NO_FETCH, || ALL_DAYS, None);
     assert!(warnings.is_empty(), "{warnings:?}");
-    for model in &want {
-        assert_eq!(
-            later.base_usd_per_mtok(model),
-            prices.base_usd_per_mtok(model),
-            "{model}"
-        );
-    }
+    assert_eq!(later.models, prices.models);
 }
 
 #[test]
@@ -514,23 +399,6 @@ fn the_day_shown_is_the_kept_file_s_own() {
 fn days_show_as_the_report_writes_them() {
     assert_eq!(shown(jiff::civil::date(2026, 11, 9)), "9 November 2026");
     assert_eq!(shown(READ_ON), super::super::READ);
-}
-
-#[test]
-fn windows_curl_never_comes_from_a_relative_folder() {
-    let fallback = Path::new(r"C:\Windows").join(r"System32\curl.exe");
-    for root in [None, Some(""), Some("relative")] {
-        assert_eq!(
-            windows_curl(root.map(std::ffi::OsStr::new)),
-            fallback,
-            "{root:?}"
-        );
-    }
-    let root = Path::new(if cfg!(windows) { r"D:\Win" } else { "/win" });
-    assert_eq!(
-        windows_curl(Some(root.as_os_str())),
-        root.join(r"System32\curl.exe")
-    );
 }
 
 #[test]

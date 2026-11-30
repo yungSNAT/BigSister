@@ -412,6 +412,8 @@ fn shown(day: Date) -> String {
 }
 
 #[cfg(test)]
+mod curl_tests;
+#[cfg(test)]
 mod kept_tests;
 #[cfg(test)]
 mod tests;
