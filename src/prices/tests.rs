@@ -10,7 +10,8 @@ fn flat(prices: &Prices, model: &str) -> Option<f64> {
 #[test]
 fn the_key_check_names_what_it_expects() {
     let bytes = de::value::BytesDeserializer::<de::value::Error>::new(b"x");
-    let err = UniqueKeys::deserialize(bytes)
+    let err = Reader(false)
+        .deserialize(bytes)
         .err()
         .expect("bytes are refused");
     assert_eq!(
