@@ -100,7 +100,7 @@ fuzz_target!(|data: &[u8]| {
         paths: true,
         by_branch: true,
         by_day: true,
-        by_folder: false,
+        by_folder: true,
         home: None,
         usd_per_mtok: None,
         prices_source: None,

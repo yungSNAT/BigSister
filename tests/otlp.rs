@@ -289,6 +289,46 @@ fn native_pairs_survive_sparse_copies_in_either_order_and_incomplete_claimants()
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// With `--by-folder`, an OTLP copy of a reply the Claude folder holds adds to neither
+/// folder's row: the reply counts once, under the Claude folder.
+#[test]
+fn an_otlp_copy_of_a_claude_reply_counts_under_the_claude_folder_alone() {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/overlap");
+    let otlp = std::env::temp_dir().join(format!("bigsister-by-folder-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&otlp);
+    std::fs::create_dir(&otlp).unwrap();
+    std::fs::copy(fixture.join("otlp/one.json"), otlp.join("one.json")).unwrap();
+    let (code, out, err) = run(&[
+        "models",
+        "--since",
+        SINCE,
+        "--json",
+        "--by-folder",
+        "--claude-root",
+        fixture.join("claude").to_str().unwrap(),
+        "--otlp-root",
+        otlp.to_str().unwrap(),
+    ]);
+    std::fs::remove_dir_all(&otlp).unwrap();
+    assert_eq!(code, 0, "{err}");
+    let doc: Value = serde_json::from_str(&out).unwrap();
+    let folders = doc["detectors"]["models"]["tables"][1]["rows"]
+        .as_array()
+        .expect("folder rows");
+    assert_eq!(
+        cells(
+            row(folders, "agent", "claude"),
+            &["replies", "input_tokens"]
+        ),
+        json!([1, 100])
+    );
+    let replies: u64 = folders
+        .iter()
+        .map(|r| r["replies"].as_u64().expect("replies"))
+        .sum();
+    assert_eq!(replies, 1, "{folders:?}");
+}
+
 #[test]
 fn mixed_in_memory_exports_use_both_formats_and_require_a_trace_for_native_precedence() {
     let native = Memory {
