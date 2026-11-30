@@ -508,30 +508,7 @@ fn models_give_cost_by_transcript_folder_only_when_asked() {
     assert_eq!(shown.len(), 2, "{shown:?}");
     // Each folder's row holds what a run on that folder alone counts.
     for (folder, root) in shown.iter().zip([MODELS, MODELS_TIERS]) {
-        let (code, stdout, stderr) = run(&[
-            "models",
-            "--claude-root",
-            root,
-            "--agent",
-            "claude",
-            "--since",
-            SINCE,
-            "--json",
-        ]);
-        assert_eq!(code, 0, "{stderr}");
-        let alone: Value = serde_json::from_str(&stdout).expect("valid JSON");
-        let replies = &alone["detectors"]["models"]["summary"]["replies"];
-        let usd: f64 = rows(&alone, "models", 0)
-            .iter()
-            .map(|row| row["input_usd_est"].as_f64().unwrap_or(0.0))
-            .sum();
-        let row = find(
-            rows(&doc, "models", 1),
-            &[("agent", json!("claude")), ("folder", folder.clone())],
-        );
-        assert_eq!(&row["replies"], replies, "{folder}");
-        let got = row["input_usd_est"].as_f64().expect("dollars");
-        assert!((got - usd).abs() < 0.015, "{folder}: {got} {usd}");
+        assert_folder_row_is_the_folder_alone(&doc, folder, root);
     }
     let plain = models_report(&["--claude-root", MODELS_TIERS]);
     assert_eq!(
@@ -542,6 +519,47 @@ fn models_give_cost_by_transcript_folder_only_when_asked() {
     );
     let notes = plain["detectors"]["models"]["notes"].to_string();
     assert!(!notes.contains("--by-folder"), "{notes}");
+}
+
+/// `folder`'s row of `doc`'s `--by-folder` table holds what a run on `root` alone counts:
+/// its replies, token columns and dollars.
+fn assert_folder_row_is_the_folder_alone(doc: &Value, folder: &Value, root: &str) {
+    let (code, stdout, stderr) = run(&[
+        "models",
+        "--claude-root",
+        root,
+        "--agent",
+        "claude",
+        "--since",
+        SINCE,
+        "--json",
+    ]);
+    assert_eq!(code, 0, "{stderr}");
+    let alone: Value = serde_json::from_str(&stdout).expect("valid JSON");
+    let replies = &alone["detectors"]["models"]["summary"]["replies"];
+    let usd: f64 = rows(&alone, "models", 0)
+        .iter()
+        .map(|row| row["input_usd_est"].as_f64().unwrap_or(0.0))
+        .sum();
+    let row = find(
+        rows(doc, "models", 1),
+        &[("agent", json!("claude")), ("folder", folder.clone())],
+    );
+    assert_eq!(&row["replies"], replies, "{folder}");
+    for column in [
+        "input_tokens",
+        "cache_write_tokens",
+        "cache_read_tokens",
+        "output_tokens",
+    ] {
+        let tokens: u64 = rows(&alone, "models", 0)
+            .iter()
+            .map(|row| row[column].as_u64().expect("tokens"))
+            .sum();
+        assert_eq!(row[column], tokens, "{folder}: {column}");
+    }
+    let got = row["input_usd_est"].as_f64().expect("dollars");
+    assert!((got - usd).abs() < 0.015, "{folder}: {got} {usd}");
 }
 
 /// The sample is one folder, shown as the report shows its root, in every format.
@@ -4439,8 +4457,8 @@ fn output_to_a_closed_pipe_exits_0() {
     assert!(out.stderr.is_empty(), "{out:?}");
 }
 
-/// The tests give the binary its own empty home, so a kept price file on the machine
-/// running them, here one that fails its check, puts no warning on their output.
+/// The pipe test gives the binary its own empty home, so a kept price file on the machine
+/// running it, here one that fails its check, puts no warning on its output.
 #[test]
 fn a_failing_kept_file_on_the_test_machine_leaves_the_pipe_test_passing() {
     let home = Path::new(env!("CARGO_TARGET_TMPDIR")).join("prices-machine");
@@ -4449,7 +4467,6 @@ fn a_failing_kept_file_on_the_test_machine_leaves_the_pipe_test_passing() {
     let file = home.join(kept);
     std::fs::create_dir_all(file.parent().expect("cache folder")).expect("cache folder");
     std::fs::write(&file, "{}").expect("kept prices");
-    // nosemgrep: rust.lang.security.current-exe.current-exe -- the test reruns its own binary as a second process; no trust decision rests on the path
     let out = Command::new(std::env::current_exe().expect("test binary"))
         .args(["--exact", "output_to_a_closed_pipe_exits_0"])
         .envs(env)
