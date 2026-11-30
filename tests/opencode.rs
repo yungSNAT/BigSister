@@ -10,19 +10,22 @@ const SINCE: &str = "2026-11-01T00:00:00Z";
 /// 9 November 2026 at 05:00 UTC, in milliseconds.
 const T0: i64 = 1_794_200_400_000;
 
-/// Runs `bigsister` with an empty home folder, so that no folder of the machine running
-/// the tests is read.
-fn run(args: &[&str]) -> (i32, String, String) {
+/// The binary with an empty home folder, so that no folder of the machine running the
+/// tests is read, kept prices included.
+fn bigsister() -> Command {
     let home = Path::new(env!("CARGO_TARGET_TMPDIR")).join("home-empty-opencode");
     std::fs::create_dir_all(&home).expect("home folder");
-    let out = Command::new(env!("CARGO_BIN_EXE_bigsister"))
-        .args(args)
-        .env("HOME", &home)
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_bigsister"));
+    cmd.env("HOME", &home)
         .env("USERPROFILE", &home)
         .env("LOCALAPPDATA", &home)
-        .env_remove("XDG_CACHE_HOME")
-        .output()
-        .expect("run bigsister");
+        .env_remove("XDG_CACHE_HOME");
+    cmd
+}
+
+/// Runs `bigsister` with an empty home folder.
+fn run(args: &[&str]) -> (i32, String, String) {
+    let out = bigsister().args(args).output().expect("run bigsister");
     (
         out.status.code().unwrap_or(-1),
         String::from_utf8_lossy(&out.stdout).into_owned(),
