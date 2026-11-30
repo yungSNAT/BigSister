@@ -185,7 +185,7 @@ bigsister context --sample
 | `--prices FILE` | the bundled prices | Price token estimates from this price file instead; not with `--usd-per-mtok` |
 | `--prices-update` | off | Fetch current prices, check them and keep them for later runs (below); not with `--prices` or `--usd-per-mtok` |
 
-Each folder option can be given more than once. Two folders of one agent where one is the other or inside it are refused, as their transcripts would count twice.
+Each folder option can be given more than once, on one side of the subcommand: given on both, as in `bigsister --claude-root a models --claude-root b`, only the folders after the subcommand are read. Two folders of one agent where one is the other or inside it are refused, as their transcripts would count twice.
 
 To let a coding agent answer plain-language questions such as 'where did my usage go' or 'is my cache expiring' from this report, give it the skill in [`skills/bigsister/SKILL.md`](skills/bigsister/SKILL.md).
 

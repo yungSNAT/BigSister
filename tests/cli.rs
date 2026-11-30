@@ -624,6 +624,34 @@ fn overlapping_transcript_folders_are_refused() {
     assert_eq!(code, 0, "{stderr}");
 }
 
+/// A folder option given on both sides of the subcommand reads only the folders given
+/// after it, as clap keeps a global option's last side.
+#[test]
+fn a_folder_option_on_both_sides_of_the_subcommand_reads_the_later_side() {
+    let (code, stdout, stderr) = run(&[
+        "--claude-root",
+        MODELS,
+        "models",
+        "--claude-root",
+        MODELS_TIERS,
+        "--agent",
+        "claude",
+        "--since",
+        SINCE,
+        "--json",
+    ]);
+    assert_eq!(code, 0, "{stderr}");
+    let doc: Value = serde_json::from_str(&stdout).expect("valid JSON");
+    let roots = doc["roots"].as_array().expect("roots");
+    assert_eq!(roots.len(), 1, "{roots:?}");
+    assert!(
+        roots[0]["root"]
+            .as_str()
+            .is_some_and(|root| root.ends_with("models-tiers")),
+        "{roots:?}"
+    );
+}
+
 #[test]
 fn dollar_sections_name_the_basis_of_their_prices() {
     let basis =
