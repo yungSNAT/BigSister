@@ -127,9 +127,25 @@ fn a_price_file_replaces_the_bundled_prices() {
 }
 
 /// Malformed price files and the error each must give.
-const MALFORMED: [(&str, &str); 22] = [
+const MALFORMED: [(&str, &str); 26] = [
+    (
+        "{\"m\": {\"input_cost_per_token\": 1e-6, \"x\": {\"a\": 1, \"a\": 2}}}",
+        "price file ~/p.json: m: a appears twice in one object",
+    ),
+    (
+        "{\"m\": {\"modes\": [0, {\"b\": 1, \"b\": {\"c\": 1, \"c\": 2}}], \"input_cost_per_token\": 1e-6}}",
+        "m: b appears twice in one object",
+    ),
     ("", "not valid JSON"),
     ("{\"m\": {\"input_cost_per_token\": 1e-6}", "not valid JSON"),
+    (
+        "{\"m\": {\"input_cost_per_token\": 1e-6, \"max_tokens\": 1e400}}",
+        "not valid JSON: number out of range at line 1",
+    ),
+    (
+        "{\"m\": {\"input_cost_per_token\": 1e400}}",
+        "m: input_cost_per_token: not a number of at least 0",
+    ),
     ("[]", "not a JSON object of model ids"),
     ("{\"m\": 1e-6}", "m: not a JSON object"),
     (
