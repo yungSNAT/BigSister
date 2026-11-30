@@ -2,7 +2,6 @@
 
 use std::fs;
 use std::path::Path;
-use std::process::Command;
 
 use serde_json::{Value, json};
 
@@ -244,7 +243,7 @@ fn diff_reports_clear_errors_for_bad_targets() {
 
     #[cfg(unix)]
     {
-        let out = Command::new(env!("CARGO_BIN_EXE_bigsister"))
+        let out = super::bigsister()
             .args(["diff", "9999-12-31..now", "2026-11-01..now"])
             .env("TZ", "UTC")
             .output()
@@ -277,7 +276,7 @@ fn diff_deduplicates_skipped_roots_across_windows() {
             "h",
         ),
     );
-    let out = Command::new(env!("CARGO_BIN_EXE_bigsister"))
+    let out = super::bigsister()
         .args([
             "diff",
             "2026-11-08T00:00:00Z..2026-11-08T01:00:15Z",
@@ -309,7 +308,7 @@ fn diff_handles_dotdot_dirs_and_rejects_sample_with_folders() {
     fs::create_dir_all(&child).unwrap();
     fs::create_dir_all(&dotted).unwrap();
 
-    let out = Command::new(env!("CARGO_BIN_EXE_bigsister"))
+    let out = super::bigsister()
         .args(["diff", "..", ".", "--json"])
         .current_dir(&child)
         .output()
@@ -321,7 +320,7 @@ fn diff_handles_dotdot_dirs_and_rejects_sample_with_folders() {
         String::from_utf8_lossy(&out.stderr)
     );
 
-    let out_dotted = Command::new(env!("CARGO_BIN_EXE_bigsister"))
+    let out_dotted = super::bigsister()
         .args(["diff", "a..b", "child", "--json"])
         .current_dir(&parent)
         .output()

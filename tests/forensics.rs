@@ -27,17 +27,21 @@ mod forensics {
         fs::write(path, format!("{}\n", lines.join("\n"))).expect("write fixture");
     }
 
-    pub(super) fn run(args: &[&str]) -> (i32, String, String) {
+    /// The binary with an empty home folder, so that no default folder of the machine
+    /// running the tests is read, kept prices included; a test can give its own.
+    pub(super) fn bigsister() -> Command {
         let home = Path::new(env!("CARGO_TARGET_TMPDIR")).join("home-empty-forensics");
         fs::create_dir_all(&home).expect("home folder");
-        let out = Command::new(env!("CARGO_BIN_EXE_bigsister"))
-            .args(args)
-            .env("HOME", &home)
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_bigsister"));
+        cmd.env("HOME", &home)
             .env("USERPROFILE", &home)
             .env("LOCALAPPDATA", &home)
-            .env_remove("XDG_CACHE_HOME")
-            .output()
-            .expect("run bigsister");
+            .env_remove("XDG_CACHE_HOME");
+        cmd
+    }
+
+    pub(super) fn run(args: &[&str]) -> (i32, String, String) {
+        let out = bigsister().args(args).output().expect("run bigsister");
         (
             out.status.code().unwrap_or(-1),
             String::from_utf8_lossy(&out.stdout).into_owned(),

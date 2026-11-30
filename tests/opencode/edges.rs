@@ -1,8 +1,6 @@
 //! OpenCode databases that are unreadable, empty, malformed or oddly placed.
 
 use std::path::Path;
-#[cfg(unix)]
-use std::process::Command;
 
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
@@ -370,13 +368,10 @@ fn a_late_unreadable_row_leaves_no_partial_report() {
 /// The root's counts as JSON, with `--since` read in UTC.
 #[cfg(unix)]
 fn utc_roots(dir: &Path, since: &str) -> Value {
-    let home = Path::new(env!("CARGO_TARGET_TMPDIR")).join("home-empty-opencode");
-    let out = Command::new(env!("CARGO_BIN_EXE_bigsister"))
+    let out = crate::bigsister()
         .args(["all", "--agent", "opencode", "--opencode-root"])
         .arg(dir)
         .args(["--since", since, "--json"])
-        .env("HOME", &home)
-        .env("USERPROFILE", &home)
         .env("TZ", "UTC")
         .output()
         .expect("run bigsister");
