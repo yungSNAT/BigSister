@@ -219,7 +219,7 @@ fn a_fetch_keeps_only_the_price_fields_of_the_models_it_prices() {
     .expect("UTF-8");
     // A price with more digits than an f64 holds is kept as the fetched file writes it.
     text.pop();
-    text.push_str(r#","precise":{"input_cost_per_token":3.0000000000000001e-06,"input_cost_per_token_batches":1e-06}}"#);
+    text.push_str(r#","precise":{"input_cost_per_token":3.0000000000000001e-06,"input_cost_per_token_above_200k_tokens":6e-06,"input_cost_per_token_batches":1e-06}}"#);
     let (prices, warnings) = current(
         Some(dir.as_path()),
         Some(|| Ok(text.clone().into_bytes())),
@@ -229,7 +229,7 @@ fn a_fetch_keeps_only_the_price_fields_of_the_models_it_prices() {
     assert!(warnings.is_empty(), "{warnings:?}");
     let kept = std::fs::read_to_string(dir.join("prices.json")).expect("kept");
     assert!(
-        kept.contains(r#""precise":{"input_cost_per_token":3.0000000000000001e-06}"#),
+        kept.contains(r#""precise":{"input_cost_per_token":3.0000000000000001e-06,"input_cost_per_token_above_200k_tokens":6e-06}"#),
         "{kept}"
     );
     let doc: Value = serde_json::from_str(&kept).expect("kept JSON");
@@ -250,13 +250,7 @@ fn a_fetch_keeps_only_the_price_fields_of_the_models_it_prices() {
 
     let (later, warnings) = current(Some(dir.as_path()), NO_FETCH, || ALL_DAYS, None);
     assert!(warnings.is_empty(), "{warnings:?}");
-    for model in &want {
-        assert_eq!(
-            later.base_usd_per_mtok(model),
-            prices.base_usd_per_mtok(model),
-            "{model}"
-        );
-    }
+    assert_eq!(later.models, prices.models);
 }
 
 #[test]
