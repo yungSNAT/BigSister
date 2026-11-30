@@ -10,11 +10,11 @@
 //! `input_cost_per_token` is unpriced. These are the names LiteLLM's
 //! `model_prices_and_context_window.json` uses, so that file can be given as it is.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 
-use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
-use serde_json::Value;
+use serde::de::{self, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
+use serde_json::error::Category;
 use serde_json::value::RawValue;
 
 pub mod update;
@@ -176,21 +176,26 @@ fn tier(field: &str) -> Option<&str> {
 /// without leading zeros
 /// and a tier without `input_cost_per_token`, and when no model has a price at all. An
 /// entry malformed in one of these ways is left out instead when `skip` holds for its model.
+/// The text is read once; a price field's value is only skimmed, so a price too large for
+/// an f64 is not a number of at least 0.
 fn parse(text: &str, skip: impl Fn(&str) -> bool) -> Result<HashMap<String, Price>, String> {
-    let doc: Value = serde_json::from_str(text).map_err(|e| format!("not valid JSON: {e}"))?;
-    let entries = doc
-        .as_object()
-        .ok_or("not a JSON object of model ids and their prices")?;
-    // Model ids repeat in no file; a key repeated inside an entry makes that entry
-    // malformed, which `price` reports.
-    let mut top = serde_json::Deserializer::from_str(text);
-    de::Deserializer::deserialize_any(&mut top, UniqueKeys(false)).map_err(|e| e.to_string())?;
-    // Each entry's text as the file writes it, which keeps a price's digits whole.
-    let written: HashMap<String, Box<RawValue>> =
-        serde_json::from_str(text).map_err(|e| e.to_string())?;
+    let object = text
+        .trim_start_matches([' ', '\t', '\n', '\r'])
+        .starts_with('{');
+    let mut de = serde_json::Deserializer::from_str(text);
+    let entries = de::Deserializer::deserialize_map(&mut de, Models)
+        .and_then(|entries| de.end().map(|()| entries))
+        .map_err(|e| match e.classify() {
+            Category::Data if !object => {
+                "not a JSON object of model ids and their prices".to_owned()
+            }
+            // In an object, a model id given twice.
+            Category::Data => e.to_string(),
+            _ => format!("not valid JSON: {e}"),
+        })?;
     let mut models = HashMap::new();
-    for (model, entry) in entries {
-        match price(model, entry, &written[model]) {
+    for (model, entry) in &entries {
+        match price(model, entry) {
             Ok(Some(price)) => {
                 models.insert(model.clone(), price);
             }
@@ -204,36 +209,32 @@ fn parse(text: &str, skip: impl Fn(&str) -> bool) -> Result<HashMap<String, Pric
     Ok(models)
 }
 
-/// The price in `model`'s entry, written in the file as `written`, or `None` when it has
+/// The price in `model`'s entry, as the read of the file found it, or `None` when it has
 /// no `input_cost_per_token`.
-fn price(model: &str, entry: &Value, written: &RawValue) -> Result<Option<Price>, String> {
-    let entry = entry
-        .as_object()
-        .ok_or_else(|| format!("{model}: not a JSON object"))?;
-    serde_json::from_str::<UniqueKeys>(written.get())
-        .map_err(|e| format!("{model}: {}", unplaced(&e)))?;
-    let written: HashMap<String, Box<RawValue>> =
-        serde_json::from_str(written.get()).map_err(|e| e.to_string())?;
+fn price(model: &str, entry: &Entry) -> Result<Option<Price>, String> {
+    if !entry.object {
+        return Err(format!("{model}: not a JSON object"));
+    }
+    if let Some(repeated) = &entry.repeated {
+        return Err(format!("{model}: {repeated}"));
+    }
     let mut base = None;
     let mut above = Vec::new();
-    for (field, value) in entry {
-        let most = if field == BASE {
-            None
-        } else if let Some(n) = tier(field) {
-            Some(thousands(n).ok_or_else(|| {
+    for (field, written) in &entry.prices {
+        let most = match tier(field) {
+            None => None,
+            Some(n) => Some(thousands(n).ok_or_else(|| {
                 format!("{model}: {field}: a tier is written input_cost_per_token_above_<N>k_tokens, N a whole number")
-            })?)
-        } else {
-            continue;
+            })?),
         };
         // The decimal the file gives, shifted 6 places: `1e-7 * 1e6` would be
         // 0.09999999999999999, a cent short on a 150,000-token estimate.
-        let usd = value
-            .as_f64()
+        let usd = serde_json::from_str::<f64>(written.get())
+            .ok()
             .and_then(|usd| format!("{usd}e6").parse::<f64>().ok())
             .filter(|usd| usd.is_finite() && *usd >= 0.0)
             .ok_or_else(|| format!("{model}: {field}: not a number of at least 0"))?;
-        if too_small(written[field].get()) {
+        if too_small(written.get()) {
             return Err(format!(
                 "{model}: {field}: a price above 0 but too small to tell from 0 or from other such prices"
             ));
@@ -266,76 +267,109 @@ fn too_small(written: &str) -> bool {
             .is_ok_and(|n| n.abs() < f64::MIN_POSITIVE)
 }
 
-/// `e`'s message without its line and column, which serde counts from the start of the
-/// text it parsed, here one entry, not the file.
-fn unplaced(e: &serde_json::Error) -> String {
-    let e = e.to_string();
-    e.rsplit_once(" at line ")
-        .map_or(e.as_str(), |(message, _)| message)
-        .to_owned()
-}
+/// A price file's entries by model id, in sorted order, refusing a model id given twice.
+struct Models;
 
-/// A JSON value none of whose objects repeats a key; with `false`, only its own keys are
-/// checked, not those of the values inside it.
-struct UniqueKeys(bool);
+impl<'de> Visitor<'de> for Models {
+    type Value = BTreeMap<String, Entry<'de>>;
 
-impl<'de> Deserialize<'de> for UniqueKeys {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        d.deserialize_any(UniqueKeys(true))
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a JSON object of model ids and their prices")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        let mut entries = BTreeMap::new();
+        while let Some(model) = map.next_key::<String>()? {
+            if entries.contains_key(&model) {
+                return Err(de::Error::custom(format!(
+                    "{model} appears twice in one object"
+                )));
+            }
+            let entry = map.next_value_seed(Reader(true))?;
+            entries.insert(model, entry);
+        }
+        Ok(entries)
     }
 }
 
-impl<'de> Visitor<'de> for UniqueKeys {
-    type Value = UniqueKeys;
+/// What reading a JSON value found: whether it is an object, the first key repeated in an
+/// object within it, and, for an entry, its price fields as the file writes them.
+#[derive(Default)]
+struct Entry<'a> {
+    object: bool,
+    repeated: Option<String>,
+    prices: BTreeMap<String, &'a RawValue>,
+}
+
+/// Reads a JSON value into an [`Entry`]; with `true`, a model's entry, whose price fields
+/// are kept, not read.
+struct Reader(bool);
+
+impl<'de> DeserializeSeed<'de> for Reader {
+    type Value = Entry<'de>;
+
+    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+        d.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for Reader {
+    type Value = Entry<'de>;
 
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("a JSON value")
     }
 
-    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self, A::Error> {
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        let mut entry = Entry {
+            object: true,
+            ..Entry::default()
+        };
         let mut keys = HashSet::new();
         while let Some(key) = map.next_key::<String>()? {
-            if !keys.insert(key.clone()) {
-                return Err(de::Error::custom(format!(
-                    "{key} appears twice in one object"
-                )));
+            if !keys.insert(key.clone()) && entry.repeated.is_none() {
+                entry.repeated = Some(format!("{key} appears twice in one object"));
             }
-            if self.0 {
-                map.next_value::<UniqueKeys>()?;
+            if self.0 && (key == BASE || tier(&key).is_some()) {
+                entry.prices.insert(key, map.next_value()?);
             } else {
-                map.next_value::<de::IgnoredAny>()?;
+                let inner = map.next_value_seed(Reader(false))?;
+                entry.repeated = entry.repeated.or(inner.repeated);
             }
         }
-        Ok(self)
+        Ok(entry)
     }
 
-    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self, A::Error> {
-        while seq.next_element::<UniqueKeys>()?.is_some() {}
-        Ok(self)
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+        let mut entry = Entry::default();
+        while let Some(inner) = seq.next_element_seed(Reader(false))? {
+            entry.repeated = entry.repeated.or(inner.repeated);
+        }
+        Ok(entry)
     }
 
-    fn visit_bool<E>(self, _: bool) -> Result<Self, E> {
-        Ok(self)
+    fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
+        Ok(Entry::default())
     }
 
-    fn visit_i64<E>(self, _: i64) -> Result<Self, E> {
-        Ok(self)
+    fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> {
+        Ok(Entry::default())
     }
 
-    fn visit_u64<E>(self, _: u64) -> Result<Self, E> {
-        Ok(self)
+    fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> {
+        Ok(Entry::default())
     }
 
-    fn visit_f64<E>(self, _: f64) -> Result<Self, E> {
-        Ok(self)
+    fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
+        Ok(Entry::default())
     }
 
-    fn visit_str<E>(self, _: &str) -> Result<Self, E> {
-        Ok(self)
+    fn visit_str<E>(self, _: &str) -> Result<Self::Value, E> {
+        Ok(Entry::default())
     }
 
-    fn visit_unit<E>(self) -> Result<Self, E> {
-        Ok(self)
+    fn visit_unit<E>(self) -> Result<Self::Value, E> {
+        Ok(Entry::default())
     }
 }
 
