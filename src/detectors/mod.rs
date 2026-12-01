@@ -23,6 +23,7 @@ mod codex_item_tests;
 mod codex_tests;
 
 use std::collections::{HashMap, HashSet};
+use std::io;
 use std::rc::Rc;
 
 use serde_json::Value;
@@ -172,10 +173,27 @@ pub fn result_chars(content: &Value) -> u64 {
 /// Characters in a value's compact JSON, or in the string itself.
 #[must_use]
 pub fn json_chars(v: &Value) -> u64 {
-    match v {
-        Value::String(s) => chars(s),
-        other => chars(&other.to_string()),
+    if let Value::String(s) = v {
+        return chars(s);
     }
+
+    struct Count(u64);
+
+    impl io::Write for Count {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            // Each UTF-8 scalar starts with one byte outside the continuation range.
+            self.0 += bytes.iter().filter(|&&byte| byte & 0xc0 != 0x80).count() as u64;
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let mut count = Count(0);
+    serde_json::to_writer(&mut count, v).expect("JSON value can be written to a counter");
+    count.0
 }
 
 /// Claude `tool_use` blocks whose result a detector awaits, by id, and the ids of the
@@ -289,6 +307,19 @@ mod tests {
     use super::codex_calls::item_result;
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn json_character_counts_include_compact_escapes() {
+        let text = "é😺\n\t\\\"";
+        assert_eq!(json_chars(&Value::String(text.to_owned())), chars(text));
+        for value in [
+            json!({"nested": {"é": [text, "\u{0001}"]}}),
+            json!([null, true, 12.5, ""]),
+            Value::Null,
+        ] {
+            assert_eq!(json_chars(&value), chars(&value.to_string()));
+        }
+    }
 
     #[test]
     fn an_empty_or_missing_claude_id_is_never_awaited() {
