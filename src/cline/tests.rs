@@ -1,4 +1,5 @@
 use super::*;
+use serde::de::Visitor;
 use std::io::{self, BufReader};
 
 struct FailReader;
@@ -136,9 +137,9 @@ fn streaming_caps_reject_amplification_and_output_bloat() {
     .expect("read msg cap");
     assert_eq!(msg_capped, "bad\n");
 
-    let mut b = Budget { nodes_left: 4 };
+    let mut b = parse::Budget { nodes_left: 4 };
     assert!(
-        BoundedValue(&mut b)
+        parse::BoundedValue(&mut b)
             .visit_bytes::<serde_json::Error>(b"")
             .is_err()
     );
