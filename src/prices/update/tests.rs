@@ -169,6 +169,54 @@ fn other_models_priced_0_or_above_1000_dollars_are_dropped() {
     assert_eq!(models["top"].usd_per_mtok, 1000.0);
 }
 
+/// A price written as `1e400` in a fetched file is skipped for another model and
+/// refused for a bundled one, keeping any earlier fetch.
+#[test]
+fn a_fetched_1e400_price_is_skipped_unless_its_model_is_bundled() {
+    let dir = folder("huge-price");
+    let bundled = String::from_utf8(bundled_with(|_| {})).expect("UTF-8");
+    let huge = concat!(
+        r#"{"huge":{"input_cost_per_token":1e400},"#,
+        r#""huge-tier":{"input_cost_per_token":1e-6,"input_cost_per_token_above_200k_tokens":1e400},"#,
+    );
+    let ok = bundled.replacen('{', huge, 1);
+    let models = checked(ok.as_bytes()).expect("valid");
+    assert!(!models.contains_key("huge") && !models.contains_key("huge-tier"));
+    let (prices, warnings) = current(
+        Some(dir.as_path()),
+        Some(|| Ok(ok.into_bytes())),
+        || ALL_DAYS,
+        None,
+    );
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(prices.basis(), "prices_update");
+    assert_eq!(prices.usd_per_mtok("huge", Default::default), None);
+    let bad = String::from_utf8(bundled_with(|d| {
+        d["claude-opus-5-5"]["input_cost_per_token"] = json!("__HUGE__");
+    }))
+    .expect("UTF-8")
+    .replacen(r#""__HUGE__""#, "1e400", 1);
+    let err = checked(bad.as_bytes()).expect_err("bundled model rejects 1e400");
+    assert_eq!(
+        err,
+        "claude-opus-5-5: input_cost_per_token: not a number of at least 0"
+    );
+    let (fallback, warnings) = current(
+        Some(dir.as_path()),
+        Some(|| Ok(bad.into_bytes())),
+        || ALL_DAYS,
+        None,
+    );
+    assert_eq!(fallback.basis(), "prices_update");
+    assert_eq!(fallback.usd_per_mtok("huge-tier", Default::default), None);
+    assert_eq!(
+        warnings,
+        [
+            "--prices-update failed: claude-opus-5-5: input_cost_per_token: not a number of at least 0; using the prices an earlier fetch kept"
+        ]
+    );
+}
+
 #[test]
 fn a_fetch_is_kept_and_prices_later_runs() {
     let dir = folder("kept");
