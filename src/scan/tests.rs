@@ -118,50 +118,108 @@ fn cline_lists_only_transcripts_in_the_window() {
     fs::remove_dir_all(&dir).expect("remove test directory");
 }
 
-#[test]
-fn scan_memory_rewrites_cline_transcripts() {
-    #[derive(Default)]
-    struct ClineCount(u64);
-    impl Detector for ClineCount {
-        fn agents(&self) -> &'static [Agent] {
-            &[Agent::Cline]
-        }
-        fn wants(&self, _s: &Session, _line: &str) -> bool {
-            true
-        }
-        fn record(&mut self, _s: &Session, _r: &Record<'_>) {
+#[derive(Default)]
+struct ClineCount(u64);
+
+impl Detector for ClineCount {
+    fn agents(&self) -> &'static [Agent] {
+        &[Agent::Cline]
+    }
+    fn wants(&self, _s: &Session, _line: &str) -> bool {
+        true
+    }
+    fn record(&mut self, _s: &Session, r: &Record<'_>) {
+        if r.in_window {
             self.0 += 1;
         }
-        fn section(&self, _opts: &Opts) -> Section {
-            Section {
-                summary: vec![("records".to_owned(), self.0.into())],
-                ..Section::default()
-            }
+    }
+    fn section(&self, _opts: &Opts) -> Section {
+        Section {
+            summary: vec![("records".to_owned(), self.0.into())],
+            ..Section::default()
         }
     }
+}
 
+#[test]
+fn scan_memory_rewrites_cline_transcripts() {
     let prices = Prices::bundled();
     let mut dets: Vec<Box<dyn Detector>> = vec![Box::new(ClineCount::default())];
     let since = parse_ts("2026-11-01T00:00:00Z");
-    let files = [Memory {
+    let dated = [Memory {
         agent: Agent::Cline,
         path: "s.messages.json",
-        text: r#"{"updated_at":"2026-11-09T06:00:00Z","messages":[{"role":"assistant","content":[{"type":"tool_use","id":"c1","name":"run_commands","input":{"commands":["git status"]}}]}]}"#,
+        text: r#"{"updated_at":"2026-11-09T06:00:00Z","messages":[{"role":"assistant","ts":1794204001000,"content":[{"type":"tool_use","id":"c1","name":"run_commands","input":{"commands":["git status"]}}]}]}"#,
     }];
-    let stats = scan_memory(&files, "mem", since, &prices, &mut dets);
+    let stats = scan_memory(&dated, "mem", since, &prices, &mut dets);
     assert_eq!(stats.len(), 1);
     assert_eq!(stats[0].files_with_records, 1);
-    assert_eq!(counted(&dets), serde_json::json!(2));
+    assert_eq!(counted(&dets), serde_json::json!(1));
+
+    let mut undated_dets: Vec<Box<dyn Detector>> = vec![Box::new(ClineCount::default())];
+    let undated = [Memory {
+        agent: Agent::Cline,
+        path: "old.messages.json",
+        text: r#"{"updated_at":"2026-11-09T06:00:00Z","messages":[{"role":"assistant","content":[{"type":"tool_use","id":"c1","name":"run_commands","input":{"commands":["git status"]}}]}]}"#,
+    }];
+    let undated_stats = scan_memory(&undated, "mem", since, &prices, &mut undated_dets);
+    assert_eq!(undated_stats[0].files_with_records, 0);
+    assert_eq!(counted(&undated_dets), serde_json::json!(0));
+}
+
+#[test]
+fn scan_file_cline_window_excludes_undated_and_keeps_until_exclusive() {
+    let doc = r#"{
+        "updated_at": "2026-11-09T06:00:08Z",
+        "messages": [
+            {"role": "assistant", "content": [{"type": "tool_use", "id": "u0", "name": "execute_command", "input": {"command": "echo before"}}]},
+            {"role": "assistant", "ts": 1794204005000, "content": [{"type": "tool_use", "id": "u1", "name": "execute_command", "input": {"command": "echo in"}}]},
+            {"role": "assistant", "ts": 1794204010000, "content": [{"type": "tool_use", "id": "u2", "name": "execute_command", "input": {"command": "echo at_until"}}]}
+        ]
+    }"#;
+    let reader = crate::cline::memory_reader(doc.as_bytes());
+    let prices = Prices::bundled();
+    let mut dets: Vec<Box<dyn Detector>> = vec![Box::new(ClineCount::default())];
+    let mut refs: Vec<&mut (dyn Detector + 'static)> = dets.iter_mut().map(Box::as_mut).collect();
+    let mut st = RootStats::new(Agent::Cline, PathBuf::new());
+    scan_file(
+        reader,
+        None,
+        Path::new("w.messages.json"),
+        &Window {
+            since: parse_ts("2026-11-09T06:00:00Z"),
+            until: parse_ts("2026-11-09T06:00:10Z"),
+            prices: &prices,
+        },
+        &mut refs,
+        &[0],
+        &mut st,
+        &mut Earlier::default(),
+    )
+    .expect("scan");
+    assert_eq!(st.files_with_records, 1);
+    assert_eq!(counted(&dets), serde_json::json!(1));
 }
 
 #[cfg(unix)]
 #[test]
 fn cline_unreadable_file_counts_in_unreadable() {
-    let dir = std::env::temp_dir().join(format!("bigsister-cline-eisdir-{}", std::process::id()));
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("bigsister-cline-perm-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
-    let target = dir.join("target");
-    fs::create_dir_all(&target).expect("mkdir");
-    std::os::unix::fs::symlink(&target, dir.join("bad.messages.json")).expect("symlink");
+    fs::create_dir_all(&dir).expect("mkdir");
+    let bad = dir.join("bad.messages.json");
+    fs::write(
+        &bad,
+        r#"[{"role":"user","ts":1794204001000,"content":"ok"}]"#,
+    )
+    .expect("write");
+    fs::set_permissions(&bad, fs::Permissions::from_mode(0o000)).expect("chmod 000");
+    if fs::File::open(&bad).is_ok() {
+        let _ = fs::set_permissions(&bad, fs::Permissions::from_mode(0o644));
+        let _ = fs::remove_dir_all(&dir);
+        return;
+    }
     let prices = std::rc::Rc::new(Prices::bundled());
     let mut dets = crate::detectors::build(
         crate::cli::Command::Tools,
@@ -174,8 +232,176 @@ fn cline_unreadable_file_counts_in_unreadable() {
         &prices,
         &mut dets,
     );
+    let _ = fs::set_permissions(&bad, fs::Permissions::from_mode(0o644));
     let _ = fs::remove_dir_all(&dir);
     assert_eq!(stats[0].unreadable, 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn cline_rejects_symlinks_dir_links_and_fifos_without_opening_targets() {
+    use std::process::Command;
+    let dir = std::env::temp_dir().join(format!("bigsister-cline-sec-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let root = dir.join("root");
+    let sub_real = root.join("sub_real");
+    let outside = dir.join("outside");
+    fs::create_dir_all(&sub_real).expect("mkdir sub");
+    fs::create_dir_all(&outside).expect("mkdir outside");
+    let secret = outside.join("secret.messages.json");
+    fs::write(
+        &secret,
+        r#"{"updated_at":"2026-11-09T06:00:00Z","messages":[{"role":"assistant","ts":1794204001000,"content":[{"type":"tool_use","id":"s1","name":"execute_command","input":{"command":"must_not_read"}}]}]}"#,
+    )
+    .expect("secret");
+    std::os::unix::fs::symlink(&secret, root.join("bad_file.messages.json")).expect("file symlink");
+    std::os::unix::fs::symlink(&outside, root.join("sub_link")).expect("dir symlink");
+    let fifo = root.join("pipe.messages.json");
+    let mk = Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .expect("run mkfifo");
+    assert!(mk.success(), "mkfifo failed");
+    std::os::unix::fs::symlink(&fifo, root.join("fifo_link.messages.json")).expect("fifo symlink");
+
+    let prices = std::rc::Rc::new(Prices::bundled());
+    let mut dets = crate::detectors::build(
+        crate::cli::Command::Tools,
+        &std::rc::Rc::new(crate::programs::Programs::default()),
+        &prices,
+    );
+    let stats = scan(
+        &[(Agent::Cline, root.clone())],
+        Some(Timestamp::MIN),
+        &prices,
+        &mut dets,
+    );
+    let _ = fs::remove_dir_all(&dir);
+    assert_eq!(stats[0].files, 0);
+    assert_eq!(stats[0].files_with_records, 0);
+    assert_eq!(stats[0].unreadable, 3);
+}
+
+fn setup_cline_open_fixture(tag: &str) -> (PathBuf, PathBuf, PathBuf, PathBuf, PathBuf, PathBuf) {
+    let dir = std::env::temp_dir().join(format!("bigsister-cline-{tag}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let root = dir.join("root");
+    let sub = root.join("sub");
+    let outside = dir.join("outside");
+    fs::create_dir_all(&sub).expect("mkdir sub");
+    fs::create_dir_all(&outside).expect("mkdir outside");
+    let regular = sub.join("good.messages.json");
+    let out_file = outside.join("good.messages.json");
+    fs::write(&regular, b"{\"messages\":[]}").expect("write good");
+    fs::write(&out_file, b"{\"messages\":[]}").expect("write outside");
+    (dir, root, sub, outside, regular, out_file)
+}
+
+#[test]
+fn open_cline_rejects_outside_traversal_and_regular_toctou() {
+    let (dir, root, sub, _outside, regular, out_file) = setup_cline_open_fixture("open");
+    assert!(open_cline(&root, &out_file).is_err());
+    assert!(open_cline(&root, &root.join("../outside/good.messages.json")).is_err());
+    assert!(open_cline(&root, &root).is_err());
+    assert!(open_cline(&dir.join("missing"), &dir.join("missing/a.messages.json")).is_err());
+    assert!(open_cline(&root, &root.join("no_such_dir/a.messages.json")).is_err());
+    assert!(open_cline(&root, &root.join("missing.messages.json")).is_err());
+    assert!(open_cline(&root, &sub).is_err());
+    assert!(open_cline(&root, &regular).is_ok());
+    assert!(open_cline(&root, &root.join("./sub/good.messages.json")).is_ok());
+
+    let swap_target = sub.join("swap.messages.json");
+    fs::write(&swap_target, b"{\"messages\":[]}").expect("write swap");
+    let res = open_cline_with(&root, &swap_target, || {
+        fs::write(
+            &swap_target,
+            b"{\"messages\":[{\"role\":\"user\",\"content\":\"longer\"}]}",
+        )
+        .expect("overwrite");
+    });
+    assert!(res.is_err());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn open_cline_rejects_unix_links_and_toctou() {
+    use std::process::Command;
+    let (dir, root, sub, outside, _regular, out_file) = setup_cline_open_fixture("unix");
+    let file_link = root.join("link.messages.json");
+    std::os::unix::fs::symlink(&out_file, &file_link).expect("symlink");
+    assert!(open_cline(&root, &file_link).is_err());
+    let dir_link = root.join("dir_link");
+    std::os::unix::fs::symlink(&outside, &dir_link).expect("dir link");
+    assert!(open_cline(&root, &dir_link.join("good.messages.json")).is_err());
+
+    let sym_race = sub.join("sym_race.messages.json");
+    fs::write(&sym_race, b"{\"messages\":[]}").expect("write sym_race");
+    assert!(
+        open_cline_with(&root, &sym_race, || {
+            fs::remove_file(&sym_race).expect("rm");
+            std::os::unix::fs::symlink(&out_file, &sym_race).expect("symlink");
+        })
+        .is_err()
+    );
+
+    let fifo_race = sub.join("fifo_race.messages.json");
+    fs::write(&fifo_race, b"{\"messages\":[]}").expect("write fifo_race");
+    assert!(
+        open_cline_with(&root, &fifo_race, || {
+            fs::remove_file(&fifo_race).expect("rm");
+            assert!(
+                Command::new("mkfifo")
+                    .arg(&fifo_race)
+                    .status()
+                    .expect("mkfifo")
+                    .success()
+            );
+        })
+        .is_err()
+    );
+
+    let race_dir = root.join("race_dir");
+    fs::create_dir_all(&race_dir).expect("race_dir");
+    let race_file = race_dir.join("good.messages.json");
+    fs::write(&race_file, b"{\"messages\":[]}").expect("race_file");
+    assert!(
+        open_cline_with(&root, &race_file, || {
+            fs::remove_dir_all(&race_dir).expect("rm race_dir");
+            std::os::unix::fs::symlink(&outside, &race_dir).expect("dir symlink");
+        })
+        .is_err()
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[cfg(windows)]
+#[test]
+fn open_cline_rejects_windows_junction_and_toctou() {
+    let (dir, root, sub, outside, _regular, _out_file) = setup_cline_open_fixture("win");
+    let junction = root.join("junction_dir");
+    let mkj = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(&junction)
+        .arg(&outside)
+        .status()
+        .expect("run mklink /J");
+    assert!(mkj.success(), "mklink /J failed");
+    let mut st = RootStats::new(Agent::Cline, root.clone());
+    let found = cline_logs(&root, SystemTime::UNIX_EPOCH, &mut st);
+    assert!(found.iter().all(|p| !p.starts_with(&junction)), "{found:?}");
+    assert!(open_cline(&root, &junction.join("good.messages.json")).is_err());
+    assert!(open_cline(&root, &junction).is_err());
+
+    let gone = sub.join("gone.messages.json");
+    fs::write(&gone, b"{\"messages\":[]}").expect("write gone");
+    assert!(
+        open_cline_with(&root, &gone, || {
+            fs::remove_file(&gone).expect("rm gone");
+        })
+        .is_err()
+    );
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]

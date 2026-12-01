@@ -1,9 +1,9 @@
 //! Listing transcript files and reading their lines, compressed or not.
 
 use std::borrow::Cow;
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::time::SystemTime;
 
 use jiff::Timestamp;
@@ -51,8 +51,41 @@ pub(super) fn list_files(
 
 /// Cline SDK session files (`*.messages.json`) and legacy task histories
 /// (`api_conversation_history.json`) under `root` modified at or after `cutoff`.
+/// Rejects symlinks, Windows reparse points and special files at discovery without
+/// traversing or opening their targets.
 pub(super) fn cline_logs(root: &Path, cutoff: SystemTime, st: &mut RootStats) -> Vec<PathBuf> {
-    walk_files(root, cutoff, st, is_cline_transcript)
+    let mut out = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Some(entries) = st.readable(fs::read_dir(&dir), "a folder cannot be listed") else {
+            continue;
+        };
+        let entries: Vec<_> = entries
+            .filter_map(|entry| {
+                let read = entry.and_then(|e| e.file_type().map(|ft| (e, ft)));
+                st.readable(read, "a folder entry cannot be read")
+            })
+            .collect();
+        for (entry, ft) in entries {
+            let path = entry.path();
+            if ft.is_dir() {
+                if !ft.is_symlink() && fs::symlink_metadata(&path).is_ok_and(|m| is_safe_dir(&m)) {
+                    stack.push(path);
+                }
+            } else if is_cline_transcript(&path)
+                && let Some(meta) =
+                    st.readable(fs::symlink_metadata(&path), "a file cannot be opened")
+            {
+                if is_regular_file(&meta) {
+                    keep_recent(path, meta.modified(), cutoff, &mut out, st);
+                } else {
+                    st.count_unreadable("a Cline transcript is not a regular file".to_owned());
+                }
+            }
+        }
+    }
+    out.sort();
+    out
 }
 
 fn is_cline_transcript(path: &Path) -> bool {
@@ -60,6 +93,28 @@ fn is_cline_transcript(path: &Path) -> bool {
         name == "api_conversation_history.json"
             || name.as_encoded_bytes().ends_with(b".messages.json")
     })
+}
+
+fn is_regular_file(meta: &fs::Metadata) -> bool {
+    let ft = meta.file_type();
+    ft.is_file() && !ft.is_symlink() && !is_reparse_point(meta)
+}
+
+fn is_safe_dir(meta: &fs::Metadata) -> bool {
+    let ft = meta.file_type();
+    ft.is_dir() && !ft.is_symlink() && !is_reparse_point(meta)
+}
+
+#[cfg(windows)]
+fn is_reparse_point(meta: &fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+    meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+
+#[cfg(not(windows))]
+fn is_reparse_point(_meta: &fs::Metadata) -> bool {
+    false
 }
 
 fn walk_files(
@@ -212,6 +267,150 @@ pub(super) fn open(path: &Path) -> Result<Box<dyn BufRead>, Open> {
     }
     let decoder = StreamingDecoder::new(file).map_err(header_error)?;
     Ok(Box::new(BufReader::new(OneFrame(decoder))))
+}
+
+/// Opens a Cline transcript inside `root` without following symlinks, Windows reparse
+/// points or blocking on special files, verifying containment and file identity on the
+/// opened handle.
+pub(super) fn open_cline(
+    root: &Path,
+    path: &Path,
+) -> Result<(Box<dyn BufRead>, Option<Timestamp>), Open> {
+    open_cline_with(root, path, || {})
+}
+
+fn io_open(e: impl std::fmt::Display) -> Open {
+    Open::Io(format!("a file cannot be opened: {e}"))
+}
+
+pub(super) fn open_cline_with(
+    root: &Path,
+    path: &Path,
+    before_open: impl FnOnce(),
+) -> Result<(Box<dyn BufRead>, Option<Timestamp>), Open> {
+    let (canon_root, checked, pre_meta) = resolve_contained(root, path)?;
+    before_open();
+    let file = open_no_follow(&checked)?;
+    let opened = file.metadata().map_err(io_open)?;
+    let (post_root, _, post_meta) = resolve_contained(root, path)?;
+    if post_root != canon_root
+        || !is_regular_file(&opened)
+        || !same_file(&pre_meta, &opened)
+        || !same_file(&pre_meta, &post_meta)
+    {
+        return Err(Open::Io(
+            "a Cline transcript is not a regular file or changed whilst opening".to_owned(),
+        ));
+    }
+    let mtime = opened
+        .modified()
+        .ok()
+        .and_then(|t| Timestamp::try_from(t).ok());
+    Ok((Box::new(BufReader::new(file)), mtime))
+}
+
+fn resolve_contained(root: &Path, path: &Path) -> Result<(PathBuf, PathBuf, fs::Metadata), Open> {
+    let canon_root = fs::canonicalize(root).map_err(io_open)?;
+    let rel = path
+        .strip_prefix(root)
+        .map_err(|_| Open::Io("a Cline transcript lies outside its folder".to_owned()))?;
+    let mut parts = Vec::new();
+    for comp in rel.components() {
+        match comp {
+            Component::Normal(p) => parts.push(p),
+            _ => {
+                return Err(Open::Io(
+                    "a Cline transcript lies outside its folder".to_owned(),
+                ));
+            }
+        }
+    }
+    let Some((file_part, dir_parts)) = parts.split_last() else {
+        return Err(Open::Io(
+            "a Cline transcript is not a regular file".to_owned(),
+        ));
+    };
+    let mut cur = canon_root.clone();
+    for part in dir_parts {
+        cur.push(part);
+        let meta = fs::symlink_metadata(&cur).map_err(io_open)?;
+        if !is_safe_dir(&meta) {
+            return Err(Open::Io(
+                "a Cline transcript traverses a symlink or reparse point".to_owned(),
+            ));
+        }
+    }
+    cur.push(file_part);
+    let meta = fs::symlink_metadata(&cur).map_err(io_open)?;
+    if !is_regular_file(&meta) {
+        return Err(Open::Io(
+            "a Cline transcript is not a regular file".to_owned(),
+        ));
+    }
+    Ok((canon_root, cur, meta))
+}
+
+#[cfg(unix)]
+fn open_no_follow(path: &Path) -> Result<File, Open> {
+    use std::os::unix::fs::OpenOptionsExt;
+    #[cfg(target_os = "macos")]
+    const FLAGS: i32 = 0x0100 | 0x0004;
+    #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
+    const FLAGS: i32 = 0o100_000 | 0o4_000;
+    #[cfg(all(
+        target_os = "linux",
+        not(any(target_arch = "aarch64", target_arch = "arm"))
+    ))]
+    const FLAGS: i32 = 0o400_000 | 0o4_000;
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    const FLAGS: i32 = 0;
+
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(FLAGS)
+        .open(path)
+        .map_err(io_open)
+}
+
+#[cfg(windows)]
+fn open_no_follow(path: &Path) -> Result<File, Open> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+        .map_err(io_open)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn open_no_follow(path: &Path) -> Result<File, Open> {
+    File::open(path).map_err(io_open)
+}
+
+#[cfg(unix)]
+fn same_file(a: &fs::Metadata, b: &fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    a.dev() == b.dev()
+        && a.ino() == b.ino()
+        && a.len() == b.len()
+        && a.modified().ok() == b.modified().ok()
+        && a.ctime() == b.ctime()
+        && a.ctime_nsec() == b.ctime_nsec()
+}
+
+#[cfg(windows)]
+fn same_file(a: &fs::Metadata, b: &fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    a.creation_time() == b.creation_time()
+        && a.last_write_time() == b.last_write_time()
+        && a.file_size() == b.file_size()
+        && a.file_attributes() == b.file_attributes()
+}
+
+#[cfg(not(any(unix, windows)))]
+fn same_file(a: &fs::Metadata, b: &fs::Metadata) -> bool {
+    a.len() == b.len() && a.modified().ok() == b.modified().ok()
 }
 
 /// Why a zstd frame header could not be read: a file that ends before the magic

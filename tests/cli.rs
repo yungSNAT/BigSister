@@ -4906,13 +4906,13 @@ fn fail_on_does_not_apply_to_diff_or_completions() {
 
 fn sample_cline_legacy_json() -> String {
     serde_json::json!([
-        {"role": "assistant", "content": [
+        {"role": "assistant", "ts": 1_794_204_001_000i64, "content": [
             {"type": "tool_use", "id": "l1", "name": "execute_command", "input": {"command": "git status"}},
             {"type": "tool_use", "id": "l2", "name": "read_file", "input": {"path": "/w/src/lib.rs"}},
             {"type": "tool_use", "id": "l3", "name": "write_to_file", "input": {"path": "/w/src/new.rs"}},
             {"type": "tool_use", "id": "l4", "name": "replace_in_file", "input": {"path": "/w/src/lib.rs"}}
         ]},
-        {"role": "user", "content": [
+        {"role": "user", "ts": 1_794_204_002_000i64, "content": [
             {"type": "tool_result", "tool_use_id": "l1", "content": "CLINE_SENTINEL_CMD", "is_error": false},
             {"type": "tool_result", "tool_use_id": "l4", "content": "CLINE_SENTINEL_ERR", "is_error": true}
         ]}
@@ -4965,11 +4965,9 @@ fn cline_legacy_tasks_fallback_works_and_keeps_secrets_private() {
 }
 
 #[test]
-fn cline_vscode_default_and_env_override_discover_tasks() {
+fn cline_vscode_default_discovers_tasks() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("cline-vscode-defaults");
     let _ = std::fs::remove_dir_all(&dir);
-    let (vscode_home, empty) = (dir.join("vscode-home"), dir.join("empty"));
-    std::fs::create_dir_all(&empty).expect("empty");
     let rel = if cfg!(windows) {
         "AppData/Roaming/Code/User/globalStorage/saoudrizwan.claude-dev/tasks/t2"
     } else if cfg!(target_os = "macos") {
@@ -4977,21 +4975,36 @@ fn cline_vscode_default_and_env_override_discover_tasks() {
     } else {
         ".config/Code/User/globalStorage/saoudrizwan.claude-dev/tasks/t2"
     };
-    let legacy = sample_cline_legacy_json();
-    let vscode_task = vscode_home.join(rel);
+    let vscode_task = dir.join("vscode-home").join(rel);
     std::fs::create_dir_all(&vscode_task).expect("vscode task");
-    std::fs::write(vscode_task.join("api_conversation_history.json"), &legacy).expect("vs");
-    let (code, stdout, stderr) = run_env(
-        CLINE_TOOLS,
-        &[("HOME", &vscode_home), ("USERPROFILE", &vscode_home)],
-    );
+    std::fs::write(
+        vscode_task.join("api_conversation_history.json"),
+        sample_cline_legacy_json(),
+    )
+    .expect("vs");
+    let home = dir.join("vscode-home");
+    let (code, stdout, stderr) = run_env(CLINE_TOOLS, &[("HOME", &home), ("USERPROFILE", &home)]);
     assert_eq!(code, 0, "{stderr}");
     assert!(stdout.contains("\"cline\""), "{stdout}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
 
-    let cfg_root = dir.join("cfg-env");
-    let env_task = cfg_root.join("Code/User/globalStorage/saoudrizwan.claude-dev/tasks/t3");
+#[test]
+fn cline_vscode_env_override_respects_platform() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("cline-vscode-env");
+    let _ = std::fs::remove_dir_all(&dir);
+    let empty = dir.join("empty");
+    let env_task = dir
+        .join("cfg-env")
+        .join("Code/User/globalStorage/saoudrizwan.claude-dev/tasks/t3");
+    std::fs::create_dir_all(&empty).expect("empty");
     std::fs::create_dir_all(&env_task).expect("env task");
-    std::fs::write(env_task.join("api_conversation_history.json"), &legacy).expect("env");
+    std::fs::write(
+        env_task.join("api_conversation_history.json"),
+        sample_cline_legacy_json(),
+    )
+    .expect("env");
+    let cfg_root = dir.join("cfg-env");
     let key = if cfg!(windows) {
         "APPDATA"
     } else {
@@ -5001,23 +5014,62 @@ fn cline_vscode_default_and_env_override_discover_tasks() {
         CLINE_TOOLS,
         &[("HOME", &empty), ("USERPROFILE", &empty), (key, &cfg_root)],
     );
-    assert_eq!(code, 0, "{stderr}");
-    assert!(stdout.contains("\"cline\""), "{stdout}");
+    if cfg!(target_os = "macos") {
+        assert_eq!(code, 1, "{stderr}");
+        assert!(
+            stderr.contains("cline transcript folder not found"),
+            "{stderr}"
+        );
+    } else {
+        assert_eq!(code, 0, "{stderr}");
+        assert!(stdout.contains("\"cline\""), "{stdout}");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 fn cline_session_doc(repeat: bool) -> String {
     let mut msgs = vec![
-        serde_json::json!({"role": "assistant", "content": [{"type": "tool_use", "id": "s1", "name": "run_commands", "input": {"commands": ["git status"]}}]}),
-        serde_json::json!({"role": "user", "content": [{"type": "tool_result", "tool_use_id": "s1", "content": "ok"}]}),
+        serde_json::json!({"role": "assistant", "ts": 1_794_204_001_000i64, "content": [{"type": "tool_use", "id": "s1", "name": "run_commands", "input": {"commands": ["git status"]}}]}),
+        serde_json::json!({"role": "user", "ts": 1_794_204_002_000i64, "content": [{"type": "tool_result", "tool_use_id": "s1", "content": "ok"}]}),
     ];
     if repeat {
-        msgs.push(serde_json::json!({"role": "assistant", "content": [{"type": "tool_use", "id": "s2", "name": "run_commands", "input": {"commands": ["git status"]}}]}));
-        msgs.push(serde_json::json!({"role": "user", "content": [{"type": "tool_result", "tool_use_id": "s2", "content": "12345678"}]}));
-        msgs.push(serde_json::json!({"role": "assistant", "content": "done"}));
+        msgs.push(serde_json::json!({"role": "assistant", "ts": 1_794_204_003_000i64, "content": [{"type": "tool_use", "id": "s2", "name": "run_commands", "input": {"commands": ["git status"]}}]}));
+        msgs.push(serde_json::json!({"role": "user", "ts": 1_794_204_004_000i64, "content": [{"type": "tool_result", "tool_use_id": "s2", "content": "12345678"}]}));
+        msgs.push(
+            serde_json::json!({"role": "assistant", "ts": 1_794_204_005_000i64, "content": "done"}),
+        );
     }
     serde_json::json!({"updated_at": "2026-11-09T06:00:00Z", "agent": "teammate", "messages": msgs})
         .to_string()
+}
+
+#[test]
+fn cline_undated_legacy_file_is_excluded_from_recent_window() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("cline-undated-window");
+    let _ = std::fs::remove_dir_all(&dir);
+    let task = dir.join("tasks/t-old");
+    std::fs::create_dir_all(&task).expect("task dir");
+    let undated = serde_json::json!([
+        {"role": "assistant", "content": [{"type": "tool_use", "id": "o1", "name": "execute_command", "input": {"command": "git status"}}]},
+        {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "o1", "content": "ok"}]}
+    ])
+    .to_string();
+    std::fs::write(task.join("api_conversation_history.json"), undated).expect("write");
+    let root_s = dir.to_str().unwrap();
+    let (code, stdout, stderr) = run(&[
+        "tools",
+        "--agent",
+        "cline",
+        "--cline-root",
+        root_s,
+        "--since",
+        SINCE,
+        "--json",
+    ]);
+    assert_eq!(code, 0, "{stderr}");
+    let doc: Value = serde_json::from_str(&stdout).expect("valid JSON");
+    assert!(rows(&doc, "tools", 0).is_empty(), "{stdout}");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

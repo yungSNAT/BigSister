@@ -108,6 +108,7 @@ pub(super) fn scan_file(
     }
     let opts = PrepareOpts {
         agent,
+        root: Path::new(""),
         prefilters: prefilters.as_deref(),
         prices: window.prices,
         max_events: usize::MAX,
