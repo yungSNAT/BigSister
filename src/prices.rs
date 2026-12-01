@@ -20,7 +20,7 @@ use serde_json::value::RawValue;
 pub mod update;
 
 /// When the bundled prices were read from Anthropic's and OpenAI's pricing pages.
-pub const READ: &str = "24 November 2026";
+pub const READ: &str = "1 December 2026";
 
 /// The bundled prices, a price file. Read from
 /// <https://platform.claude.com/docs/en/about-claude/pricing>, for each model
@@ -32,7 +32,7 @@ const BUNDLED: &str = include_str!("prices.json");
 
 /// The note of each section whose estimates are priced at each model's price, from the
 /// bundled prices. [`Prices::note`] gives the note for the prices in use.
-pub const NOTE: &str = "Dollars (usd est) price the characters of each estimate, divided by 4, once as uncached input at the published price of the model whose reply read them, from prices bundled with this release and read on 24 November 2026: an illustration, not a bill. Cached re-sends cost less and text kept in context costs again in later turns. Unpriced tokens est are those read by a model without a bundled price, by a model priced by prompt size whose prompt size is not recorded, or by no reply, and add no dollars.";
+pub const NOTE: &str = "Dollars (usd est) price the characters of each estimate, divided by 4, once as uncached input at the published price of the model whose reply read them, from prices bundled with this release and read on 1 December 2026: an illustration, not a bill. Cached re-sends cost less and text kept in context costs again in later turns. Unpriced tokens est are those read by a model without a bundled price, by a model priced by prompt size whose prompt size is not recorded, or by no reply, and add no dollars.";
 
 /// One model's price for uncached input, in US dollars per million tokens.
 #[derive(Debug, PartialEq)]

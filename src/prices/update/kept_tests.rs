@@ -31,14 +31,14 @@ fn kept_prices_dated_after_today_are_not_used() {
     assert!(warnings.is_empty(), "{warnings:?}");
 }
 
-/// A fetch on the day the bundled prices were read (here at noon UTC on 24 November
+/// A fetch on the day the bundled prices were read (here at noon UTC on 1 December
 /// 2026) is used, so a run on a release's own day does not fall back to them silently.
 #[test]
 fn kept_prices_dated_the_day_the_bundled_prices_were_read_are_used() {
     let dir = folder("read-on");
     let file = dir.join("prices.json");
     std::fs::write(&file, fetched()).expect("kept");
-    dated(&file, 1_795_521_600);
+    dated(&file, 1_796_126_400);
     let (prices, warnings) = current(Some(dir.as_path()), NO_FETCH, usable_days, None);
     assert!(warnings.is_empty(), "{warnings:?}");
     assert_eq!(prices.basis(), "prices_update");
