@@ -168,7 +168,12 @@ fn cline_unreadable_file_counts_in_unreadable() {
         &std::rc::Rc::new(crate::programs::Programs::default()),
         &prices,
     );
-    let stats = scan(&[(Agent::Cline, dir.clone())], None, &prices, &mut dets);
+    let stats = scan(
+        &[(Agent::Cline, dir.clone())],
+        Some(Timestamp::MIN),
+        &prices,
+        &mut dets,
+    );
     let _ = fs::remove_dir_all(&dir);
     assert_eq!(stats[0].unreadable, 1);
 }
