@@ -26,6 +26,8 @@ fn run(args: &[&str]) -> (i32, String, String) {
         .env("HOME", &home)
         .env("USERPROFILE", &home)
         .env("LOCALAPPDATA", &home)
+        .env_remove("APPDATA")
+        .env_remove("XDG_CONFIG_HOME")
         .env_remove("XDG_CACHE_HOME")
         .output()
         .expect("run bigsister");

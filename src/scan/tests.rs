@@ -91,6 +91,70 @@ fn antigravity_lists_only_conversation_logs_in_the_window() {
 }
 
 #[test]
+fn cline_lists_only_transcripts_in_the_window() {
+    // nosemgrep: rust.lang.security.temp-dir.temp-dir -- a test fixture folder; no security decision rests on it
+    let dir = std::env::temp_dir().join(format!("bigsister-cline-scan-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let sess = dir.join("sess");
+    let task = dir.join("task");
+    fs::create_dir_all(&sess).expect("sess folder");
+    fs::create_dir_all(&task).expect("task folder");
+    fs::write(sess.join("s1.messages.json"), b"{}").expect("sdk log");
+    fs::write(task.join("api_conversation_history.json"), b"[]").expect("legacy log");
+    fs::write(task.join("secrets.json"), b"{}").expect("ignored secrets");
+    let mut st = RootStats::new(Agent::Cline, dir.clone());
+    let later = SystemTime::now() + Duration::from_secs(3600);
+    assert!(cline_logs(&dir, later, &mut st).is_empty());
+    let found = cline_logs(&dir, SystemTime::UNIX_EPOCH, &mut st);
+    assert_eq!(
+        found,
+        [
+            sess.join("s1.messages.json"),
+            task.join("api_conversation_history.json"),
+        ]
+    );
+    assert!(cline_logs(&dir.join("missing"), later, &mut st).is_empty());
+    assert_eq!(st.unreadable, 1);
+    fs::remove_dir_all(&dir).expect("remove test directory");
+}
+
+#[test]
+fn scan_memory_rewrites_cline_transcripts() {
+    #[derive(Default)]
+    struct ClineCount(u64);
+    impl Detector for ClineCount {
+        fn agents(&self) -> &'static [Agent] {
+            &[Agent::Cline]
+        }
+        fn wants(&self, _s: &Session, _line: &str) -> bool {
+            true
+        }
+        fn record(&mut self, _s: &Session, _r: &Record<'_>) {
+            self.0 += 1;
+        }
+        fn section(&self, _opts: &Opts) -> Section {
+            Section {
+                summary: vec![("records".to_owned(), self.0.into())],
+                ..Section::default()
+            }
+        }
+    }
+
+    let prices = Prices::bundled();
+    let mut dets: Vec<Box<dyn Detector>> = vec![Box::new(ClineCount::default())];
+    let since = parse_ts("2026-11-01T00:00:00Z");
+    let files = [Memory {
+        agent: Agent::Cline,
+        path: "s.messages.json",
+        text: r#"{"updated_at":"2026-11-09T06:00:00Z","messages":[{"role":"assistant","content":[{"type":"tool_use","id":"c1","name":"run_commands","input":{"commands":["git status"]}}]}]}"#,
+    }];
+    let stats = scan_memory(&files, "mem", since, &prices, &mut dets);
+    assert_eq!(stats.len(), 1);
+    assert_eq!(stats[0].files_with_records, 1);
+    assert!(counted(&dets).as_u64().is_some_and(|n| n >= 1));
+}
+
+#[test]
 fn a_gemini_transcript_that_changes_between_passes_is_reported() {
     // nosemgrep: rust.lang.security.temp-dir.temp-dir -- a test fixture folder; no security decision rests on it
     let dir = std::env::temp_dir().join(format!("bigsister-reopen-{}", std::process::id()));

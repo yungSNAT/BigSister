@@ -67,6 +67,7 @@ impl Earlier {
             | Agent::Gemini
             | Agent::Qwen
             | Agent::Antigravity
+            | Agent::Cline
             | Agent::Otlp => {}
         }
     }
@@ -160,7 +161,7 @@ pub(super) fn is_subagent(agent: Agent, path: &Path, first: &str) -> bool {
                 .is_some_and(|p| !p.is_empty())
         }),
         Agent::Pi | Agent::Gemini | Agent::Qwen | Agent::Antigravity | Agent::Otlp => false,
-        Agent::OpenCode => serde_json::from_str::<Value>(first)
+        Agent::OpenCode | Agent::Cline => serde_json::from_str::<Value>(first)
             .is_ok_and(|v| v.get("subagent") == Some(&Value::Bool(true))),
     }
 }

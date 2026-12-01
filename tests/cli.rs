@@ -50,6 +50,8 @@ fn bigsister() -> Command {
     cmd.env("HOME", &home)
         .env("USERPROFILE", &home)
         .env("LOCALAPPDATA", &home)
+        .env_remove("APPDATA")
+        .env_remove("XDG_CONFIG_HOME")
         .env_remove("XDG_CACHE_HOME");
     cmd
 }
@@ -2323,6 +2325,7 @@ fn default_folders_that_cannot_be_listed_are_skipped_with_a_note() {
             "gemini transcript folder unreadable: ~/.gemini/tmp",
             "qwen transcript folder not found: ~/.qwen/projects",
             "antigravity transcript folder not found: ~/.gemini/antigravity/brain",
+            "cline transcript folder not found: ~/.cline/data/sessions",
             "codex transcript folder unreadable: ~/.codex/archived_sessions"
         ])
     );
@@ -2544,7 +2547,7 @@ fn help_says_pipes_reads_codex_commands_too() {
     assert_eq!(code, 0);
     let help = stdout.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(
-        help.contains("a pipe into tail or head hides (Claude, Codex, pi, OpenCode, Gemini, Qwen, Antigravity)"),
+        help.contains("a pipe into tail or head hides (Claude, Codex, pi, OpenCode, Gemini, Qwen, Antigravity, Cline)"),
         "{stdout}"
     );
 }
@@ -3717,14 +3720,16 @@ fn pi_output_never_contains_transcript_content() {
 const GEMINI: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/gemini");
 const QWEN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/qwen");
 const ANTIGRAVITY: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/antigravity");
+const CLINE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/cline");
 
-/// Gemini CLI, Qwen Code and Antigravity, each with its folder option and its fixture: one
-/// session whose 5 tool calls are a test run piped into `tail`, `git status` twice, a read
-/// and a failed edit.
-const GEMINI_AND_QWEN: [(&str, &str, &str); 3] = [
+/// Gemini CLI, Qwen Code, Antigravity and Cline, each with its folder option and its
+/// fixture: one session whose 5 tool calls are a test run piped into `tail`, `git status`
+/// twice, a read and a failed edit.
+const GEMINI_AND_QWEN: [(&str, &str, &str); 4] = [
     ("gemini", "--gemini-root", GEMINI),
     ("qwen", "--qwen-root", QWEN),
     ("antigravity", "--antigravity-root", ANTIGRAVITY),
+    ("cline", "--cline-root", CLINE),
 ];
 
 /// `bigsister all --agent <agent> --json` over that agent's fixture.
@@ -3960,7 +3965,8 @@ fn a_missing_pi_folder_is_an_error_when_asked_for_and_noted_otherwise() {
             "opencode transcript folder not found: ~/.local/share/opencode",
             "gemini transcript folder not found: ~/.gemini/tmp",
             "qwen transcript folder not found: ~/.qwen/projects",
-            "antigravity transcript folder not found: ~/.gemini/antigravity/brain"
+            "antigravity transcript folder not found: ~/.gemini/antigravity/brain",
+            "cline transcript folder not found: ~/.cline/data/sessions"
         ])
     );
     assert_eq!(doc["roots"].as_array().expect("roots").len(), 2, "{doc}");
@@ -4896,4 +4902,199 @@ fn fail_on_does_not_apply_to_diff_or_completions() {
     let (code, _, stderr) = run(&["completions", "bash", "--fail-on", "pipes=0"]);
     assert_eq!(code, 1);
     assert!(stderr.contains("does not apply"), "{stderr}");
+}
+
+fn sample_cline_legacy_json() -> String {
+    serde_json::json!([
+        {"role": "assistant", "content": [
+            {"type": "tool_use", "id": "l1", "name": "execute_command", "input": {"command": "git status"}},
+            {"type": "tool_use", "id": "l2", "name": "read_file", "input": {"path": "/w/src/lib.rs"}},
+            {"type": "tool_use", "id": "l3", "name": "write_to_file", "input": {"path": "/w/src/new.rs"}},
+            {"type": "tool_use", "id": "l4", "name": "replace_in_file", "input": {"path": "/w/src/lib.rs"}}
+        ]},
+        {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "l1", "content": "CLINE_SENTINEL_CMD", "is_error": false},
+            {"type": "tool_result", "tool_use_id": "l4", "content": "CLINE_SENTINEL_ERR", "is_error": true}
+        ]}
+    ])
+    .to_string()
+}
+
+const CLINE_TOOLS: &[&str] = &[
+    "tools",
+    "--agent",
+    "cline",
+    "--since",
+    "2020-01-01",
+    "--json",
+];
+
+#[test]
+fn cline_legacy_tasks_fallback_works_and_keeps_secrets_private() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("cline-legacy-defaults");
+    let _ = std::fs::remove_dir_all(&dir);
+    let tasks = dir.join(".cline/data/tasks/t1");
+    std::fs::create_dir_all(&tasks).expect("tasks folder");
+    let legacy = sample_cline_legacy_json();
+    std::fs::write(tasks.join("api_conversation_history.json"), &legacy).expect("legacy");
+    std::fs::write(
+        tasks.join("secrets.json"),
+        r#"{"apiKey":"CLINE_SENTINEL_SECRET"}"#,
+    )
+    .expect("sec");
+
+    let empty = dir.join("empty-home");
+    std::fs::create_dir_all(&empty).expect("empty home");
+    let (code, _, stderr) = run_env(CLINE_TOOLS, &[("HOME", &empty), ("USERPROFILE", &empty)]);
+    assert_eq!(code, 1, "{stderr}");
+    assert!(
+        stderr.contains("cline transcript folder not found: ~/.cline/data/sessions"),
+        "{stderr}"
+    );
+
+    let (code, stdout, stderr) = run_env(CLINE_TOOLS, &[("HOME", &dir), ("USERPROFILE", &dir)]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(!stdout.to_lowercase().contains("sentinel"), "{stdout}");
+    let doc: Value = serde_json::from_str(&stdout).expect("valid JSON");
+    let table = rows(&doc, "tools", 0);
+    for tool in ["Bash", "Read", "Write", "Edit"] {
+        let row = find(table, &[("agent", json!("cline")), ("tool", json!(tool))]);
+        assert_eq!(row["calls"], json!(1), "{tool}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cline_vscode_default_and_env_override_discover_tasks() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("cline-vscode-defaults");
+    let _ = std::fs::remove_dir_all(&dir);
+    let (vscode_home, empty) = (dir.join("vscode-home"), dir.join("empty"));
+    std::fs::create_dir_all(&empty).expect("empty");
+    let rel = if cfg!(windows) {
+        "AppData/Roaming/Code/User/globalStorage/saoudrizwan.claude-dev/tasks/t2"
+    } else if cfg!(target_os = "macos") {
+        "Library/Application Support/Code/User/globalStorage/saoudrizwan.claude-dev/tasks/t2"
+    } else {
+        ".config/Code/User/globalStorage/saoudrizwan.claude-dev/tasks/t2"
+    };
+    let legacy = sample_cline_legacy_json();
+    let vscode_task = vscode_home.join(rel);
+    std::fs::create_dir_all(&vscode_task).expect("vscode task");
+    std::fs::write(vscode_task.join("api_conversation_history.json"), &legacy).expect("vs");
+    let (code, stdout, stderr) = run_env(
+        CLINE_TOOLS,
+        &[("HOME", &vscode_home), ("USERPROFILE", &vscode_home)],
+    );
+    assert_eq!(code, 0, "{stderr}");
+    assert!(stdout.contains("\"cline\""), "{stdout}");
+
+    let cfg_root = dir.join("cfg-env");
+    let env_task = cfg_root.join("Code/User/globalStorage/saoudrizwan.claude-dev/tasks/t3");
+    std::fs::create_dir_all(&env_task).expect("env task");
+    std::fs::write(env_task.join("api_conversation_history.json"), &legacy).expect("env");
+    let key = if cfg!(windows) {
+        "APPDATA"
+    } else {
+        "XDG_CONFIG_HOME"
+    };
+    let (code, stdout, stderr) = run_env(
+        CLINE_TOOLS,
+        &[("HOME", &empty), ("USERPROFILE", &empty), (key, &cfg_root)],
+    );
+    assert_eq!(code, 0, "{stderr}");
+    assert!(stdout.contains("\"cline\""), "{stdout}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cline_subagent_scope_and_diff_work() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("cline-subagent-diff");
+    let _ = std::fs::remove_dir_all(&dir);
+    let (sub_root, before) = (dir.join("subagent-root"), dir.join("diff-before"));
+    std::fs::create_dir_all(&sub_root).expect("sub root");
+    std::fs::create_dir_all(&before).expect("diff before");
+    let sub_doc = serde_json::json!({
+        "updated_at": "2026-11-09T06:00:00Z",
+        "agent": "teammate",
+        "messages": [
+            {"role": "assistant", "content": [
+                {"type": "tool_use", "id": "s1", "name": "run_commands", "input": {"commands": ["git status"]}},
+                {"type": "tool_use", "id": "s2", "name": "apply_patch", "input": {"path": "/w/a.rs"}}
+            ]},
+            {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "s1", "content": "ok"},
+                {"type": "tool_result", "tool_use_id": "s2", "content": "ok"}
+            ]}
+        ]
+    });
+    std::fs::write(sub_root.join("mate.messages.json"), sub_doc.to_string()).expect("sub");
+    std::fs::write(before.join("lead.messages.json"), sub_doc.to_string()).expect("before");
+    let (sub_s, bef_s) = (sub_root.to_str().unwrap(), before.to_str().unwrap());
+    let (code, stdout, stderr) = run(&[
+        "all",
+        "--agent",
+        "cline",
+        "--cline-root",
+        sub_s,
+        "--since",
+        SINCE,
+        "--json",
+    ]);
+    assert_eq!(code, 0, "{stderr}");
+    let doc: Value = serde_json::from_str(&stdout).expect("valid JSON");
+    find(
+        rows(&doc, "polls", 0),
+        &[("agent", json!("cline")), ("scope", json!("subagent"))],
+    );
+    find(
+        rows(&doc, "tools", 0),
+        &[("agent", json!("cline")), ("tool", json!("Edit"))],
+    );
+    let (code, stdout, stderr) = run(&[
+        "diff", bef_s, sub_s, "--agent", "cline", "--since", SINCE, "--json",
+    ]);
+    assert_eq!(code, 0, "{stderr}");
+    let diff_doc: Value = serde_json::from_str(&stdout).expect("diff JSON");
+    assert!(!rows(&diff_doc, "diff", 0).is_empty(), "{stdout}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn cline_reports_unreadable_default_tasks_folder() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = Path::new(env!("CARGO_TARGET_TMPDIR")).join("cline-unreadable");
+    let _ = std::fs::remove_dir_all(&home);
+    let tasks = home.join(".cline/data/tasks");
+    let claude = home.join(".claude/projects");
+    std::fs::create_dir_all(&tasks).expect("tasks");
+    std::fs::create_dir_all(&claude).expect("claude");
+    std::fs::set_permissions(&tasks, std::fs::Permissions::from_mode(0o000)).expect("chmod 000");
+
+    let (code, _, stderr) = run_env(
+        &["tools", "--agent", "cline", "--since", SINCE, "--json"],
+        &[("HOME", &home), ("USERPROFILE", &home)],
+    );
+    assert_eq!(code, 1, "{stderr}");
+    assert!(
+        stderr.contains("cline transcript folder unreadable: ~/.cline/data/tasks"),
+        "{stderr}"
+    );
+
+    let (code, stdout, stderr) = run_env(
+        &["tools", "--since", SINCE, "--json"],
+        &[("HOME", &home), ("USERPROFILE", &home)],
+    );
+    assert_eq!(code, 0, "{stderr}");
+    let doc: Value = serde_json::from_str(&stdout).expect("valid JSON");
+    let skipped = doc["skipped_roots"].as_array().expect("skipped_roots");
+    assert!(
+        skipped
+            .iter()
+            .any(|s| s == "cline transcript folder unreadable: ~/.cline/data/tasks"),
+        "{skipped:?}"
+    );
+
+    std::fs::set_permissions(&tasks, std::fs::Permissions::from_mode(0o755)).expect("chmod 755");
+    let _ = std::fs::remove_dir_all(&home);
 }

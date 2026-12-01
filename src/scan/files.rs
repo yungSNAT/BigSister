@@ -39,6 +39,35 @@ pub(super) fn list_files(
     json: bool,
     st: &mut RootStats,
 ) -> Vec<PathBuf> {
+    walk_files(root, cutoff, st, |path| {
+        let compressed = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.ends_with(".jsonl.zst"));
+        let wanted = |x: &std::ffi::OsStr| x == "jsonl" || (json && x == "json");
+        compressed || path.extension().is_some_and(wanted)
+    })
+}
+
+/// Cline SDK session files (`*.messages.json`) and legacy task histories
+/// (`api_conversation_history.json`) under `root` modified at or after `cutoff`.
+pub(super) fn cline_logs(root: &Path, cutoff: SystemTime, st: &mut RootStats) -> Vec<PathBuf> {
+    walk_files(root, cutoff, st, is_cline_transcript)
+}
+
+fn is_cline_transcript(path: &Path) -> bool {
+    path.file_name().is_some_and(|name| {
+        name == "api_conversation_history.json"
+            || name.as_encoded_bytes().ends_with(b".messages.json")
+    })
+}
+
+fn walk_files(
+    root: &Path,
+    cutoff: SystemTime,
+    st: &mut RootStats,
+    matches: impl Fn(&Path) -> bool,
+) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
@@ -56,15 +85,7 @@ pub(super) fn list_files(
             let path = entry.path();
             if ft.is_dir() {
                 stack.push(path);
-            } else {
-                let compressed = path
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(|n| n.ends_with(".jsonl.zst"));
-                let wanted = |x: &std::ffi::OsStr| x == "jsonl" || (json && x == "json");
-                if !compressed && !path.extension().is_some_and(wanted) {
-                    continue;
-                }
+            } else if matches(&path) {
                 let modified = entry.metadata().and_then(|m| m.modified());
                 keep_recent(path, modified, cutoff, &mut out, st);
             }

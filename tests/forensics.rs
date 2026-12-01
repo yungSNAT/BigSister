@@ -36,6 +36,8 @@ mod forensics {
         cmd.env("HOME", &home)
             .env("USERPROFILE", &home)
             .env("LOCALAPPDATA", &home)
+            .env_remove("APPDATA")
+            .env_remove("XDG_CONFIG_HOME")
             .env_remove("XDG_CACHE_HOME");
         cmd
     }

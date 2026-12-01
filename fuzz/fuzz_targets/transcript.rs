@@ -23,6 +23,7 @@ thread_local! {
         std::fs::create_dir_all(dir.join("scan")).expect("fuzz scan folder");
         std::fs::create_dir_all(dir.join("antigravity/c/.system_generated/logs"))
             .expect("fuzz antigravity folder");
+        std::fs::create_dir_all(dir.join("cline/s")).expect("fuzz cline folder");
         for sub in ["before", "after"] {
             for agent in ["claude", "codex", "pi", "gemini", "qwen", "opencode"] {
                 std::fs::create_dir_all(dir.join(sub).join(agent)).expect("fuzz diff folder");
@@ -45,6 +46,7 @@ fn diff_cli(before: String, after: String, json: bool, csv: bool) -> Cli {
         gemini_root: Vec::new(),
         qwen_root: Vec::new(),
         antigravity_root: Vec::new(),
+        cline_root: Vec::new(),
         otlp_root: Vec::new(),
         json,
         csv,
@@ -74,6 +76,8 @@ fuzz_target!(|data: &[u8]| {
         data,
     )
     .expect("antigravity log");
+    let cline = dir.join("cline");
+    std::fs::write(cline.join("s/s.messages.json"), data).expect("cline log");
     let prices = Rc::new(Prices::bundled());
     let mut dets = PROGRAMS.with(|p| build(Command::All, p, &prices));
     let roots = [
@@ -83,17 +87,18 @@ fuzz_target!(|data: &[u8]| {
         (Agent::Gemini, scan_dir.clone()),
         (Agent::Qwen, scan_dir.clone()),
         (Agent::Antigravity, antigravity),
+        (Agent::Cline, cline),
         (Agent::Otlp, scan_dir.clone()),
         (Agent::OpenCode, scan_dir),
     ];
     let since = Timestamp::UNIX_EPOCH;
     let stats = scan(&roots, Some(since), &prices, &mut dets);
     // File-based roots list both files, the compressed one counted as read or skipped.
-    // Antigravity's root holds one conversation's log.
+    // Antigravity's and Cline's roots each hold one transcript file.
     for st in &stats {
         match st.agent {
             Agent::OpenCode => {}
-            Agent::Antigravity => assert_eq!(st.files, 1, "{st:?}"),
+            Agent::Antigravity | Agent::Cline => assert_eq!(st.files, 1, "{st:?}"),
             _ => assert_eq!(st.files + st.compressed, 2, "{st:?}"),
         }
     }

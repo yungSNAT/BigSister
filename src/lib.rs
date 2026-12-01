@@ -2,6 +2,7 @@
 
 pub mod antigravity;
 pub mod cli;
+pub mod cline;
 pub mod detectors;
 pub mod diff;
 pub mod gemini;
@@ -305,12 +306,13 @@ pub(crate) fn chosen(cli: &Cli) -> Option<Agent> {
         AgentChoice::Gemini => Some(Agent::Gemini),
         AgentChoice::Qwen => Some(Agent::Qwen),
         AgentChoice::Antigravity => Some(Agent::Antigravity),
+        AgentChoice::Cline => Some(Agent::Cline),
         AgentChoice::Otlp => Some(Agent::Otlp),
     }
 }
 
 /// Each agent, the folders its option gives and its usual folder under the home folder.
-fn candidates(cli: &Cli) -> [(Agent, &[PathBuf], &'static str); 8] {
+fn candidates(cli: &Cli) -> [(Agent, &[PathBuf], &'static str); 9] {
     [
         (Agent::Claude, &cli.claude_root, ".claude/projects"),
         (Agent::Codex, &cli.codex_root, ".codex/sessions"),
@@ -323,6 +325,7 @@ fn candidates(cli: &Cli) -> [(Agent, &[PathBuf], &'static str); 8] {
             &cli.antigravity_root,
             ".gemini/antigravity/brain",
         ),
+        (Agent::Cline, &cli.cline_root, ".cline/data/sessions"),
         (Agent::Otlp, &cli.otlp_root, ""),
     ]
 }
@@ -343,6 +346,10 @@ pub(crate) fn resolve_roots(
             continue;
         }
         let given = !explicit.is_empty();
+        if agent == Agent::Cline && !given {
+            add_cline_defaults(home, cli, &mut roots, &mut skipped)?;
+            continue;
+        }
         let paths = if given {
             explicit.to_vec()
         } else if agent == Agent::Otlp {
@@ -430,4 +437,88 @@ fn add_codex_archive(home: &str, roots: &mut Vec<(Agent, PathBuf)>, skipped: &mu
         let shown = report::display_path(&path.display().to_string(), Some(home));
         skipped.push(format!("codex transcript folder unreadable: {shown}"));
     }
+}
+
+/// Checks Cline's default SDK, CLI task and VS Code extension task folders. Missing
+/// fallback locations stay silent when at least one readable folder exists.
+fn add_cline_defaults(
+    home: Option<&str>,
+    cli: &Cli,
+    roots: &mut Vec<(Agent, PathBuf)>,
+    skipped: &mut Vec<String>,
+) -> Result<(), String> {
+    let all_agents = cli.agent == AgentChoice::All;
+    let home = home.ok_or("cannot find the home folder")?;
+    let paths = [
+        PathBuf::from(home).join(".cline/data/sessions"),
+        PathBuf::from(home).join(".cline/data/tasks"),
+        vscode_cline_tasks_root(home),
+    ];
+    let mut found = false;
+    let mut unreadable = Vec::new();
+    let mut first_missing = None;
+    for path in paths {
+        match folder_problem(&path) {
+            None => {
+                roots.push((Agent::Cline, path));
+                found = true;
+            }
+            Some(problem) => {
+                let shown = report::display_path(&path.display().to_string(), Some(home));
+                let msg = format!("cline transcript folder {problem}: {shown}");
+                if problem == "unreadable" {
+                    unreadable.push(msg);
+                } else if first_missing.is_none() {
+                    first_missing = Some(msg);
+                }
+            }
+        }
+    }
+    if !found
+        && !all_agents
+        && let Some(msg) = unreadable.first().or(first_missing.as_ref())
+    {
+        return Err(msg.clone());
+    }
+    if !unreadable.is_empty() {
+        skipped.extend(unreadable);
+    } else if !found && let Some(msg) = first_missing {
+        skipped.push(msg);
+    }
+    Ok(())
+}
+
+fn vscode_cline_tasks_root(home: &str) -> PathBuf {
+    vscode_config_base(home).join("Code/User/globalStorage/saoudrizwan.claude-dev/tasks")
+}
+
+#[cfg(windows)]
+fn vscode_config_base(home: &str) -> PathBuf {
+    config_root(
+        std::env::var_os("APPDATA").as_deref(),
+        home,
+        "AppData/Roaming",
+    )
+}
+
+#[cfg(target_os = "macos")]
+fn vscode_config_base(home: &str) -> PathBuf {
+    PathBuf::from(home).join("Library/Application Support")
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn vscode_config_base(home: &str) -> PathBuf {
+    config_root(
+        std::env::var_os("XDG_CONFIG_HOME").as_deref(),
+        home,
+        ".config",
+    )
+}
+
+#[cfg(not(target_os = "macos"))]
+fn config_root(env_val: Option<&std::ffi::OsStr>, home: &str, fallback: &str) -> PathBuf {
+    env_val
+        .map(PathBuf::from)
+        .filter(|d| d.is_absolute())
+        .unwrap_or_else(|| PathBuf::from(home).join(fallback))
 }
