@@ -48,6 +48,7 @@ fn diff_cli(before: String, after: String, json: bool, csv: bool) -> Cli {
         otlp_root: Vec::new(),
         json,
         csv,
+        markdown: false,
         fail_on: Vec::new(),
         limit: 20,
         paths: false,
@@ -115,6 +116,7 @@ fuzz_target!(|data: &[u8]| {
         records_scanned: stats.iter().any(|r| r.files_with_records > 0),
     };
     let _ = report::text(&meta, &sections);
+    let _ = report::markdown(&meta, &sections);
     let json = report::json(&meta, &sections);
     assert!(
         serde_json::from_str::<serde_json::Value>(&json).is_ok(),

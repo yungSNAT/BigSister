@@ -1,4 +1,4 @@
-//! Report sections and their text, JSON and CSV renderings.
+//! Report sections and their text, Markdown, JSON and CSV renderings.
 
 use std::fmt::Write as _;
 
@@ -7,6 +7,9 @@ use jiff::tz::{Offset, TimeZone};
 use serde_json::{Map, Value, json};
 
 use crate::scan::RootStats;
+
+mod markdown;
+pub use markdown::markdown;
 
 /// Options that shape a detector's report.
 #[derive(Debug, Clone, Default)]
@@ -215,6 +218,31 @@ fn cell(v: &Value) -> String {
     }
 }
 
+/// The run header's lines after the first: each root's counts, its unreadable reasons and
+/// the default folders that are missing.
+fn run_lines(meta: &Meta<'_>) -> Vec<String> {
+    let mut lines = Vec::new();
+    for r in meta.roots {
+        lines.push(format!(
+            "{}: {} files under {} (unreadable files or folders: {}, lines skipped: {}, compressed files skipped: {})",
+            r.agent.name(),
+            r.files,
+            meta.root(r),
+            r.unreadable,
+            r.bad_lines,
+            r.compressed
+        ));
+        for (reason, n) in &r.unreadable_reasons {
+            lines.push(match n {
+                1 => format!("  unreadable: {reason}"),
+                n => format!("  unreadable ({n}): {reason}"),
+            });
+        }
+    }
+    lines.extend(meta.skipped_roots.iter().cloned());
+    lines
+}
+
 /// Renders sections as plain text tables.
 #[must_use]
 pub fn text(meta: &Meta<'_>, sections: &[Section]) -> String {
@@ -223,26 +251,8 @@ pub fn text(meta: &Meta<'_>, sections: &[Section]) -> String {
         env!("CARGO_PKG_VERSION"),
         local(meta.since)
     );
-    for r in meta.roots {
-        let _ = writeln!(
-            out,
-            "{}: {} files under {} (unreadable files or folders: {}, lines skipped: {}, compressed files skipped: {})",
-            r.agent.name(),
-            r.files,
-            meta.root(r),
-            r.unreadable,
-            r.bad_lines,
-            r.compressed
-        );
-        for (reason, n) in &r.unreadable_reasons {
-            let _ = match n {
-                1 => writeln!(out, "  unreadable: {reason}"),
-                n => writeln!(out, "  unreadable ({n}): {reason}"),
-            };
-        }
-    }
-    for s in meta.skipped_roots {
-        let _ = writeln!(out, "{s}");
+    for line in run_lines(meta) {
+        let _ = writeln!(out, "{line}");
     }
     if !meta.records_scanned {
         let _ = writeln!(out, "{NOTHING_SCANNED}");

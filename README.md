@@ -96,7 +96,7 @@ To see a full report before you have transcripts of your own, run it on the samp
 bigsister all --sample
 ```
 
-The sample holds synthetic Claude Code, Codex and pi sessions, with a Claude Code request log, and every section finds something in it. It reads none of your folders and writes no file. `--json`, `--csv`, `--limit`, `--agent` and the price options work with it; `--since` and the folder options do not, as the sample has its own window, from 2026-11-01. Hook labels still name only programs found on your machine.
+The sample holds synthetic Claude Code, Codex and pi sessions, with a Claude Code request log, and every section finds something in it. It reads none of your folders and writes no file. `--json`, `--csv`, `--markdown`, `--limit`, `--agent` and the price options work with it; `--since` and the folder options do not, as the sample has its own window, from 2026-11-01. Hook labels still name only programs found on your machine.
 
 From a clone, this runs it on the synthetic test transcripts:
 
@@ -176,6 +176,7 @@ bigsister context --sample
 | `--otlp-root DIR` | none | Folder of OTLP/JSON trace files holding GenAI spans (`*.json`, `*.jsonl`, `*.jsonl.zst`), as a collector's file exporter writes them; read only when given |
 | `--json` | off | Print one JSON object with `schema_version` 2 |
 | `--csv` | off | Print the report's sections as one CSV table, one value a record; not with `--json` |
+| `--markdown` | off | Print the report as Markdown, a heading a section and a table for each table, with the figures the text report prints, to paste into a pull request or an issue; not with `--json` or `--csv` |
 | `--limit N` | 20 | Rows per table |
 | `--paths` | off | List the most re-read file paths |
 | `--by-branch` | off | Add a `models` table of input-side cost by the Git branch each reply records; off by default, as branch names can be private |
