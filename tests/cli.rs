@@ -5006,6 +5006,20 @@ fn cline_vscode_default_and_env_override_discover_tasks() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+fn cline_session_doc(repeat: bool) -> String {
+    let mut msgs = vec![
+        serde_json::json!({"role": "assistant", "content": [{"type": "tool_use", "id": "s1", "name": "run_commands", "input": {"commands": ["git status"]}}]}),
+        serde_json::json!({"role": "user", "content": [{"type": "tool_result", "tool_use_id": "s1", "content": "ok"}]}),
+    ];
+    if repeat {
+        msgs.push(serde_json::json!({"role": "assistant", "content": [{"type": "tool_use", "id": "s2", "name": "run_commands", "input": {"commands": ["git status"]}}]}));
+        msgs.push(serde_json::json!({"role": "user", "content": [{"type": "tool_result", "tool_use_id": "s2", "content": "12345678"}]}));
+        msgs.push(serde_json::json!({"role": "assistant", "content": "done"}));
+    }
+    serde_json::json!({"updated_at": "2026-11-09T06:00:00Z", "agent": "teammate", "messages": msgs})
+        .to_string()
+}
+
 #[test]
 fn cline_subagent_scope_and_diff_work() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("cline-subagent-diff");
@@ -5013,49 +5027,46 @@ fn cline_subagent_scope_and_diff_work() {
     let (sub_root, before) = (dir.join("subagent-root"), dir.join("diff-before"));
     std::fs::create_dir_all(&sub_root).expect("sub root");
     std::fs::create_dir_all(&before).expect("diff before");
-    let sub_doc = serde_json::json!({
-        "updated_at": "2026-11-09T06:00:00Z",
-        "agent": "teammate",
-        "messages": [
-            {"role": "assistant", "content": [
-                {"type": "tool_use", "id": "s1", "name": "run_commands", "input": {"commands": ["git status"]}},
-                {"type": "tool_use", "id": "s2", "name": "apply_patch", "input": {"path": "/w/a.rs"}}
-            ]},
-            {"role": "user", "content": [
-                {"type": "tool_result", "tool_use_id": "s1", "content": "ok"},
-                {"type": "tool_result", "tool_use_id": "s2", "content": "ok"}
-            ]}
-        ]
-    });
-    std::fs::write(sub_root.join("mate.messages.json"), sub_doc.to_string()).expect("sub");
-    std::fs::write(before.join("lead.messages.json"), sub_doc.to_string()).expect("before");
+    std::fs::write(
+        sub_root.join("mate.messages.json"),
+        cline_session_doc(false),
+    )
+    .expect("sub");
+    std::fs::write(before.join("lead.messages.json"), cline_session_doc(true)).expect("before");
     let (sub_s, bef_s) = (sub_root.to_str().unwrap(), before.to_str().unwrap());
     let (code, stdout, stderr) = run(&[
         "all",
         "--agent",
         "cline",
         "--cline-root",
-        sub_s,
+        bef_s,
         "--since",
         SINCE,
         "--json",
     ]);
     assert_eq!(code, 0, "{stderr}");
     let doc: Value = serde_json::from_str(&stdout).expect("valid JSON");
-    find(
+    let poll = find(
         rows(&doc, "polls", 0),
         &[("agent", json!("cline")), ("scope", json!("subagent"))],
     );
-    find(
-        rows(&doc, "tools", 0),
-        &[("agent", json!("cline")), ("tool", json!("Edit"))],
+    assert_eq!(
+        (&poll["polls"], &poll["unpriced_tokens_est"]),
+        (&json!(1), &json!(2))
     );
     let (code, stdout, stderr) = run(&[
         "diff", bef_s, sub_s, "--agent", "cline", "--since", SINCE, "--json",
     ]);
     assert_eq!(code, 0, "{stderr}");
     let diff_doc: Value = serde_json::from_str(&stdout).expect("diff JSON");
-    assert!(!rows(&diff_doc, "diff", 0).is_empty(), "{stdout}");
+    let poll_row = find(
+        rows(&diff_doc, "diff", 0),
+        &[("metric", json!("poll_tokens_est"))],
+    );
+    assert_eq!(
+        (&poll_row["before"], &poll_row["after"], &poll_row["delta"]),
+        (&json!(2), &json!(0), &json!(-2))
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -5065,12 +5076,19 @@ fn cline_reports_unreadable_default_tasks_folder() {
     use std::os::unix::fs::PermissionsExt;
     let home = Path::new(env!("CARGO_TARGET_TMPDIR")).join("cline-unreadable");
     let _ = std::fs::remove_dir_all(&home);
-    let tasks = home.join(".cline/data/tasks");
-    let claude = home.join(".claude/projects");
+    let (tasks, claude) = (
+        home.join(".cline/data/tasks"),
+        home.join(".claude/projects"),
+    );
     std::fs::create_dir_all(&tasks).expect("tasks");
     std::fs::create_dir_all(&claude).expect("claude");
     std::fs::set_permissions(&tasks, std::fs::Permissions::from_mode(0o000)).expect("chmod 000");
-
+    if std::fs::read_dir(&tasks).is_ok() {
+        std::fs::set_permissions(&tasks, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod 755");
+        let _ = std::fs::remove_dir_all(&home);
+        return;
+    }
     let (code, _, stderr) = run_env(
         &["tools", "--agent", "cline", "--since", SINCE, "--json"],
         &[("HOME", &home), ("USERPROFILE", &home)],
@@ -5080,7 +5098,6 @@ fn cline_reports_unreadable_default_tasks_folder() {
         stderr.contains("cline transcript folder unreadable: ~/.cline/data/tasks"),
         "{stderr}"
     );
-
     let (code, stdout, stderr) = run_env(
         &["tools", "--since", SINCE, "--json"],
         &[("HOME", &home), ("USERPROFILE", &home)],
@@ -5094,7 +5111,6 @@ fn cline_reports_unreadable_default_tasks_folder() {
             .any(|s| s == "cline transcript folder unreadable: ~/.cline/data/tasks"),
         "{skipped:?}"
     );
-
     std::fs::set_permissions(&tasks, std::fs::Permissions::from_mode(0o755)).expect("chmod 755");
     let _ = std::fs::remove_dir_all(&home);
 }

@@ -153,7 +153,7 @@ impl Detector for Pipes {
         table.truncate(opts.limit);
         Section {
             name: "pipes",
-            title: "test runs piped into tail or head (Claude and OpenCode Bash, Codex commands, pi bash and powershell, Gemini and Qwen shell)",
+            title: "test runs piped into tail or head (Claude, OpenCode and Cline Bash, Codex commands, pi bash and powershell, Gemini and Qwen shell)",
             summary: fields
                 .iter()
                 .map(|(k, v)| ((*k).to_owned(), json!(v)))

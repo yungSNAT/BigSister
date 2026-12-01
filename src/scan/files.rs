@@ -194,7 +194,7 @@ const ZSTD_HEADER: &str = "its zstd frame header cannot be read";
 /// Why a transcript failed part way. An error the system gives names no file content;
 /// any other comes from decoding a `*.jsonl.zst` one, whose message can quote the data,
 /// so it is named only as such.
-pub(super) fn read_error(e: &io::Error) -> String {
+pub(crate) fn read_error(e: &io::Error) -> String {
     if e.raw_os_error().is_some() {
         format!("a file cannot be read: {e}")
     } else {

@@ -11,18 +11,30 @@ use serde_json::{Map, Value, json};
 const MAX_BYTES: usize = 64 * 1024 * 1024;
 
 /// Reads a Cline transcript file and returns a buffered reader over synthetic Claude-shaped
-/// JSONL lines. Oversized or unparseable documents yield a bad line so the scanner counts
-/// them under skipped lines without failing the run.
-pub fn jsonl_reader(mut reader: Box<dyn BufRead>, path: Option<&Path>) -> Box<dyn BufRead> {
+/// JSONL lines. Read failures propagate as errors; oversized or unparseable documents yield a
+/// bad line so the scanner counts them under skipped lines without failing the run.
+///
+/// # Errors
+/// Returns an error string when `reader` fails an underlying I/O read.
+pub fn jsonl_reader(
+    mut reader: Box<dyn BufRead>,
+    path: Option<&Path>,
+) -> Result<Box<dyn BufRead>, String> {
     let mut raw = Vec::new();
-    if (&mut *reader)
-        .take((MAX_BYTES as u64) + 1)
+    (&mut *reader)
+        .take((MAX_BYTES as u64) + 4)
         .read_to_end(&mut raw)
-        .is_err()
-    {
-        return bad_reader();
-    }
-    let slice = raw.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&raw);
+        .map_err(|e| crate::scan::read_error(&e))?;
+    Ok(rewrite_bytes(&raw, path))
+}
+
+/// Rewrites an in-memory Cline transcript buffer into synthetic Claude-shaped JSONL lines.
+pub(crate) fn memory_reader(raw: &[u8]) -> Box<dyn BufRead> {
+    rewrite_bytes(raw, None)
+}
+
+fn rewrite_bytes(raw: &[u8], path: Option<&Path>) -> Box<dyn BufRead> {
+    let slice = raw.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(raw);
     if slice.len() > MAX_BYTES {
         return bad_reader();
     }
@@ -80,20 +92,21 @@ fn rewrite(doc: &Value, fallback_mtime: Option<String>) -> Vec<String> {
 fn rewrite_messages(msgs: &[Value], subagent: bool, fallback_ts: Option<String>) -> Vec<String> {
     let first_ts = msgs
         .iter()
-        .find_map(|m| m.get("ts").and_then(parse_ts_value));
-    let header_ts = first_ts.or(fallback_ts);
-    let mut out = vec![header_line(subagent, header_ts.as_deref())];
-    let mut last_ts = header_ts;
+        .filter_map(Value::as_object)
+        .filter(|o| !is_display_only(o))
+        .find_map(|o| o.get("ts").and_then(parse_ts_value));
+    let mut out = vec![header_line(subagent)];
+    let mut last_ts = first_ts.or(fallback_ts);
     for (idx, msg) in msgs.iter().enumerate() {
         let Some(obj) = msg.as_object() else {
             out.push("bad".to_owned());
             continue;
         };
-        if let Some(ts) = obj.get("ts").and_then(parse_ts_value) {
-            last_ts = Some(ts);
-        }
         if is_display_only(obj) {
             continue;
+        }
+        if let Some(ts) = obj.get("ts").and_then(parse_ts_value) {
+            last_ts = Some(ts);
         }
         let ts = last_ts.as_deref();
         match obj.get("role").and_then(Value::as_str) {
@@ -106,12 +119,8 @@ fn rewrite_messages(msgs: &[Value], subagent: bool, fallback_ts: Option<String>)
     out
 }
 
-fn header_line(subagent: bool, ts: Option<&str>) -> String {
-    match ts {
-        Some(t) => json!({"type": "cline_session", "subagent": subagent, "timestamp": t}),
-        None => json!({"type": "cline_session", "subagent": subagent}),
-    }
-    .to_string()
+fn header_line(subagent: bool) -> String {
+    json!({"type": "cline_session", "subagent": subagent}).to_string()
 }
 
 fn is_display_only(obj: &Map<String, Value>) -> bool {
@@ -136,22 +145,15 @@ fn push_assistant(obj: &Map<String, Value>, idx: usize, ts: Option<&str>, out: &
             return;
         }
     };
-    let mut parts = Vec::new();
-    if let Some(model) = extract_model(obj) {
-        parts.push(format!("\"model\":{}", Value::String(model.to_owned())));
-    }
-    parts.push(format!("\"id\":\"cline_{idx}\""));
-    parts.push("\"role\":\"assistant\"".to_owned());
-    parts.push(format!("\"content\":{}", Value::Array(tools)));
-    if let Some(usage) = extract_usage(obj) {
-        parts.push(format!("\"usage\":{usage}"));
-    }
-    let msg = format!("{{{}}}", parts.join(","));
+    let model = extract_model(obj).unwrap_or("");
+    let usage = extract_usage(obj).unwrap_or_else(|| json!({}));
     let ts_part = ts
-        .map(|t| format!(",\"timestamp\":{}", Value::String(t.to_owned())))
+        .map(|t| format!(",\"timestamp\":{}", Value::from(t)))
         .unwrap_or_default();
     out.push(format!(
-        "{{\"type\":\"assistant\",\"uuid\":\"cline_u_{idx}\",\"message\":{msg}{ts_part}}}"
+        "{{\"type\":\"assistant\",\"uuid\":\"cline_u_{idx}\",\"message\":{{\"model\":{},\"role\":\"assistant\",\"content\":{},\"usage\":{usage}}}{ts_part}}}",
+        Value::from(model),
+        Value::Array(tools),
     ));
 }
 
@@ -169,7 +171,7 @@ fn collect_tool_uses(items: &[Value], out: &mut Vec<String>) -> Vec<Value> {
             out.push("bad".to_owned());
             continue;
         };
-        let (name, input) = normalize_tool(raw_name, item.get("input"));
+        let (name, input) = normalise_tool(raw_name, item.get("input"));
         tools.push(json!({"type": "tool_use", "id": id, "name": name, "input": input}));
     }
     tools
@@ -229,7 +231,7 @@ fn non_empty_str(v: Option<&Value>) -> Option<&str> {
 
 fn extract_model(obj: &Map<String, Value>) -> Option<&str> {
     let info = obj.get("modelInfo")?.as_object()?;
-    non_empty_str(info.get("id").or_else(|| info.get("modelId")))
+    non_empty_str(info.get("id")).or_else(|| non_empty_str(info.get("modelId")))
 }
 
 fn extract_usage(obj: &Map<String, Value>) -> Option<Value> {
@@ -263,9 +265,9 @@ fn extract_usage(obj: &Map<String, Value>) -> Option<Value> {
     }))
 }
 
-fn normalize_tool<'a>(name: &'a str, input: Option<&Value>) -> (&'a str, Value) {
+fn normalise_tool<'a>(name: &'a str, input: Option<&Value>) -> (&'a str, Value) {
     match name {
-        "execute_command" | "run_commands" => ("Bash", json!({"command": extract_command(input)})),
+        "execute_command" | "run_commands" => ("Bash", with_command(input)),
         "read_file" | "read_files" => ("Read", with_file_path(input, true)),
         "write_to_file" => ("Write", with_file_path(input, false)),
         "replace_in_file" | "apply_patch" => ("Edit", with_file_path(input, false)),
@@ -284,6 +286,15 @@ fn normalize_tool<'a>(name: &'a str, input: Option<&Value>) -> (&'a str, Value) 
     }
 }
 
+fn with_command(input: Option<&Value>) -> Value {
+    let mut map = input
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    map.insert("command".to_owned(), Value::String(extract_command(input)));
+    Value::Object(map)
+}
+
 fn extract_command(input: Option<&Value>) -> String {
     match input {
         Some(Value::String(s)) => s.clone(),
@@ -296,9 +307,8 @@ fn extract_command(input: Option<&Value>) -> String {
                     .collect::<Vec<_>>()
                     .join(" && ");
             }
-            obj.get("command")
-                .or_else(|| obj.get("cmd"))
-                .and_then(Value::as_str)
+            non_empty_str(obj.get("command"))
+                .or_else(|| non_empty_str(obj.get("cmd")))
                 .unwrap_or_default()
                 .to_owned()
         }
@@ -354,115 +364,141 @@ mod tests {
     struct FailReader;
     impl Read for FailReader {
         fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
-            Err(io::Error::other("read failed"))
+            Err(io::Error::from_raw_os_error(5))
         }
     }
 
     fn read_lines(bytes: &[u8]) -> Vec<String> {
         let mut out = String::new();
-        jsonl_reader(Box::new(BufReader::new(Cursor::new(bytes.to_vec()))), None)
-            .read_to_string(&mut out)
-            .expect("read");
+        memory_reader(bytes).read_to_string(&mut out).expect("read");
         out.lines().map(str::to_owned).collect()
     }
 
     #[test]
-    fn error_oversized_and_malformed_inputs_yield_bad_lines() {
-        let mut fail_out = String::new();
-        jsonl_reader(Box::new(BufReader::new(FailReader)), None)
-            .read_to_string(&mut fail_out)
-            .expect("read");
-        assert_eq!(fail_out, "bad\n");
+    fn error_oversized_and_malformed_inputs_handle_bom_and_io_errors() {
+        let err = jsonl_reader(Box::new(BufReader::new(FailReader)), None)
+            .err()
+            .expect("read error");
+        assert!(err.starts_with("a file cannot be read:"), "{err}");
 
-        let oversized = vec![b' '; MAX_BYTES + 1];
-        assert_eq!(read_lines(&oversized), vec!["bad"]);
+        let body = br#"[{"role":"user","ts":1794204001000,"content":"ok"}]"#;
+        let mut exact_bom = b"\xEF\xBB\xBF".to_vec();
+        exact_bom.resize(exact_bom.len() + MAX_BYTES - body.len(), b' ');
+        exact_bom.extend_from_slice(body);
+        let mut ok_out = String::new();
+        jsonl_reader(Box::new(BufReader::new(Cursor::new(exact_bom))), None)
+            .expect("exact MAX_BYTES + BOM fits")
+            .read_to_string(&mut ok_out)
+            .expect("read");
+        assert!(ok_out.contains("\"type\":\"cline\""), "{ok_out}");
+
+        let mut over_bom = b"\xEF\xBB\xBF".to_vec();
+        over_bom.resize(over_bom.len() + MAX_BYTES + 1, b' ');
+        let mut bad_out = String::new();
+        jsonl_reader(Box::new(BufReader::new(Cursor::new(over_bom))), None)
+            .expect("oversized returns bad marker")
+            .read_to_string(&mut bad_out)
+            .expect("read");
+        assert_eq!(bad_out, "bad\n");
+        assert_eq!(read_lines(&vec![b' '; MAX_BYTES + 1]), vec!["bad"]);
         assert_eq!(read_lines(b"not-json"), vec!["bad"]);
         assert_eq!(read_lines(b"42"), vec!["bad"]);
         assert_eq!(read_lines(b"{}"), vec!["bad"]);
     }
 
     #[test]
+    fn empty_and_display_only_docs_emit_no_header_timestamp() {
+        for raw in [
+            b"[]".as_slice(),
+            br#"{"messages":[]}"#,
+            br#"{"updated_at":"2026-11-09T06:00:00Z","messages":[{"role":"user","ts":1794204001000,"metadata":{"displayOnly":true},"content":"hidden"}]}"#,
+        ] {
+            let lines = read_lines(raw);
+            assert_eq!(lines.len(), 1, "{lines:?}");
+            assert!(!lines[0].contains("\"timestamp\""), "{lines:?}");
+        }
+    }
+
+    #[test]
     fn sdk_shapes_cover_bom_display_only_usage_and_tools() {
         let mut bom_doc = b"\xEF\xBB\xBF".to_vec();
         let sdk = json!({
-            "version": 1,
-            "updated_at": "2026-11-09T06:00:00Z",
-            "agent": "subagent",
+            "version": 1, "agent": "subagent",
             "messages": [
                 "not-an-obj",
                 {"role": "user", "ts": 1_794_204_001_000i64, "metadata": {"displayOnly": true}, "content": "hidden"},
-                {"role": "assistant", "content": 123},
-                {"role": "user", "content": 123},
+                {"role": "assistant", "content": 123}, {"role": "user", "content": 123},
                 {"role": "system", "ts": false, "content": "sys"},
-                {"ts": 1_794_204_002_000i64, "content": "no-role"},
+                {"ts": 1_794_204_005_000i64, "content": "no-role"},
                 {
-                    "role": "assistant",
-                    "modelInfo": {"id": "claude-sonnet-5-5"},
+                    "role": "assistant", "modelInfo": {"id": "claude-sonnet-5-5"},
                     "metrics": {"inputTokens": 10, "outputTokens": 5, "cacheReadTokens": 2, "cacheWriteTokens": 1},
                     "content": [
                         {"type": "thinking", "thinking": "t"},
                         {"type": "tool_use", "name": "run_commands"},
                         {"type": "tool_use", "id": "bad_name", "name": ""},
-                        {"type": "tool_use", "id": "c1", "name": "run_commands", "input": {"commands": [{"command": "git", "args": ["status"]}, 99]}},
+                        {"type": "tool_use", "id": "c1", "name": "run_commands", "input": {"cwd": "/w", "commands": [{"command": "git", "args": ["status"]}, 99]}},
                         {"type": "tool_use", "id": "c2", "name": "read_files", "input": {"paths": ["a.rs"]}},
                         {"type": "tool_use", "id": "c3", "name": "editor", "input": {"path": "b.rs", "new_text": "x"}},
                         {"type": "tool_use", "id": "c4", "name": "editor", "input": {"path": "b.rs", "old_text": "x", "new_text": "y"}},
                         {"type": "tool_use", "id": "c5", "name": "search_files", "input": {"path": "."}}
                     ]
                 },
-                {
-                    "role": "user",
-                    "content": [
-                        {"type": "text", "text": "note"},
-                        {"type": "tool_result"},
-                        {"type": "tool_result", "tool_use_id": "c1", "content": "ok", "is_error": false}
-                    ]
-                }
+                {"role": "user", "content": [
+                    {"type": "text", "text": "note"}, {"type": "tool_result"},
+                    {"type": "tool_result", "tool_use_id": "c1", "content": "ok", "is_error": false}
+                ]}
             ]
         });
         bom_doc.extend_from_slice(sdk.to_string().as_bytes());
         let joined = read_lines(&bom_doc).join("\n");
+        assert!(!joined.contains("hidden"), "{joined}");
+        assert!(!joined.contains("06:00:01"), "{joined}");
         for needle in [
             "\"subagent\":true",
-            "\nbad\n",
             "\"model\":\"claude-sonnet-5-5\"",
+            "\"input_tokens\":10",
             "\"command\":\"git status\"",
+            "\"cwd\":\"/w\"",
             "\"name\":\"Write\"",
             "\"name\":\"Edit\"",
             "\"name\":\"Read\"",
+            "\"name\":\"search_files\"",
         ] {
             assert!(joined.contains(needle), "missing {needle}: {joined}");
         }
     }
 
     #[test]
-    fn legacy_shapes_cover_usage_and_tools() {
+    fn legacy_shapes_cover_fallbacks_empty_model_and_tools() {
         let legacy = json!([
-            {"role": "assistant", "content": "hi", "modelInfo": {"modelId": "gpt-5.3-codex"}, "metrics": {"tokens": {"prompt": 100, "completion": 20, "cached": 30}}},
+            {"role": "assistant", "content": "hi", "modelInfo": {"id": null, "modelId": "gpt-5.3-codex"}, "metrics": {"tokens": {"prompt": 100, "completion": 20, "cached": 30}}},
+            {"role": "assistant", "content": "plain", "modelInfo": {"id": "", "modelId": ""}},
             {"role": "assistant", "content": [
                 {"type": "tool_use", "id": "l1", "name": "execute_command", "input": "echo hi"},
-                {"type": "tool_use", "id": "l2", "name": "execute_command", "input": {"cmd": "pwd"}},
-                {"type": "tool_use", "id": "l3", "name": "execute_command", "input": 5},
-                {"type": "tool_use", "id": "l4", "name": "write_to_file", "input": {"path": "f.txt"}},
-                {"type": "tool_use", "id": "l5", "name": "replace_in_file", "input": {"path": "f.txt"}},
-                {"type": "tool_use", "id": "l6", "name": "read_file", "input": {"file_path": "already.rs"}},
-                {"type": "tool_use", "id": "l7", "name": "read_file", "input": {}}
+                {"type": "tool_use", "id": "l2", "name": "execute_command", "input": {"command": null, "cmd": "pwd", "cwd": "/w"}},
+                {"type": "tool_use", "id": "l3", "name": "execute_command", "input": {"command": "", "cmd": "ls"}},
+                {"type": "tool_use", "id": "l4", "name": "execute_command", "input": 5},
+                {"type": "tool_use", "id": "l5", "name": "write_to_file", "input": {"path": "f.txt"}},
+                {"type": "tool_use", "id": "l6", "name": "replace_in_file", "input": {"path": "f.txt"}},
+                {"type": "tool_use", "id": "l7", "name": "read_file", "input": {"file_path": "already.rs"}},
+                {"type": "tool_use", "id": "l8", "name": "read_file", "input": {}}
             ]},
             {"role": "user", "content": "plain reply"}
         ]);
-        let legacy_lines = read_lines(legacy.to_string().as_bytes());
-        assert!(legacy_lines[0].contains("\"subagent\":false"));
-        assert!(legacy_lines[1].contains("\"input_tokens\":70"));
-        assert!(
-            legacy_lines
-                .iter()
-                .any(|l| l.contains("\"command\":\"echo hi\""))
-        );
-        assert!(
-            legacy_lines
-                .iter()
-                .any(|l| l.contains("\"command\":\"pwd\""))
-        );
+        let joined = read_lines(legacy.to_string().as_bytes()).join("\n");
+        for needle in [
+            "\"subagent\":false",
+            "\"model\":\"gpt-5.3-codex\"",
+            "\"input_tokens\":70",
+            "\"model\":\"\",\"role\":\"assistant\",\"content\":[],\"usage\":{}",
+            "\"command\":\"echo hi\"",
+            "\"command\":\"pwd\"",
+            "\"command\":\"ls\"",
+            "\"cwd\":\"/w\"",
+        ] {
+            assert!(joined.contains(needle), "missing {needle}: {joined}");
+        }
     }
 
     #[test]
@@ -477,6 +513,7 @@ mod tests {
         let f = std::fs::File::open(&file).expect("open");
         let mut out = String::new();
         jsonl_reader(Box::new(BufReader::new(f)), Some(&file))
+            .expect("open file")
             .read_to_string(&mut out)
             .expect("read");
         let _ = std::fs::remove_dir_all(&dir);

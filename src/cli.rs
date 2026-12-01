@@ -6,9 +6,9 @@ use clap::{Parser, Subcommand, ValueEnum};
 
 /// Find where your coding agent's tokens go, from its own transcripts.
 ///
-/// Reads Claude Code, Codex, pi, OpenCode, Gemini CLI, Qwen Code and Antigravity transcripts,
-/// and OTLP/JSON trace files of GenAI spans, on this machine and prints names, counts and
-/// sizes. Never prints message text, tool inputs or tool outputs.
+/// Reads Claude Code, Codex, pi, OpenCode, Gemini CLI, Qwen Code, Antigravity and Cline
+/// transcripts, and OTLP/JSON trace files of GenAI spans, on this machine and prints names,
+/// counts and sizes. Never prints message text, tool inputs or tool outputs.
 #[derive(Parser, Debug)]
 #[command(name = "bigsister", version)]
 pub struct Cli {

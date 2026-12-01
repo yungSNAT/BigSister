@@ -151,7 +151,26 @@ fn scan_memory_rewrites_cline_transcripts() {
     let stats = scan_memory(&files, "mem", since, &prices, &mut dets);
     assert_eq!(stats.len(), 1);
     assert_eq!(stats[0].files_with_records, 1);
-    assert!(counted(&dets).as_u64().is_some_and(|n| n >= 1));
+    assert_eq!(counted(&dets), serde_json::json!(2));
+}
+
+#[cfg(unix)]
+#[test]
+fn cline_unreadable_file_counts_in_unreadable() {
+    let dir = std::env::temp_dir().join(format!("bigsister-cline-eisdir-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let target = dir.join("target");
+    fs::create_dir_all(&target).expect("mkdir");
+    std::os::unix::fs::symlink(&target, dir.join("bad.messages.json")).expect("symlink");
+    let prices = Prices::bundled();
+    let mut dets = crate::detectors::build(
+        crate::cli::Command::Tools,
+        &crate::programs::Programs::default(),
+        &prices,
+    );
+    let stats = scan(&[(Agent::Cline, dir.clone())], None, &prices, &mut dets);
+    let _ = fs::remove_dir_all(&dir);
+    assert_eq!(stats[0].unreadable, 1);
 }
 
 #[test]

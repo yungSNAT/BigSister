@@ -7,6 +7,7 @@ mod prep;
 mod tests;
 
 use feed::{Earlier, Window, scan_file};
+pub(crate) use files::read_error;
 use files::{antigravity_logs, cline_logs, first_time, first_time_in, list_files, one_line};
 use prep::{scan_files, scan_opencode};
 
@@ -55,8 +56,9 @@ impl Agent {
     }
 
     /// Whether the agent's records reach the detectors as Claude Code records: pi's,
-    /// OpenCode's, Gemini CLI's, Qwen Code's and OTLP spans are rewritten into them
-    /// ([`crate::pi`], [`crate::opencode`], [`crate::gemini`], [`crate::otlp`]).
+    /// OpenCode's, Gemini CLI's, Qwen Code's, Antigravity's, Cline's and OTLP spans are
+    /// rewritten into them ([`crate::pi`], [`crate::opencode`], [`crate::gemini`],
+    /// [`crate::antigravity`], [`crate::cline`], [`crate::otlp`]).
     #[must_use]
     pub fn claude_shaped(self) -> bool {
         matches!(
@@ -452,7 +454,7 @@ fn scan_memory_files(
 fn memory_reader(file: &Memory) -> (Box<dyn BufRead>, Option<Rewrite>) {
     let reader: Box<dyn BufRead> = Box::new(file.text.as_bytes());
     if file.agent == Agent::Cline {
-        (crate::cline::jsonl_reader(reader, None), None)
+        (crate::cline::memory_reader(file.text.as_bytes()), None)
     } else if file.agent == Agent::Otlp {
         let reader = if file.path.ends_with(".json") {
             one_line(reader)

@@ -45,7 +45,9 @@ fn open_for_agent(
         Agent::Antigravity => indexed(reader, path, Antigravity::index)
             .map(|(r, index)| (r, Some(Rewrite::Antigravity(index))))
             .map_err(OpenError::Unreadable),
-        Agent::Cline => Ok((crate::cline::jsonl_reader(reader, Some(path)), None)),
+        Agent::Cline => crate::cline::jsonl_reader(reader, Some(path))
+            .map(|r| (r, None))
+            .map_err(OpenError::Unreadable),
         Agent::Qwen => Ok((reader, Some(Rewrite::Qwen))),
         Agent::Otlp if path.extension().is_some_and(|x| x == "json") => Ok((
             one_line(reader),

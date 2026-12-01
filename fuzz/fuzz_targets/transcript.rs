@@ -1,5 +1,5 @@
 #![no_main]
-//! Any bytes as Claude, Codex, pi, Gemini, Qwen, Antigravity, OTLP and OpenCode transcripts, `diff`, and all
+//! Any bytes as Claude, Codex, pi, Gemini, Qwen, Antigravity, Cline, OTLP and OpenCode transcripts, `diff`, and all
 //! report formats (text, JSON and CSV).
 
 use std::path::PathBuf;
@@ -25,7 +25,7 @@ thread_local! {
             .expect("fuzz antigravity folder");
         std::fs::create_dir_all(dir.join("cline/s")).expect("fuzz cline folder");
         for sub in ["before", "after"] {
-            for agent in ["claude", "codex", "pi", "gemini", "qwen", "opencode"] {
+            for agent in ["claude", "codex", "pi", "gemini", "qwen", "opencode", "cline"] {
                 std::fs::create_dir_all(dir.join(sub).join(agent)).expect("fuzz diff folder");
             }
         }
@@ -140,6 +140,7 @@ fuzz_target!(|data: &[u8]| {
             std::fs::write(base.join(agent).join("s.jsonl"), bytes).expect("diff transcript");
         }
         std::fs::write(base.join("opencode").join("opencode.db"), bytes).expect("diff opencode");
+        std::fs::write(base.join("cline").join("s.messages.json"), bytes).expect("diff cline");
     }
     let before = dir.join("before").to_string_lossy().into_owned();
     let after = dir.join("after").to_string_lossy().into_owned();
