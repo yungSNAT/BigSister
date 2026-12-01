@@ -4749,3 +4749,62 @@ fn a_file_read_in_part_still_counts_its_records_in_the_window() {
     assert!(text.contains(": Nothing scanned"), "{text}");
     assert_eq!(text.matches("Nothing scanned").count(), 1, "{text}");
 }
+
+/// The findings `--fail-on` counts in a section: its table rows, with those `--limit` omits.
+fn findings(doc: &Value, section: &str) -> u64 {
+    doc["detectors"][section]["tables"]
+        .as_array()
+        .expect("tables")
+        .iter()
+        .map(|t| t["rows"].as_array().expect("rows").len() as u64 + t["omitted"].as_u64().unwrap_or(0))
+        .sum()
+}
+
+#[test]
+fn fail_on_exits_3_when_a_section_has_more_findings_than_the_count() {
+    let n = findings(&report("polls", &["--limit", "1"]), "polls");
+    assert!(n > 1, "the fixture needs findings beyond --limit: {n}");
+    let at = format!("polls={n}");
+    let below = format!("polls={}", n - 1);
+    let (code, _, stderr) = run(&fixture_args("polls", &["--fail-on", &at, "--limit", "1"]));
+    assert_eq!(code, 0, "stderr: {stderr}");
+    let (code, stdout, stderr) = run(&fixture_args("polls", &["--fail-on", &below, "--limit", "1"]));
+    assert_eq!(code, 3, "stderr: {stderr}");
+    assert!(stdout.contains("polls"), "the report still prints: {stdout}");
+    assert!(
+        stderr.contains(&format!("polls has {n} findings, more than {}", n - 1)),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn fail_on_repeats_and_names_each_section_over_its_count() {
+    let (code, _, stderr) = run(&fixture_args(
+        "all",
+        &["--fail-on", "pipes=0", "--fail-on", "polls=100000", "--fail-on", "hooks=0"],
+    ));
+    assert_eq!(code, 3, "stderr: {stderr}");
+    assert!(stderr.contains("pipes has "), "{stderr}");
+    assert!(!stderr.contains("polls has "), "{stderr}");
+}
+
+#[test]
+fn fail_on_rejects_a_missing_section_and_a_bad_value() {
+    let (code, _, stderr) = run(&fixture_args("pipes", &["--fail-on", "hooks=0"]));
+    assert_eq!(code, 1);
+    assert!(stderr.contains("no section named hooks"), "{stderr}");
+    for bad in ["pipes", "pipes=x", "pipes=-1"] {
+        let (code, _, stderr) = run(&fixture_args("pipes", &["--fail-on", bad]));
+        assert_eq!(code, 2, "{bad}: {stderr}");
+    }
+}
+
+#[test]
+fn fail_on_does_not_apply_to_diff_or_completions() {
+    let (code, _, stderr) = run(&["diff", "7d..now", "now..now", "--fail-on", "pipes=0"]);
+    assert_eq!(code, 1);
+    assert!(stderr.contains("does not apply"), "{stderr}");
+    let (code, _, stderr) = run(&["completions", "bash", "--fail-on", "pipes=0"]);
+    assert_eq!(code, 1);
+    assert!(stderr.contains("does not apply"), "{stderr}");
+}
