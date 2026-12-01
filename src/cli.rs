@@ -80,6 +80,10 @@ pub struct Cli {
     #[arg(long, global = true, conflicts_with = "json")]
     pub csv: bool,
 
+    /// Exit with 3 when a report section has more than COUNT findings (its table rows, whether or not --limit prints them); SECTION=COUNT, repeatable
+    #[arg(long, global = true, value_name = "SECTION=COUNT", value_parser = parse_fail_on)]
+    pub fail_on: Vec<(String, usize)>,
+
     /// Most rows to print in each table
     #[arg(long, global = true, default_value_t = 20, value_name = "N")]
     pub limit: usize,
