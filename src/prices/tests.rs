@@ -38,6 +38,8 @@ fn only_listed_model_ids_have_a_price() {
     );
     assert_eq!(p.usd_per_mtok("gpt-6.2-sol", || Some(272_000)), Some(2.0));
     assert_eq!(p.usd_per_mtok("gpt-6.2-sol", || Some(272_001)), Some(4.0));
+    assert_eq!(p.usd_per_mtok("gpt-5.6-sol", || Some(272_000)), Some(5.0));
+    assert_eq!(p.usd_per_mtok("gpt-5.6-sol", || Some(272_001)), Some(10.0));
     assert_eq!(flat(&p, "gpt-5.3-codex"), Some(1.75));
     for unpriced in [
         "claude-opus-4-5",
