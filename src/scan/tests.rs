@@ -404,34 +404,15 @@ fn open_cline_rejects_unix_links_and_toctou() {
 }
 
 #[cfg(windows)]
-#[repr(C)]
-struct WinFileTime {
-    low: u32,
-    high: u32,
-}
-
-#[cfg(windows)]
-#[link(name = "kernel32")]
-unsafe extern "system" {
-    fn SetFileTime(
-        file: *mut core::ffi::c_void,
-        created: *const WinFileTime,
-        accessed: *const WinFileTime,
-        written: *const WinFileTime,
-    ) -> i32;
-}
-
-#[cfg(windows)]
 fn set_matching_win_times(path: &Path) {
-    use std::os::windows::io::AsRawHandle;
-    let t = WinFileTime {
-        low: 0x1234_5678,
-        high: 0x01DB_0000,
-    };
+    use std::os::windows::fs::FileTimesExt;
+    let t = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    let times = fs::FileTimes::new()
+        .set_created(t)
+        .set_modified(t)
+        .set_accessed(t);
     let f = fs::OpenOptions::new().write(true).open(path).expect("open");
-    // SAFETY: `t` is valid for the duration of the synchronous `SetFileTime` call.
-    let ok = unsafe { SetFileTime(f.as_raw_handle(), &t, &t, &t) };
-    assert_ne!(ok, 0, "SetFileTime failed");
+    f.set_times(times).expect("set_times");
 }
 
 #[cfg(windows)]
@@ -440,13 +421,16 @@ fn open_cline_rejects_windows_junction_and_toctou() {
     use std::os::windows::io::AsRawHandle;
 
     // SAFETY: Passing null explicitly exercises the `GetFileInformationByHandle` error path.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage -- unit test for invalid raw handle error handling
     assert!(unsafe { identity_from_raw_handle(core::ptr::null_mut()) }.is_none());
     // SAFETY: Passing null explicitly exercises the `Open` error mapping path.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage -- unit test for invalid raw handle error mapping
     assert!(unsafe { identity_from_raw_handle_err(core::ptr::null_mut()) }.is_err());
 
     let (dir, root, sub, outside, regular, _out_file) = setup_cline_open_fixture("win");
     let reg_file = fs::File::open(&regular).expect("open regular");
     // SAFETY: `reg_file` holds a live open Windows handle for the duration of the call.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage -- unit test verifying `FileId` extraction from an open file handle
     assert!(unsafe { identity_from_raw_handle(reg_file.as_raw_handle()) }.is_some());
     drop(reg_file);
 

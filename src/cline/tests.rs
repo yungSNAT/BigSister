@@ -374,114 +374,86 @@ fn quote_amplification_hits_production_output_budget_and_skips_empty_commands() 
     );
 }
 
-const TIGHT_BUDGET_CASES: &[(&str, usize)] = &[
-    (r#"[null]"#, 2),
-    (r#"[{}]"#, 2),
-    (r#"[{"role":"system","ts":1794204001000}]"#, 5),
-    (r#"[{"role":"assistant","content":123}]"#, 2),
-    (r#"[{"role":"user","content":123}]"#, 2),
+const TIGHT_RAW_CASES: &[(&str, &[usize])] = &[
+    (r#"[null]"#, &[2]),
+    (r#"[{}]"#, &[2]),
+    (r#"[{"role":"system","ts":1794204001000}]"#, &[5]),
+    (r#"[{"role":"assistant","content":123}]"#, &[2]),
+    (r#"[{"role":"user","content":123}]"#, &[2]),
     (
-        r#"[{"role":"assistant","content":[{"type":"tool_use","name":"Bash"}]}]"#,
-        2,
-    ),
-    (
-        r#"[{"role":"assistant","content":[{"type":"tool_use","id":"i","name":""}]}]"#,
-        2,
-    ),
-    (r#"[{"role":"user","content":[{"type":"tool_result"}]}]"#, 2),
-    (
-        r#"[{"role":"user","content":[{"type":"tool_result","tool_use_id":"u1","content":"abcdef"}]}]"#,
-        4,
+        r#"[{"role":"user","content":[{"type":"tool_result"}]}]"#,
+        &[2],
     ),
     (
         r#"[{"role":"user","content":[{"type":"tool_result","tool_use_id":"u1","content":"abcdef"}]}]"#,
-        45,
+        &[4, 45],
     ),
     (
         r#"[{"role":"user","content":[{"type":"tool_result","tool_use_id":"u1","content":"abcdefghij"}]}]"#,
-        70,
+        &[70],
     ),
     (
-        r#"[{"role":"assistant","content":[{"type":"tool_use","id":"u1","name":"custom","input":"abcdefgh"}]}]"#,
-        6,
-    ),
-    (
-        r#"[{"role":"assistant","content":[{"type":"tool_use","id":"u1","name":"read_file","input":{"path":"abcdefgh"}}]}]"#,
-        10,
-    ),
-    (
-        r#"[{"role":"assistant","content":[{"type":"tool_use","id":"u1","name":"read_file","input":{"path":"abcdefgh"}}]}]"#,
-        24,
-    ),
-    (
-        r#"[{"role":"assistant","content":[{"type":"tool_use","id":"u1","name":"execute_command","input":"abcdefgh"}]}]"#,
-        4,
-    ),
-    (
-        r#"[{"role":"assistant","content":[{"type":"tool_use","id":"u1","name":"execute_command","input":{"command":"abcdefgh"}}]}]"#,
-        4,
-    ),
-    (
-        r#"[{"role":"assistant","content":[{"type":"tool_use","id":"u1","name":"execute_command","input":{"command":"ab","extra":"abcdef"}}]}]"#,
-        20,
+        r#"[{"role":"assistant","content":[{"type":"tool_use","name":"Bash"}]}]"#,
+        &[2],
     ),
     (
         r#"[{"role":"assistant","content":[{"type":"tool_use","id":"u1","name":"execute_command","input":{"command":"a"}},{"type":"tool_use","id":"u2","name":"execute_command","input":{"command":"b"}}]}]"#,
-        75,
-    ),
-    (
-        r#"[{"role":"assistant","content":[{"type":"tool_use","id":"u1","name":"run_commands","input":{"commands":["a","b"]}}]}]"#,
-        1,
-    ),
-    (
-        r#"[{"role":"assistant","content":[{"type":"tool_use","id":"u1","name":"run_commands","input":{"commands":["a","b"]}}]}]"#,
-        2,
-    ),
-    (
-        r#"[{"role":"assistant","content":[{"type":"tool_use","id":"u1","name":"run_commands","input":{"commands":["a",{"command":"b"}]}}]}]"#,
-        1,
-    ),
-    (
-        r#"[{"role":"assistant","content":[{"type":"tool_use","id":"u1","name":"run_commands","input":{"commands":["a",{"command":"b"}]}}]}]"#,
-        2,
-    ),
-    (
-        r#"[{"role":"assistant","content":[{"type":"tool_use","id":"u1","name":"run_commands","input":{"commands":[{"command":"a","args":["b"]}]}}]}]"#,
-        0,
-    ),
-    (
-        r#"[{"role":"assistant","content":[{"type":"tool_use","id":"u1","name":"run_commands","input":{"commands":[{"command":"a","args":["b"]}]}}]}]"#,
-        1,
-    ),
-    (
-        r#"[{"role":"assistant","content":[{"type":"tool_use","id":"u1","name":"run_commands","input":{"commands":[{"command":"a","args":["b"]}]}}]}]"#,
-        2,
-    ),
-    (
-        r#"[{"role":"assistant","content":[{"type":"tool_use","id":"u1","name":"run_commands","input":{"commands":[{"command":"a","args":["x'y"]}]}}]}]"#,
-        3,
-    ),
-    (
-        r#"[{"role":"assistant","content":[{"type":"tool_use","id":"u1","name":"run_commands","input":{"commands":[{"command":"a","args":["x'y"]}]}}]}]"#,
-        4,
-    ),
-    (
-        r#"[{"role":"assistant","content":[{"type":"tool_use","id":"u1","name":"run_commands","input":{"commands":[{"command":"a","args":["x'y"]}]}}]}]"#,
-        10,
-    ),
-    (
-        r#"[{"role":"assistant","content":[{"type":"tool_use","id":"u1","name":"run_commands","input":{"commands":[{"command":"a","args":["x'y"]}]}}]}]"#,
-        11,
+        &[75],
     ),
 ];
 
-#[test]
-fn tight_output_budgets_reject_each_serialisation_stage() {
-    for &(raw, limit) in TIGHT_BUDGET_CASES {
+const TIGHT_TOOL_USES: &[(&str, &str, &str, &[usize])] = &[
+    ("i", "", "null", &[2]),
+    ("u1", "custom", r#""abcdefgh""#, &[6]),
+    ("u1", "read_file", r#"{"path":"abcdefgh"}"#, &[10, 24]),
+    ("u1", "execute_command", r#""abcdefgh""#, &[4]),
+    ("u1", "execute_command", r#"{"command":"abcdefgh"}"#, &[4]),
+    (
+        "u1",
+        "execute_command",
+        r#"{"command":"ab","extra":"abcdef"}"#,
+        &[20],
+    ),
+    ("u1", "run_commands", r#"{"commands":["a","b"]}"#, &[1, 2]),
+    (
+        "u1",
+        "run_commands",
+        r#"{"commands":["a",{"command":"b"}]}"#,
+        &[1, 2],
+    ),
+    (
+        "u1",
+        "run_commands",
+        r#"{"commands":[{"command":"a","args":["b"]}]}"#,
+        &[0, 1, 2],
+    ),
+    (
+        "u1",
+        "run_commands",
+        r#"{"commands":[{"command":"a","args":["x'y"]}]}"#,
+        &[3, 4, 10, 11],
+    ),
+];
+
+fn assert_all_tight_rejected(raw: &str, limits: &[usize]) {
+    for &limit in limits {
         let mut s = String::new();
         rewrite_bytes_with_limits(raw.as_bytes(), None, 4096, 512, limit)
             .read_to_string(&mut s)
             .expect("read tight");
         assert_eq!(s, "bad\n", "expected rejection for limit={limit}: {raw}");
+    }
+}
+
+#[test]
+fn tight_output_budgets_reject_each_serialisation_stage() {
+    for &(raw, limits) in TIGHT_RAW_CASES {
+        assert_all_tight_rejected(raw, limits);
+    }
+    for &(id, name, input, limits) in TIGHT_TOOL_USES {
+        let raw = format!(
+            r#"[{{"role":"assistant","content":[{{"type":"tool_use","id":"{id}","name":"{name}","input":{input}}}]}}]"#
+        );
+        assert_all_tight_rejected(&raw, limits);
     }
 }

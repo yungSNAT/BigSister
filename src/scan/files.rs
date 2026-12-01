@@ -517,6 +517,7 @@ unsafe extern "system" {
 pub(super) unsafe fn identity_from_raw_handle(handle: *mut core::ffi::c_void) -> Option<FileId> {
     let mut info = ByHandleFileInfo::default();
     // SAFETY: Caller guarantees `handle` is null or valid; `info` is stack-allocated for `GetFileInformationByHandle`.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage -- Win32 GetFileInformationByHandle reads volume serial and file index (std MetadataExt lacks them on stable Rust)
     let ok = unsafe { GetFileInformationByHandle(handle, &raw mut info) };
     if ok == 0 {
         return None;
@@ -540,6 +541,7 @@ pub(super) unsafe fn identity_from_raw_handle_err(
     handle: *mut core::ffi::c_void,
 ) -> Result<FileId, Open> {
     // SAFETY: Caller guarantees `handle` satisfies `identity_from_raw_handle`'s contract.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage -- delegates to Win32 GetFileInformationByHandle wrapper under caller safety contract
     let Some(id) = (unsafe { identity_from_raw_handle(handle) }) else {
         return Err(io_open(io::Error::last_os_error()));
     };
@@ -550,6 +552,7 @@ pub(super) unsafe fn identity_from_raw_handle_err(
 fn handle_id(file: &File) -> Result<FileId, Open> {
     use std::os::windows::io::AsRawHandle;
     // SAFETY: `&file` guarantees its raw Windows handle stays valid and open for the call.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage -- `&file` guarantees the raw handle is open for the duration of the Win32 metadata query
     unsafe { identity_from_raw_handle_err(file.as_raw_handle()) }
 }
 
