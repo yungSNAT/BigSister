@@ -192,11 +192,9 @@ fn stream_messages<'de, A: SeqAccess<'de>>(
     let mut last_ts = None;
     let mut idx = 0usize;
     while let Some(msg) = seq.next_element_seed(BoundedValue(budget))? {
-        super::rewrite_message(&msg, idx, &mut last_ts, out);
+        super::rewrite_message(&msg, idx, &mut last_ts, out, max_out_bytes)
+            .map_err(de::Error::custom)?;
         idx += 1;
-        if out.len() > max_out_bytes {
-            return Err(de::Error::custom("output limit exceeded"));
-        }
     }
     Ok(())
 }

@@ -325,6 +325,34 @@ fn open_cline_rejects_outside_traversal_and_regular_toctou() {
 
 #[cfg(unix)]
 #[test]
+fn open_no_follow_rejects_symlink_and_fifo_without_blocking() {
+    use std::process::Command;
+    let (dir, root, _sub, _outside, _regular, out_file) = setup_cline_open_fixture("unix-direct");
+    let file_link = root.join("link.messages.json");
+    std::os::unix::fs::symlink(&out_file, &file_link).expect("symlink");
+    assert!(open_no_follow(&file_link).is_err());
+
+    let direct_fifo = root.join("direct_fifo.messages.json");
+    assert!(
+        Command::new("mkfifo")
+            .arg(&direct_fifo)
+            .status()
+            .expect("mkfifo")
+            .success()
+    );
+    let fifo_handle = open_no_follow(&direct_fifo)
+        .ok()
+        .expect("non-blocking open on FIFO");
+    assert!(!is_regular_file(
+        &fifo_handle.metadata().expect("fifo meta")
+    ));
+    drop(fifo_handle);
+    assert!(open_cline(&root, &direct_fifo).is_err());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
 fn open_cline_rejects_unix_links_and_toctou() {
     use std::process::Command;
     let (dir, root, sub, outside, _regular, out_file) = setup_cline_open_fixture("unix");
@@ -376,9 +404,52 @@ fn open_cline_rejects_unix_links_and_toctou() {
 }
 
 #[cfg(windows)]
+#[repr(C)]
+struct WinFileTime {
+    low: u32,
+    high: u32,
+}
+
+#[cfg(windows)]
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn SetFileTime(
+        file: *mut core::ffi::c_void,
+        created: *const WinFileTime,
+        accessed: *const WinFileTime,
+        written: *const WinFileTime,
+    ) -> i32;
+}
+
+#[cfg(windows)]
+fn set_matching_win_times(path: &Path) {
+    use std::os::windows::io::AsRawHandle;
+    let t = WinFileTime {
+        low: 0x1234_5678,
+        high: 0x01DB_0000,
+    };
+    let f = fs::OpenOptions::new().write(true).open(path).expect("open");
+    // SAFETY: `t` is valid for the duration of the synchronous `SetFileTime` call.
+    let ok = unsafe { SetFileTime(f.as_raw_handle(), &t, &t, &t) };
+    assert_ne!(ok, 0, "SetFileTime failed");
+}
+
+#[cfg(windows)]
 #[test]
 fn open_cline_rejects_windows_junction_and_toctou() {
-    let (dir, root, sub, outside, _regular, _out_file) = setup_cline_open_fixture("win");
+    use std::os::windows::io::AsRawHandle;
+
+    // SAFETY: Passing null explicitly exercises the `GetFileInformationByHandle` error path.
+    assert!(unsafe { identity_from_raw_handle(core::ptr::null_mut()) }.is_none());
+    // SAFETY: Passing null explicitly exercises the `Open` error mapping path.
+    assert!(unsafe { identity_from_raw_handle_err(core::ptr::null_mut()) }.is_err());
+
+    let (dir, root, sub, outside, regular, _out_file) = setup_cline_open_fixture("win");
+    let reg_file = fs::File::open(&regular).expect("open regular");
+    // SAFETY: `reg_file` holds a live open Windows handle for the duration of the call.
+    assert!(unsafe { identity_from_raw_handle(reg_file.as_raw_handle()) }.is_some());
+    drop(reg_file);
+
     let junction = root.join("junction_dir");
     let mkj = std::process::Command::new("cmd")
         .args(["/C", "mklink", "/J"])
@@ -401,6 +472,49 @@ fn open_cline_rejects_windows_junction_and_toctou() {
         })
         .is_err()
     );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[cfg(windows)]
+#[test]
+fn open_cline_rejects_windows_ancestor_junction_toctou_with_matching_metadata() {
+    use std::os::windows::fs::MetadataExt;
+    let (dir, root, _sub, outside, _regular, _out_file) = setup_cline_open_fixture("win-id");
+    let race_dir = root.join("race_dir");
+    let race_stash = dir.join("race_stash");
+    fs::create_dir_all(&race_dir).expect("mkdir race_dir");
+    let race_file = race_dir.join("same.messages.json");
+    let decoy_file = outside.join("same.messages.json");
+    fs::write(&race_file, br#"{"messages":[],"src":"in"}"#).expect("write in");
+    fs::write(&decoy_file, br#"{"messages":[],"src":"ex"}"#).expect("write out");
+    set_matching_win_times(&race_file);
+    set_matching_win_times(&decoy_file);
+    let in_meta = fs::symlink_metadata(&race_file).expect("in meta");
+    let out_meta = fs::symlink_metadata(&decoy_file).expect("out meta");
+    assert_eq!(in_meta.creation_time(), out_meta.creation_time());
+    assert_eq!(in_meta.last_write_time(), out_meta.last_write_time());
+    assert_eq!(in_meta.file_size(), out_meta.file_size());
+    assert_eq!(in_meta.file_attributes(), out_meta.file_attributes());
+
+    let raced = open_cline_with_after(
+        &root,
+        &race_file,
+        || {
+            fs::rename(&race_dir, &race_stash).expect("stash race_dir");
+            let mk = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(&race_dir)
+                .arg(&outside)
+                .status()
+                .expect("run mklink /J race");
+            assert!(mk.success(), "mklink /J race failed");
+        },
+        || {
+            fs::remove_dir(&race_dir).expect("remove junction");
+            fs::rename(&race_stash, &race_dir).expect("restore race_dir");
+        },
+    );
+    assert!(raced.is_err());
     let _ = fs::remove_dir_all(&dir);
 }
 

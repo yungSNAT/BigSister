@@ -245,6 +245,7 @@ fn sdk_shapes_cover_bom_display_only_usage_and_tools() {
     ] {
         assert!(joined.contains(needle), "missing {needle}: {joined}");
     }
+    assert!(!joined.contains("\"commands\""), "{joined}");
 }
 
 #[test]
@@ -277,6 +278,7 @@ fn legacy_shapes_cover_fallbacks_empty_model_and_tools() {
     ] {
         assert!(joined.contains(needle), "missing {needle}: {joined}");
     }
+    assert!(!joined.contains("\"commands\""), "{joined}");
 }
 
 #[test]
@@ -296,4 +298,190 @@ fn non_utf8_bytes_are_lossy_not_fatal_and_mtime_inferred_without_message_timesta
     );
     assert!(out.contains("\"inferred_time_source\":\"mtime\""), "{out}");
     assert!(!out.contains("\"timestamp\""), "{out}");
+    assert!(!out.contains("\"cmd\""), "{out}");
+}
+
+#[test]
+fn command_flattening_strips_redundant_keys_and_rejects_33_mib_payload() {
+    let stripped = read_lines(
+        br#"[{"role":"assistant","content":[{"type":"tool_use","id":"c1","name":"execute_command","input":{"cmd":"echo ok","cwd":"/w"}}]}]"#,
+    );
+    assert!(
+        stripped[1].contains("\"command\":\"echo ok\""),
+        "{stripped:?}"
+    );
+    assert!(!stripped[1].contains("\"cmd\""), "{stripped:?}");
+
+    let big_cmd = "x".repeat(33 * 1024 * 1024);
+    let one_msg_33 = json!([{
+        "role": "assistant",
+        "content": [{"type": "tool_use", "id": "b1", "name": "run_commands", "input": {"commands": [big_cmd]}}]
+    }])
+    .to_string();
+    assert!(one_msg_33.len() < MAX_BYTES);
+    let mut out_33 = String::new();
+    rewrite_bytes_with_limits(
+        one_msg_33.as_bytes(),
+        None,
+        MAX_BYTES,
+        MAX_JSON_NODES,
+        32 * 1024 * 1024,
+    )
+    .read_to_string(&mut out_33)
+    .expect("read");
+    assert_eq!(out_33, "bad\n");
+
+    let mut fits_64 = String::new();
+    jsonl_reader(
+        Box::new(BufReader::new(Cursor::new(one_msg_33.into_bytes()))),
+        None,
+    )
+    .expect("reader")
+    .read_to_string(&mut fits_64)
+    .expect("read");
+    assert!(fits_64.len() < MAX_OUTPUT_BYTES, "{}", fits_64.len());
+}
+
+#[test]
+fn quote_amplification_hits_production_output_budget_and_skips_empty_commands() {
+    let quote_amp = "'".repeat(14 * 1024 * 1024);
+    let quote_doc = json!([{
+        "role": "assistant",
+        "content": [{"type": "tool_use", "id": "q1", "name": "run_commands", "input": {"commands": [{"command": "echo", "args": [quote_amp]}]}}]
+    }])
+    .to_string();
+    assert!(quote_doc.len() < MAX_BYTES);
+    assert_eq!(read_lines(quote_doc.as_bytes()), vec!["bad"]);
+
+    let mixed = json!([
+        {
+            "role": "assistant",
+            "content": [
+                {"type": "tool_use", "id": "m1", "name": "run_commands", "input": {"commands": ["", {"command": ""}, {"other": 1}, "echo 1"]}},
+                {"type": "tool_use", "id": "m2", "name": "custom_tool", "input": {"arr": [null, true, 1, "s", {"k": "v"}]}},
+                {"type": "tool_use", "id": "m3", "name": "custom_tool"},
+                {"type": "tool_use", "id": "m4", "name": "read_file"},
+                {"type": "tool_use", "id": "m5", "name": "execute_command", "input": {}}
+            ]
+        },
+        {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "m1"}]}
+    ])
+    .to_string();
+    let mixed_lines = read_lines(mixed.as_bytes());
+    assert!(
+        mixed_lines[1].contains("\"command\":\"echo 1\""),
+        "{mixed_lines:?}"
+    );
+}
+
+const TIGHT_BUDGET_CASES: &[(&str, usize)] = &[
+    (r#"[null]"#, 2),
+    (r#"[{}]"#, 2),
+    (r#"[{"role":"system","ts":1794204001000}]"#, 5),
+    (r#"[{"role":"assistant","content":123}]"#, 2),
+    (r#"[{"role":"user","content":123}]"#, 2),
+    (
+        r#"[{"role":"assistant","content":[{"type":"tool_use","name":"Bash"}]}]"#,
+        2,
+    ),
+    (
+        r#"[{"role":"assistant","content":[{"type":"tool_use","id":"i","name":""}]}]"#,
+        2,
+    ),
+    (r#"[{"role":"user","content":[{"type":"tool_result"}]}]"#, 2),
+    (
+        r#"[{"role":"user","content":[{"type":"tool_result","tool_use_id":"u1","content":"abcdef"}]}]"#,
+        4,
+    ),
+    (
+        r#"[{"role":"user","content":[{"type":"tool_result","tool_use_id":"u1","content":"abcdef"}]}]"#,
+        45,
+    ),
+    (
+        r#"[{"role":"user","content":[{"type":"tool_result","tool_use_id":"u1","content":"abcdefghij"}]}]"#,
+        70,
+    ),
+    (
+        r#"[{"role":"assistant","content":[{"type":"tool_use","id":"u1","name":"custom","input":"abcdefgh"}]}]"#,
+        6,
+    ),
+    (
+        r#"[{"role":"assistant","content":[{"type":"tool_use","id":"u1","name":"read_file","input":{"path":"abcdefgh"}}]}]"#,
+        10,
+    ),
+    (
+        r#"[{"role":"assistant","content":[{"type":"tool_use","id":"u1","name":"read_file","input":{"path":"abcdefgh"}}]}]"#,
+        24,
+    ),
+    (
+        r#"[{"role":"assistant","content":[{"type":"tool_use","id":"u1","name":"execute_command","input":"abcdefgh"}]}]"#,
+        4,
+    ),
+    (
+        r#"[{"role":"assistant","content":[{"type":"tool_use","id":"u1","name":"execute_command","input":{"command":"abcdefgh"}}]}]"#,
+        4,
+    ),
+    (
+        r#"[{"role":"assistant","content":[{"type":"tool_use","id":"u1","name":"execute_command","input":{"command":"ab","extra":"abcdef"}}]}]"#,
+        20,
+    ),
+    (
+        r#"[{"role":"assistant","content":[{"type":"tool_use","id":"u1","name":"execute_command","input":{"command":"a"}},{"type":"tool_use","id":"u2","name":"execute_command","input":{"command":"b"}}]}]"#,
+        75,
+    ),
+    (
+        r#"[{"role":"assistant","content":[{"type":"tool_use","id":"u1","name":"run_commands","input":{"commands":["a","b"]}}]}]"#,
+        1,
+    ),
+    (
+        r#"[{"role":"assistant","content":[{"type":"tool_use","id":"u1","name":"run_commands","input":{"commands":["a","b"]}}]}]"#,
+        2,
+    ),
+    (
+        r#"[{"role":"assistant","content":[{"type":"tool_use","id":"u1","name":"run_commands","input":{"commands":["a",{"command":"b"}]}}]}]"#,
+        1,
+    ),
+    (
+        r#"[{"role":"assistant","content":[{"type":"tool_use","id":"u1","name":"run_commands","input":{"commands":["a",{"command":"b"}]}}]}]"#,
+        2,
+    ),
+    (
+        r#"[{"role":"assistant","content":[{"type":"tool_use","id":"u1","name":"run_commands","input":{"commands":[{"command":"a","args":["b"]}]}}]}]"#,
+        0,
+    ),
+    (
+        r#"[{"role":"assistant","content":[{"type":"tool_use","id":"u1","name":"run_commands","input":{"commands":[{"command":"a","args":["b"]}]}}]}]"#,
+        1,
+    ),
+    (
+        r#"[{"role":"assistant","content":[{"type":"tool_use","id":"u1","name":"run_commands","input":{"commands":[{"command":"a","args":["b"]}]}}]}]"#,
+        2,
+    ),
+    (
+        r#"[{"role":"assistant","content":[{"type":"tool_use","id":"u1","name":"run_commands","input":{"commands":[{"command":"a","args":["x'y"]}]}}]}]"#,
+        3,
+    ),
+    (
+        r#"[{"role":"assistant","content":[{"type":"tool_use","id":"u1","name":"run_commands","input":{"commands":[{"command":"a","args":["x'y"]}]}}]}]"#,
+        4,
+    ),
+    (
+        r#"[{"role":"assistant","content":[{"type":"tool_use","id":"u1","name":"run_commands","input":{"commands":[{"command":"a","args":["x'y"]}]}}]}]"#,
+        10,
+    ),
+    (
+        r#"[{"role":"assistant","content":[{"type":"tool_use","id":"u1","name":"run_commands","input":{"commands":[{"command":"a","args":["x'y"]}]}}]}]"#,
+        11,
+    ),
+];
+
+#[test]
+fn tight_output_budgets_reject_each_serialisation_stage() {
+    for &(raw, limit) in TIGHT_BUDGET_CASES {
+        let mut s = String::new();
+        rewrite_bytes_with_limits(raw.as_bytes(), None, 4096, 512, limit)
+            .read_to_string(&mut s)
+            .expect("read tight");
+        assert_eq!(s, "bad\n", "expected rejection for limit={limit}: {raw}");
+    }
 }

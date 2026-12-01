@@ -86,23 +86,96 @@ fn parse_ts_value(v: &Value) -> Option<String> {
     }
 }
 
-fn rewrite_message(msg: &Value, idx: usize, last_ts: &mut Option<String>, out: &mut String) {
+const OUTPUT_LIMIT: &str = "output limit exceeded";
+
+struct BoundedOut<'a> {
+    buf: &'a mut String,
+    max_bytes: usize,
+}
+
+impl std::fmt::Write for BoundedOut<'_> {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        push_capped(self.buf, s, self.max_bytes).map_err(|_| std::fmt::Error)
+    }
+}
+
+fn push_capped(buf: &mut String, s: &str, max_bytes: usize) -> Result<(), &'static str> {
+    if s.len() > max_bytes.saturating_sub(buf.len()) {
+        return Err(OUTPUT_LIMIT);
+    }
+    buf.push_str(s);
+    Ok(())
+}
+
+fn min_json_bytes(root: &Value) -> usize {
+    let mut total = 0usize;
+    let mut stack = vec![root];
+    while let Some(v) = stack.pop() {
+        match v {
+            Value::Null | Value::Bool(_) | Value::Number(_) => total = total.saturating_add(1),
+            Value::String(s) => total = total.saturating_add(s.len().saturating_add(2)),
+            Value::Array(arr) => {
+                total = total.saturating_add(2);
+                stack.extend(arr.iter());
+            }
+            Value::Object(map) => {
+                total = total.saturating_add(2);
+                for (k, val) in map {
+                    total = total.saturating_add(k.len().saturating_add(4));
+                    stack.push(val);
+                }
+            }
+        }
+    }
+    total
+}
+
+fn copy_obj_excluding(
+    obj: &Map<String, Value>,
+    skip: &[&str],
+    budget: &mut usize,
+) -> Result<Map<String, Value>, &'static str> {
+    let mut map = Map::new();
+    for (k, v) in obj {
+        if skip.contains(&k.as_str()) {
+            continue;
+        }
+        let cost = k.len().saturating_add(4).saturating_add(min_json_bytes(v));
+        *budget = budget.checked_sub(cost).ok_or(OUTPUT_LIMIT)?;
+        map.insert(k.clone(), v.clone());
+    }
+    Ok(map)
+}
+
+fn bounded_clone(v: &Value, max_bytes: usize) -> Result<Value, &'static str> {
+    if min_json_bytes(v) > max_bytes {
+        return Err(OUTPUT_LIMIT);
+    }
+    Ok(v.clone())
+}
+
+fn rewrite_message(
+    msg: &Value,
+    idx: usize,
+    last_ts: &mut Option<String>,
+    out: &mut String,
+    max_out_bytes: usize,
+) -> Result<(), &'static str> {
     let Some(obj) = msg.as_object() else {
-        out.push_str("bad\n");
-        return;
+        return push_capped(out, "bad\n", max_out_bytes);
     };
     if is_display_only(obj) {
-        return;
+        return Ok(());
     }
     if let Some(ts) = obj.get("ts").and_then(parse_ts_value) {
         *last_ts = Some(ts);
     }
     let ts = last_ts.as_deref();
     match obj.get("role").and_then(Value::as_str) {
-        Some("assistant") => push_assistant(obj, idx, ts, out),
-        Some("user") => push_user(obj, ts, out),
-        Some(_) => push_ts_marker(ts, out),
-        None => out.push_str("bad\n"),
+        Some("assistant") => push_assistant(obj, idx, ts, out, max_out_bytes),
+        Some("user") => push_user(obj, ts, out, max_out_bytes),
+        Some(_) => push_ts_marker(ts, out, max_out_bytes),
+        None => push_capped(out, "bad\n", max_out_bytes),
     }
 }
 
@@ -124,100 +197,143 @@ fn is_display_only(obj: &Map<String, Value>) -> bool {
         == Some(true)
 }
 
-fn push_ts_marker(ts: Option<&str>, out: &mut String) {
+fn push_ts_marker(
+    ts: Option<&str>,
+    out: &mut String,
+    max_out_bytes: usize,
+) -> Result<(), &'static str> {
     if let Some(t) = ts {
-        let _ = writeln!(out, "{}", json!({"type": "cline", "timestamp": t}));
+        let mut w = BoundedOut {
+            buf: out,
+            max_bytes: max_out_bytes,
+        };
+        writeln!(w, "{}", json!({"type": "cline", "timestamp": t})).map_err(|_| OUTPUT_LIMIT)?;
     }
+    Ok(())
 }
 
-fn push_assistant(obj: &Map<String, Value>, idx: usize, ts: Option<&str>, out: &mut String) {
+fn push_assistant(
+    obj: &Map<String, Value>,
+    idx: usize,
+    ts: Option<&str>,
+    out: &mut String,
+    max_out_bytes: usize,
+) -> Result<(), &'static str> {
     let tools = match obj.get("content") {
         Some(Value::String(_)) => Vec::new(),
-        Some(Value::Array(items)) => collect_tool_uses(items, out),
-        _ => {
-            out.push_str("bad\n");
-            return;
-        }
+        Some(Value::Array(items)) => collect_tool_uses(items, out, max_out_bytes)?,
+        _ => return push_capped(out, "bad\n", max_out_bytes),
     };
     let model = extract_model(obj).unwrap_or("");
     let usage = extract_usage(obj).unwrap_or_else(|| json!({}));
     let ts_part = ts
         .map(|t| format!(",\"timestamp\":{}", Value::from(t)))
         .unwrap_or_default();
-    let _ = writeln!(
-        out,
+    let mut w = BoundedOut {
+        buf: out,
+        max_bytes: max_out_bytes,
+    };
+    writeln!(
+        w,
         "{{\"type\":\"assistant\",\"uuid\":\"cline_u_{idx}\",\"message\":{{\"model\":{},\"role\":\"assistant\",\"content\":{},\"usage\":{usage}}}{ts_part}}}",
         Value::from(model),
         Value::Array(tools),
-    );
+    )
+    .map_err(|_| OUTPUT_LIMIT)
 }
 
-fn collect_tool_uses(items: &[Value], out: &mut String) -> Vec<Value> {
+fn collect_tool_uses(
+    items: &[Value],
+    out: &mut String,
+    max_out_bytes: usize,
+) -> Result<Vec<Value>, &'static str> {
     let mut tools = Vec::new();
+    let mut budget = max_out_bytes.saturating_sub(out.len());
     for item in items {
         if item.get("type").and_then(Value::as_str) != Some("tool_use") {
             continue;
         }
         let Some(id) = non_empty_str(item.get("id")) else {
-            out.push_str("bad\n");
+            push_capped(out, "bad\n", max_out_bytes)?;
+            budget = budget.saturating_sub(4);
             continue;
         };
         let Some(raw_name) = non_empty_str(item.get("name")) else {
-            out.push_str("bad\n");
+            push_capped(out, "bad\n", max_out_bytes)?;
+            budget = budget.saturating_sub(4);
             continue;
         };
-        let (name, input) = normalise_tool(raw_name, item.get("input"));
-        tools.push(json!({"type": "tool_use", "id": id, "name": name, "input": input}));
+        let (name, input) = normalise_tool(raw_name, item.get("input"), budget)?;
+        let entry = json!({"type": "tool_use", "id": id, "name": name, "input": input});
+        budget = budget
+            .checked_sub(min_json_bytes(&entry))
+            .ok_or(OUTPUT_LIMIT)?;
+        tools.push(entry);
     }
-    tools
+    Ok(tools)
 }
 
-fn push_user(obj: &Map<String, Value>, ts: Option<&str>, out: &mut String) {
+fn push_user(
+    obj: &Map<String, Value>,
+    ts: Option<&str>,
+    out: &mut String,
+    max_out_bytes: usize,
+) -> Result<(), &'static str> {
     let results = match obj.get("content") {
         Some(Value::String(_)) => Vec::new(),
-        Some(Value::Array(items)) => collect_tool_results(items, out),
-        _ => {
-            out.push_str("bad\n");
-            return;
-        }
+        Some(Value::Array(items)) => collect_tool_results(items, out, max_out_bytes)?,
+        _ => return push_capped(out, "bad\n", max_out_bytes),
     };
     if results.is_empty() {
-        push_ts_marker(ts, out);
-        return;
+        return push_ts_marker(ts, out, max_out_bytes);
     }
     let mut rec = json!({"type": "user", "message": {"role": "user", "content": results}});
     if let Some(t) = ts {
         rec["timestamp"] = Value::String(t.to_owned());
     }
-    let _ = writeln!(out, "{rec}");
+    let mut w = BoundedOut {
+        buf: out,
+        max_bytes: max_out_bytes,
+    };
+    writeln!(w, "{rec}").map_err(|_| OUTPUT_LIMIT)
 }
 
-fn collect_tool_results(items: &[Value], out: &mut String) -> Vec<Value> {
+fn collect_tool_results(
+    items: &[Value],
+    out: &mut String,
+    max_out_bytes: usize,
+) -> Result<Vec<Value>, &'static str> {
     let mut results = Vec::new();
+    let mut budget = max_out_bytes.saturating_sub(out.len());
     for item in items {
         if item.get("type").and_then(Value::as_str) != Some("tool_result") {
             continue;
         }
         let Some(id) = non_empty_str(item.get("tool_use_id")) else {
-            out.push_str("bad\n");
+            push_capped(out, "bad\n", max_out_bytes)?;
+            budget = budget.saturating_sub(4);
             continue;
         };
-        let content = item
-            .get("content")
-            .cloned()
-            .unwrap_or_else(|| Value::String(String::new()));
+        let content = match item.get("content") {
+            Some(v) => bounded_clone(v, budget)?,
+            None => Value::String(String::new()),
+        };
         let is_error = item
             .get("is_error")
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        results.push(json!({
+        let entry = json!({
             "type": "tool_result",
             "tool_use_id": id,
             "content": content,
             "is_error": is_error,
-        }));
+        });
+        budget = budget
+            .checked_sub(min_json_bytes(&entry))
+            .ok_or(OUTPUT_LIMIT)?;
+        results.push(entry);
     }
-    results
+    Ok(results)
 }
 
 fn non_empty_str(v: Option<&Value>) -> Option<&str> {
@@ -261,12 +377,16 @@ fn extract_usage(obj: &Map<String, Value>) -> Option<Value> {
     }))
 }
 
-fn normalise_tool<'a>(name: &'a str, input: Option<&Value>) -> (&'a str, Value) {
+fn normalise_tool<'a>(
+    name: &'a str,
+    input: Option<&Value>,
+    max_bytes: usize,
+) -> Result<(&'a str, Value), &'static str> {
     match name {
-        "execute_command" | "run_commands" => ("Bash", with_command(input)),
-        "read_file" | "read_files" => ("Read", with_file_path(input, true)),
-        "write_to_file" => ("Write", with_file_path(input, false)),
-        "replace_in_file" | "apply_patch" => ("Edit", with_file_path(input, false)),
+        "execute_command" | "run_commands" => Ok(("Bash", with_command(input, max_bytes)?)),
+        "read_file" | "read_files" => Ok(("Read", with_file_path(input, true, max_bytes)?)),
+        "write_to_file" => Ok(("Write", with_file_path(input, false, max_bytes)?)),
+        "replace_in_file" | "apply_patch" => Ok(("Edit", with_file_path(input, false, max_bytes)?)),
         "editor" => {
             let mapped = if input
                 .and_then(|v| v.get("old_text"))
@@ -276,84 +396,118 @@ fn normalise_tool<'a>(name: &'a str, input: Option<&Value>) -> (&'a str, Value) 
             } else {
                 "Edit"
             };
-            (mapped, with_file_path(input, false))
+            Ok((mapped, with_file_path(input, false, max_bytes)?))
         }
-        _ => (name, input.cloned().unwrap_or_else(|| json!({}))),
+        _ => match input {
+            Some(v) => Ok((name, bounded_clone(v, max_bytes)?)),
+            None => Ok((name, json!({}))),
+        },
     }
 }
 
-fn with_command(input: Option<&Value>) -> Value {
-    let mut map = input
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
-    map.insert("command".to_owned(), Value::String(extract_command(input)));
-    Value::Object(map)
+fn with_command(input: Option<&Value>, max_bytes: usize) -> Result<Value, &'static str> {
+    let cmd = extract_command(input, max_bytes)?;
+    let mut budget = max_bytes.saturating_sub(cmd.len().saturating_add(13));
+    let mut map = match input.and_then(Value::as_object) {
+        Some(obj) => copy_obj_excluding(obj, &["commands", "cmd", "command"], &mut budget)?,
+        None => Map::new(),
+    };
+    map.insert("command".to_owned(), Value::String(cmd));
+    Ok(Value::Object(map))
 }
 
-fn extract_command(input: Option<&Value>) -> String {
+fn extract_command(input: Option<&Value>, max_bytes: usize) -> Result<String, &'static str> {
+    let mut out = String::new();
     match input {
-        Some(Value::String(s)) => s.clone(),
+        Some(Value::String(s)) => push_capped(&mut out, s, max_bytes)?,
         Some(Value::Object(obj)) => {
             if let Some(cmds) = obj.get("commands").and_then(Value::as_array) {
-                return cmds
-                    .iter()
-                    .filter_map(format_command_item)
-                    .filter(|s| !s.is_empty())
-                    .collect::<Vec<_>>()
-                    .join("\n");
+                let mut wrote_any = false;
+                for item in cmds {
+                    wrote_any |= format_command_item(item, &mut out, max_bytes, wrote_any)?;
+                }
+            } else if let Some(s) =
+                non_empty_str(obj.get("command")).or_else(|| non_empty_str(obj.get("cmd")))
+            {
+                push_capped(&mut out, s, max_bytes)?;
             }
-            non_empty_str(obj.get("command"))
-                .or_else(|| non_empty_str(obj.get("cmd")))
-                .unwrap_or_default()
-                .to_owned()
         }
-        _ => String::new(),
+        _ => {}
     }
+    Ok(out)
 }
 
-fn format_command_item(item: &Value) -> Option<String> {
+fn format_command_item(
+    item: &Value,
+    out: &mut String,
+    max_bytes: usize,
+    leading_nl: bool,
+) -> Result<bool, &'static str> {
     match item {
-        Value::String(s) => Some(s.clone()),
-        Value::Object(obj) => {
-            let cmd = obj.get("command").and_then(Value::as_str)?;
-            let args = obj.get("args").and_then(Value::as_array);
-            let Some(args) = args.filter(|a| !a.is_empty()) else {
-                return Some(cmd.to_owned());
-            };
-            let mut parts = vec![shell_quote(cmd)];
-            parts.extend(args.iter().filter_map(Value::as_str).map(shell_quote));
-            Some(parts.join(" "))
+        Value::String(s) if !s.is_empty() => {
+            if leading_nl {
+                push_capped(out, "\n", max_bytes)?;
+            }
+            push_capped(out, s, max_bytes)?;
+            Ok(true)
         }
-        _ => None,
+        Value::Object(obj) => {
+            let Some(cmd) = obj.get("command").and_then(Value::as_str) else {
+                return Ok(false);
+            };
+            let args = obj
+                .get("args")
+                .and_then(Value::as_array)
+                .filter(|a| !a.is_empty());
+            if args.is_none() && cmd.is_empty() {
+                return Ok(false);
+            }
+            if leading_nl {
+                push_capped(out, "\n", max_bytes)?;
+            }
+            let Some(args) = args else {
+                push_capped(out, cmd, max_bytes)?;
+                return Ok(true);
+            };
+            shell_quote_into(cmd, out, max_bytes)?;
+            for arg in args.iter().filter_map(Value::as_str) {
+                push_capped(out, " ", max_bytes)?;
+                shell_quote_into(arg, out, max_bytes)?;
+            }
+            Ok(true)
+        }
+        _ => Ok(false),
     }
 }
 
-fn shell_quote(s: &str) -> String {
+fn shell_quote_into(s: &str, out: &mut String, max_bytes: usize) -> Result<(), &'static str> {
     if !s.is_empty()
         && !s.chars().any(|c| {
             c.is_whitespace() || matches!(c, '\'' | '"' | '|' | ';' | '&' | '<' | '>' | '#' | '@')
         })
     {
-        return s.to_owned();
+        return push_capped(out, s, max_bytes);
     }
-    let mut out = String::with_capacity(s.len() + 2);
-    out.push('\'');
+    push_capped(out, "'", max_bytes)?;
     for (i, part) in s.split('\'').enumerate() {
         if i > 0 {
-            out.push_str("'\"'\"'");
+            push_capped(out, "'\"'\"'", max_bytes)?;
         }
-        out.push_str(part);
+        push_capped(out, part, max_bytes)?;
     }
-    out.push('\'');
-    out
+    push_capped(out, "'", max_bytes)
 }
 
-fn with_file_path(input: Option<&Value>, check_paths: bool) -> Value {
-    let mut map = input
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
+fn with_file_path(
+    input: Option<&Value>,
+    check_paths: bool,
+    max_bytes: usize,
+) -> Result<Value, &'static str> {
+    let mut budget = max_bytes;
+    let mut map = match input.and_then(Value::as_object) {
+        Some(obj) => copy_obj_excluding(obj, &[], &mut budget)?,
+        None => Map::new(),
+    };
     if !map.contains_key("file_path") {
         let found = map
             .get("path")
@@ -361,10 +515,13 @@ fn with_file_path(input: Option<&Value>, check_paths: bool) -> Value {
             .or_else(|| check_paths.then(|| first_paths_entry(&map)).flatten())
             .map(str::to_owned);
         if let Some(p) = found {
+            if p.len().saturating_add(14) > budget {
+                return Err(OUTPUT_LIMIT);
+            }
             map.insert("file_path".to_owned(), Value::String(p));
         }
     }
-    Value::Object(map)
+    Ok(Value::Object(map))
 }
 
 fn first_paths_entry(map: &Map<String, Value>) -> Option<&str> {

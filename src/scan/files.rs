@@ -95,7 +95,7 @@ fn is_cline_transcript(path: &Path) -> bool {
     })
 }
 
-fn is_regular_file(meta: &fs::Metadata) -> bool {
+pub(super) fn is_regular_file(meta: &fs::Metadata) -> bool {
     let ft = meta.file_type();
     ft.is_file() && !ft.is_symlink() && !is_reparse_point(meta)
 }
@@ -276,27 +276,42 @@ pub(super) fn open_cline(
     root: &Path,
     path: &Path,
 ) -> Result<(Box<dyn BufRead>, Option<Timestamp>), Open> {
-    open_cline_with(root, path, || {})
+    open_cline_with_after(root, path, || {}, || {})
+}
+
+#[cfg(test)]
+pub(super) fn open_cline_with(
+    root: &Path,
+    path: &Path,
+    before_open: impl FnOnce(),
+) -> Result<(Box<dyn BufRead>, Option<Timestamp>), Open> {
+    open_cline_with_after(root, path, before_open, || {})
 }
 
 fn io_open(e: impl std::fmt::Display) -> Open {
     Open::Io(format!("a file cannot be opened: {e}"))
 }
 
-pub(super) fn open_cline_with(
+pub(super) fn open_cline_with_after(
     root: &Path,
     path: &Path,
     before_open: impl FnOnce(),
+    after_open: impl FnOnce(),
 ) -> Result<(Box<dyn BufRead>, Option<Timestamp>), Open> {
-    let (canon_root, checked, pre_meta) = resolve_contained(root, path)?;
+    let (canon_root, checked, pre_id) = resolve_contained(root, path)?;
     before_open();
     let file = open_no_follow(&checked)?;
     let opened = file.metadata().map_err(io_open)?;
-    let (post_root, _, post_meta) = resolve_contained(root, path)?;
+    #[cfg(windows)]
+    let opened_id = handle_id(&file)?;
+    #[cfg(not(windows))]
+    let opened_id = meta_id(&opened);
+    after_open();
+    let (post_root, _, post_id) = resolve_contained(root, path)?;
     if post_root != canon_root
         || !is_regular_file(&opened)
-        || !same_file(&pre_meta, &opened)
-        || !same_file(&pre_meta, &post_meta)
+        || pre_id != opened_id
+        || pre_id != post_id
     {
         return Err(Open::Io(
             "a Cline transcript is not a regular file or changed whilst opening".to_owned(),
@@ -309,7 +324,7 @@ pub(super) fn open_cline_with(
     Ok((Box::new(BufReader::new(file)), mtime))
 }
 
-fn resolve_contained(root: &Path, path: &Path) -> Result<(PathBuf, PathBuf, fs::Metadata), Open> {
+fn resolve_contained(root: &Path, path: &Path) -> Result<(PathBuf, PathBuf, FileId), Open> {
     let canon_root = fs::canonicalize(root).map_err(io_open)?;
     let rel = path
         .strip_prefix(root)
@@ -347,23 +362,45 @@ fn resolve_contained(root: &Path, path: &Path) -> Result<(PathBuf, PathBuf, fs::
             "a Cline transcript is not a regular file".to_owned(),
         ));
     }
-    Ok((canon_root, cur, meta))
+    #[cfg(windows)]
+    let id = open_meta_id(&cur)?;
+    #[cfg(not(windows))]
+    let id = meta_id(&meta);
+    Ok((canon_root, cur, id))
 }
 
-#[cfg(unix)]
-fn open_no_follow(path: &Path) -> Result<File, Open> {
+#[cfg(any(
+    target_os = "macos",
+    all(
+        target_os = "linux",
+        any(
+            target_arch = "aarch64",
+            target_arch = "arm",
+            target_arch = "x86_64",
+            target_arch = "x86",
+            target_arch = "riscv64",
+            target_arch = "loongarch64"
+        )
+    )
+))]
+pub(super) fn open_no_follow(path: &Path) -> Result<File, Open> {
     use std::os::unix::fs::OpenOptionsExt;
     #[cfg(target_os = "macos")]
     const FLAGS: i32 = 0x0100 | 0x0004;
+    // Linux `arch/arm64/include/uapi/asm/fcntl.h` and `arch/arm/include/uapi/asm/fcntl.h`
+    // both define `O_NOFOLLOW = (1 << 15)` (`0o100_000`), not generic `0o400_000`.
     #[cfg(all(target_os = "linux", any(target_arch = "aarch64", target_arch = "arm")))]
     const FLAGS: i32 = 0o100_000 | 0o4_000;
     #[cfg(all(
         target_os = "linux",
-        not(any(target_arch = "aarch64", target_arch = "arm"))
+        any(
+            target_arch = "x86_64",
+            target_arch = "x86",
+            target_arch = "riscv64",
+            target_arch = "loongarch64"
+        )
     ))]
     const FLAGS: i32 = 0o400_000 | 0o4_000;
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    const FLAGS: i32 = 0;
 
     OpenOptions::new()
         .read(true)
@@ -373,7 +410,7 @@ fn open_no_follow(path: &Path) -> Result<File, Open> {
 }
 
 #[cfg(windows)]
-fn open_no_follow(path: &Path) -> Result<File, Open> {
+pub(super) fn open_no_follow(path: &Path) -> Result<File, Open> {
     use std::os::windows::fs::OpenOptionsExt;
     const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
     OpenOptions::new()
@@ -383,34 +420,164 @@ fn open_no_follow(path: &Path) -> Result<File, Open> {
         .map_err(io_open)
 }
 
-#[cfg(not(any(unix, windows)))]
-fn open_no_follow(path: &Path) -> Result<File, Open> {
-    File::open(path).map_err(io_open)
+#[cfg(not(any(
+    windows,
+    target_os = "macos",
+    all(
+        target_os = "linux",
+        any(
+            target_arch = "aarch64",
+            target_arch = "arm",
+            target_arch = "x86_64",
+            target_arch = "x86",
+            target_arch = "riscv64",
+            target_arch = "loongarch64"
+        )
+    )
+)))]
+pub(super) fn open_no_follow(_path: &Path) -> Result<File, Open> {
+    Err(io_open(
+        "safe transcript opening is unsupported on this target",
+    ))
 }
 
 #[cfg(unix)]
-fn same_file(a: &fs::Metadata, b: &fs::Metadata) -> bool {
+#[derive(PartialEq, Eq)]
+struct FileId {
+    dev: u64,
+    ino: u64,
+    len: u64,
+    modified: Option<SystemTime>,
+    ctime: i64,
+    ctime_nsec: i64,
+}
+
+#[cfg(unix)]
+fn meta_id(meta: &fs::Metadata) -> FileId {
     use std::os::unix::fs::MetadataExt;
-    a.dev() == b.dev()
-        && a.ino() == b.ino()
-        && a.len() == b.len()
-        && a.modified().ok() == b.modified().ok()
-        && a.ctime() == b.ctime()
-        && a.ctime_nsec() == b.ctime_nsec()
+    FileId {
+        dev: meta.dev(),
+        ino: meta.ino(),
+        len: meta.len(),
+        modified: meta.modified().ok(),
+        ctime: meta.ctime(),
+        ctime_nsec: meta.ctime_nsec(),
+    }
 }
 
 #[cfg(windows)]
-fn same_file(a: &fs::Metadata, b: &fs::Metadata) -> bool {
-    use std::os::windows::fs::MetadataExt;
-    a.creation_time() == b.creation_time()
-        && a.last_write_time() == b.last_write_time()
-        && a.file_size() == b.file_size()
-        && a.file_attributes() == b.file_attributes()
+#[repr(C)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct FileTime {
+    low: u32,
+    high: u32,
+}
+
+#[cfg(windows)]
+#[repr(C)]
+#[derive(Default)]
+struct ByHandleFileInfo {
+    file_attributes: u32,
+    creation_time: FileTime,
+    last_access_time: FileTime,
+    last_write_time: FileTime,
+    volume_serial_number: u32,
+    file_size_high: u32,
+    file_size_low: u32,
+    number_of_links: u32,
+    file_index_high: u32,
+    file_index_low: u32,
+}
+
+#[cfg(windows)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct FileId {
+    volume_serial_number: u32,
+    file_index_high: u32,
+    file_index_low: u32,
+    file_attributes: u32,
+    creation_time: FileTime,
+    last_write_time: FileTime,
+    file_size_high: u32,
+    file_size_low: u32,
+}
+
+#[cfg(windows)]
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn GetFileInformationByHandle(file: *mut core::ffi::c_void, info: *mut ByHandleFileInfo)
+    -> i32;
+}
+
+#[cfg(windows)]
+/// Reads Windows file identity (`FileId`) from a raw file handle, returning `None` if `GetFileInformationByHandle` fails.
+///
+/// # Safety
+/// `handle` must be null or a valid open Windows handle for the duration of this call.
+pub(super) unsafe fn identity_from_raw_handle(handle: *mut core::ffi::c_void) -> Option<FileId> {
+    let mut info = ByHandleFileInfo::default();
+    // SAFETY: Caller guarantees `handle` is null or valid; `info` is stack-allocated for `GetFileInformationByHandle`.
+    let ok = unsafe { GetFileInformationByHandle(handle, &raw mut info) };
+    if ok == 0 {
+        return None;
+    }
+    Some(FileId {
+        volume_serial_number: info.volume_serial_number,
+        file_index_high: info.file_index_high,
+        file_index_low: info.file_index_low,
+        file_attributes: info.file_attributes,
+        creation_time: info.creation_time,
+        last_write_time: info.last_write_time,
+        file_size_high: info.file_size_high,
+        file_size_low: info.file_size_low,
+    })
+}
+
+#[cfg(windows)]
+/// # Safety
+/// `handle` must be null or a valid open Windows handle for the duration of this call.
+pub(super) unsafe fn identity_from_raw_handle_err(
+    handle: *mut core::ffi::c_void,
+) -> Result<FileId, Open> {
+    // SAFETY: Caller guarantees `handle` satisfies `identity_from_raw_handle`'s contract.
+    let Some(id) = (unsafe { identity_from_raw_handle(handle) }) else {
+        return Err(io_open(io::Error::last_os_error()));
+    };
+    Ok(id)
+}
+
+#[cfg(windows)]
+fn handle_id(file: &File) -> Result<FileId, Open> {
+    use std::os::windows::io::AsRawHandle;
+    // SAFETY: `&file` guarantees its raw Windows handle stays valid and open for the call.
+    unsafe { identity_from_raw_handle_err(file.as_raw_handle()) }
+}
+
+#[cfg(windows)]
+fn open_meta_id(path: &Path) -> Result<FileId, Open> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    let probe = OpenOptions::new()
+        .access_mode(0)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+        .map_err(io_open)?;
+    handle_id(&probe)
 }
 
 #[cfg(not(any(unix, windows)))]
-fn same_file(a: &fs::Metadata, b: &fs::Metadata) -> bool {
-    a.len() == b.len() && a.modified().ok() == b.modified().ok()
+#[derive(PartialEq, Eq)]
+struct FileId {
+    len: u64,
+    modified: Option<SystemTime>,
+}
+
+#[cfg(not(any(unix, windows)))]
+fn meta_id(meta: &fs::Metadata) -> FileId {
+    FileId {
+        len: meta.len(),
+        modified: meta.modified().ok(),
+    }
 }
 
 /// Why a zstd frame header could not be read: a file that ends before the magic
