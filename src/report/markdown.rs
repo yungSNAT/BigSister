@@ -6,17 +6,17 @@ use serde_json::Value;
 
 use super::{Meta, NOTHING_SCANNED, Section, Table, cell, local, run_lines, text_cell};
 
-/// Backslash-escapes what Markdown or a table row would read as syntax; a line break
-/// becomes `<br>`.
+/// Backslash-escapes every ASCII punctuation character, which CommonMark reads as the
+/// character itself, so a name or command prints as the text report prints it; a line
+/// break (`\n`, `\r\n` or `\r`) becomes `<br>`.
 fn md_escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
+    for c in s.replace("\r\n", "\n").replace('\r', "\n").chars() {
         match c {
-            '\\' | '|' | '`' | '<' => {
+            c if c.is_ascii_punctuation() => {
                 out.push('\\');
                 out.push(c);
             }
-            '\r' => {}
             '\n' => out.push_str("<br>"),
             c => out.push(c),
         }
@@ -25,7 +25,7 @@ fn md_escape(s: &str) -> String {
 }
 
 /// Renders sections as Markdown: a heading a section, its summary as a list and each table
-/// as a GitHub-flavoured table, with the figures [`text`] prints.
+/// as a GitHub-flavoured table, with the figures [`super::text`] prints.
 #[must_use]
 pub fn markdown(meta: &Meta<'_>, sections: &[Section]) -> String {
     let mut out = format!(
@@ -35,7 +35,8 @@ pub fn markdown(meta: &Meta<'_>, sections: &[Section]) -> String {
     );
     let lines = run_lines(meta);
     for line in &lines {
-        let _ = writeln!(out, "- {}", md_escape(line.trim_start()));
+        let (indent, item) = line.split_at(line.len() - line.trim_start().len());
+        let _ = writeln!(out, "{indent}- {}", md_escape(item));
     }
     if !lines.is_empty() {
         out.push('\n');
@@ -111,7 +112,8 @@ mod tests {
     fn markdown_escapes_cells_and_keeps_the_figures() {
         let mut table = Table::new("By tool", vec!["tool_name", "calls"]);
         table.rows = vec![
-            vec![json!("a|b\\c `d` <e>\r\nf"), json!(3)],
+            vec![json!("a|b\\c `d` <e>\r\nf\rg"), json!(3)],
+            vec![json!("src/__init__.py ls *.rs &lt; ~~x~~ [a](b)"), json!(1)],
             vec![json!("g"), Value::Null],
         ];
         table.omitted = 4;
@@ -122,7 +124,7 @@ mod tests {
             tables: vec![table],
             notes: vec!["Read `x` | y".to_owned()],
         };
-        let missing = ["folder missing".to_owned()];
+        let missing = ["folder missing".to_owned(), "  unreadable: x".to_owned()];
         let meta = Meta {
             since: Timestamp::UNIX_EPOCH,
             roots: &[],
@@ -133,14 +135,15 @@ mod tests {
         let md = markdown(&meta, &[section]);
         assert!(md.starts_with("# bigsister "), "{md}");
         for want in [
-            "- folder missing\n\n",
+            "- folder missing\n  - unreadable\\: x\n\n",
             "> Nothing scanned",
             "\n## tools: Tool calls \\| results\n",
             "\n- calls seen: 7\n",
             "\n### By tool\n",
             "| tool name | calls |\n| --- | ---: |\n",
-            "| a\\|b\\\\c \\`d\\` \\<e><br>f | 3 |\n",
-            "| g | - |\n",
+            "| a\\|b\\\\c \\`d\\` \\<e\\><br>f<br>g | 3 |\n",
+            "| src\\/\\_\\_init\\_\\_\\.py ls \\*\\.rs \\&lt\\; \\~\\~x\\~\\~ \\[a\\]\\(b\\) | 1 |\n",
+            "| g | \\- |\n",
             "\n_4 more rows; raise --limit to see them_\n",
             "\n> Note: Read \\`x\\` \\| y\n",
         ] {
