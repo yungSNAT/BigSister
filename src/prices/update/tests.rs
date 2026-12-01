@@ -169,6 +169,62 @@ fn other_models_priced_0_or_above_1000_dollars_are_dropped() {
     assert_eq!(models["top"].usd_per_mtok, 1000.0);
 }
 
+/// A price written as `1e400` in a fetched file is skipped for another model and
+/// refused for a bundled one, keeping any earlier fetch.
+#[test]
+fn a_fetched_1e400_price_is_skipped_unless_its_model_is_bundled() {
+    let dir = folder("huge-price");
+    let huge = concat!(
+        r#"{"huge":{"input_cost_per_token":1e400},"#,
+        r#""huge-tier":{"input_cost_per_token":1e-6,"input_cost_per_token_above_200k_tokens":1e400},"#,
+    );
+    let ok = String::from_utf8(fetched())
+        .expect("UTF-8")
+        .replacen('{', huge, 1);
+    let models = checked(ok.as_bytes()).expect("valid");
+    assert!(!models.contains_key("huge") && !models.contains_key("huge-tier"));
+    let run = |s: String| {
+        current(
+            Some(dir.as_path()),
+            Some(move || Ok(s.into_bytes())),
+            || ALL_DAYS,
+            None,
+        )
+    };
+    let kept_ok = |p: &Prices| {
+        assert_eq!(p.basis(), "prices_update");
+        assert_eq!(opus(p), Some(5.0));
+        assert_eq!(p.usd_per_mtok("huge", Default::default), None);
+        assert_eq!(p.usd_per_mtok("huge-tier", Default::default), None);
+    };
+    let (prices, warnings) = run(ok);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    kept_ok(&prices);
+    let saved = std::fs::read(dir.join("prices.json")).expect("cached prices");
+    let cached: Value = serde_json::from_slice(&saved).expect("cached JSON");
+    let map = cached.as_object().expect("cached object");
+    assert!(!map.contains_key("huge") && !map.contains_key("huge-tier"));
+    let bad = String::from_utf8(bundled_with(|d| {
+        d["claude-opus-5-5"]["input_cost_per_token"] = json!("__HUGE__");
+    }))
+    .expect("UTF-8")
+    .replacen(r#""__HUGE__""#, "1e400", 1);
+    let err = "claude-opus-5-5: input_cost_per_token: not a number of at least 0";
+    assert_eq!(checked(bad.as_bytes()).expect_err("bundled overflow"), err);
+    let (fallback, warnings) = run(bad);
+    kept_ok(&fallback);
+    assert_eq!(
+        std::fs::read(dir.join("prices.json")).expect("preserved"),
+        saved
+    );
+    assert_eq!(
+        warnings,
+        [format!(
+            "--prices-update failed: {err}; using the prices an earlier fetch kept"
+        )]
+    );
+}
+
 #[test]
 fn a_fetch_is_kept_and_prices_later_runs() {
     let dir = folder("kept");
