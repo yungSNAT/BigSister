@@ -23,19 +23,13 @@ use cli::{AgentChoice, Cli};
 use report::{Meta, Opts};
 use scan::Agent;
 
-/// Runs the chosen detectors and returns the rendered report.
+/// Runs the chosen detectors and returns the rendered report with the `--fail-on` thresholds
+/// each section exceeds, one message apiece.
 ///
 /// # Errors
-/// Returns a message when `--since` is invalid or no transcript folder can be read.
-pub fn run(cli: &Cli) -> Result<String, String> {
-    run_gated(cli).map(|(out, _)| out)
-}
-
-/// As `run`, and the `--fail-on` thresholds each section exceeds, one message apiece.
-///
-/// # Errors
-/// As `run`, and when `--fail-on` names a section the report lacks or goes with `diff` or `completions`.
-pub fn run_gated(cli: &Cli) -> Result<(String, Vec<String>), String> {
+/// Returns a message when `--since` is invalid, no transcript folder can be read, or `--fail-on`
+/// names a section the report lacks or goes with `diff` or `completions`.
+pub fn run(cli: &Cli) -> Result<(String, Vec<String>), String> {
     if let cli::Command::Completions { shell } = cli.command {
         reject_gate(cli)?;
         return Ok((completions(shell), Vec::new()));

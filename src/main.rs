@@ -9,7 +9,7 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn main() -> ExitCode {
     let cli = bigsister::cli::Cli::parse();
-    let (out, breaches) = match bigsister::run_gated(&cli) {
+    let (out, breaches) = match bigsister::run(&cli) {
         Ok(done) => done,
         Err(e) => {
             eprintln!("bigsister: {e}");
