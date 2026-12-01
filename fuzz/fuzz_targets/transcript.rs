@@ -48,6 +48,7 @@ fn diff_cli(before: String, after: String, json: bool, csv: bool) -> Cli {
         otlp_root: Vec::new(),
         json,
         csv,
+        markdown: false,
         fail_on: Vec::new(),
         limit: 20,
         paths: false,
