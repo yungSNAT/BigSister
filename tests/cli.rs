@@ -4756,7 +4756,9 @@ fn findings(doc: &Value, section: &str) -> u64 {
         .as_array()
         .expect("tables")
         .iter()
-        .map(|t| t["rows"].as_array().expect("rows").len() as u64 + t["omitted"].as_u64().unwrap_or(0))
+        .map(|t| {
+            t["rows"].as_array().expect("rows").len() as u64 + t["omitted"].as_u64().unwrap_or(0)
+        })
         .sum()
 }
 
@@ -4768,9 +4770,15 @@ fn fail_on_exits_3_when_a_section_has_more_findings_than_the_count() {
     let below = format!("polls={}", n - 1);
     let (code, _, stderr) = run(&fixture_args("polls", &["--fail-on", &at, "--limit", "1"]));
     assert_eq!(code, 0, "stderr: {stderr}");
-    let (code, stdout, stderr) = run(&fixture_args("polls", &["--fail-on", &below, "--limit", "1"]));
+    let (code, stdout, stderr) = run(&fixture_args(
+        "polls",
+        &["--fail-on", &below, "--limit", "1"],
+    ));
     assert_eq!(code, 3, "stderr: {stderr}");
-    assert!(stdout.contains("polls"), "the report still prints: {stdout}");
+    assert!(
+        stdout.contains("polls"),
+        "the report still prints: {stdout}"
+    );
     assert!(
         stderr.contains(&format!("polls has {n} findings, more than {}", n - 1)),
         "{stderr}"
@@ -4781,7 +4789,14 @@ fn fail_on_exits_3_when_a_section_has_more_findings_than_the_count() {
 fn fail_on_repeats_and_names_each_section_over_its_count() {
     let (code, _, stderr) = run(&fixture_args(
         "all",
-        &["--fail-on", "pipes=0", "--fail-on", "polls=100000", "--fail-on", "hooks=0"],
+        &[
+            "--fail-on",
+            "pipes=0",
+            "--fail-on",
+            "polls=100000",
+            "--fail-on",
+            "hooks=0",
+        ],
     ));
     assert_eq!(code, 3, "stderr: {stderr}");
     assert!(stderr.contains("pipes has "), "{stderr}");

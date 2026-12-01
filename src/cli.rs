@@ -126,6 +126,13 @@ fn parse_usd_per_mtok(s: &str) -> Result<f64, String> {
     }
 }
 
+/// A `--fail-on` threshold: a section name and the most findings it may have.
+fn parse_fail_on(s: &str) -> Result<(String, usize), String> {
+    let (name, count) = s.split_once('=').ok_or("expected SECTION=COUNT")?;
+    let count = count.parse().map_err(|_| "COUNT must be a whole number")?;
+    Ok((name.to_owned(), count))
+}
+
 /// What to report.
 #[derive(Subcommand, Debug, Clone, PartialEq, Eq)]
 pub enum Command {
