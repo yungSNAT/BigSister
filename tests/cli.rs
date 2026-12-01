@@ -3444,6 +3444,47 @@ fn csv_and_json_cannot_be_combined() {
     assert!(stderr.contains("cannot be used with"), "{stderr}");
 }
 
+#[test]
+fn markdown_cannot_be_combined_with_json_or_csv() {
+    for other in ["--json", "--csv"] {
+        let mut args = fixture_args("polls", &["--markdown"]);
+        args.push(other);
+        let (code, _, stderr) = run(&args);
+        assert_eq!(code, 2, "{stderr}");
+        assert!(stderr.contains("cannot be used with"), "{stderr}");
+    }
+}
+
+/// `--markdown` gives each section a heading and each table a title and a row a line,
+/// the sections, titles and row counts `--json` gives.
+#[test]
+fn markdown_holds_every_section_and_row_json_holds() {
+    let args = fixture_args("all", &["--paths"]);
+    let json: Value = serde_json::from_str(&output(&args, "--json")).expect("valid JSON");
+    let md = output(&args, "--markdown");
+    assert!(md.starts_with("# bigsister "), "{md}");
+    let mut table_lines = 0;
+    for (name, section) in json["detectors"].as_object().expect("sections") {
+        let title = section["title"].as_str().expect("a title");
+        assert!(
+            md.contains(&format!("\n## {name}: {title}\n")),
+            "{name}\n{md}"
+        );
+        for t in section["tables"].as_array().expect("tables") {
+            let title = t["title"].as_str().expect("a table title");
+            assert!(md.contains(&format!("\n### {title}\n")), "{title}\n{md}");
+            table_lines += 2 + t["rows"].as_array().expect("rows").len();
+        }
+    }
+    assert!(table_lines > 10, "{table_lines}");
+    assert_eq!(
+        md.lines().filter(|l| l.starts_with("| ")).count(),
+        table_lines
+    );
+    assert!(md.contains("\n| --- "), "{md}");
+    assert!(md.contains("---: |"), "{md}");
+}
+
 /// Writes `text` to a fresh price file named `name`.
 fn price_file(name: &str, text: &str) -> PathBuf {
     let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
