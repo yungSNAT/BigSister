@@ -9,16 +9,22 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn main() -> ExitCode {
     let cli = bigsister::cli::Cli::parse();
-    let out = match bigsister::run(&cli) {
-        Ok(out) => out,
+    let (out, breaches) = match bigsister::run(&cli) {
+        Ok(done) => done,
         Err(e) => {
             eprintln!("bigsister: {e}");
             return ExitCode::FAILURE;
         }
     };
     match std::io::stdout().lock().write_all(out.as_bytes()) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(e) if e.kind() == ErrorKind::BrokenPipe => ExitCode::SUCCESS,
+        Ok(()) if breaches.is_empty() => ExitCode::SUCCESS,
+        Ok(()) => {
+            for b in &breaches {
+                eprintln!("bigsister: {b}");
+            }
+            ExitCode::from(3)
+        }
+        Err(e) if e.kind() == ErrorKind::BrokenPipe && breaches.is_empty() => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("bigsister: cannot write output: {e}");
             ExitCode::FAILURE

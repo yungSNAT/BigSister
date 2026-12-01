@@ -80,6 +80,10 @@ pub struct Cli {
     #[arg(long, global = true, conflicts_with = "json")]
     pub csv: bool,
 
+    /// Exit with 3 when a report section has more than COUNT findings (its table rows, whether or not --limit prints them); SECTION=COUNT, repeatable
+    #[arg(long, global = true, value_name = "SECTION=COUNT", value_parser = parse_fail_on)]
+    pub fail_on: Vec<(String, usize)>,
+
     /// Most rows to print in each table
     #[arg(long, global = true, default_value_t = 20, value_name = "N")]
     pub limit: usize,
@@ -124,6 +128,13 @@ fn parse_usd_per_mtok(s: &str) -> Result<f64, String> {
         Ok(usd) if usd > 0.0 && usd <= 1000.0 => Ok(usd),
         _ => Err("expected a number above 0 and at most 1000".to_owned()),
     }
+}
+
+/// A `--fail-on` threshold: a section name and the most findings it may have.
+fn parse_fail_on(s: &str) -> Result<(String, usize), String> {
+    let (name, count) = s.split_once('=').ok_or("expected SECTION=COUNT")?;
+    let count = count.parse().map_err(|_| "COUNT must be a whole number")?;
+    Ok((name.to_owned(), count))
 }
 
 /// What to report.

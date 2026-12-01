@@ -23,16 +23,20 @@ use cli::{AgentChoice, Cli};
 use report::{Meta, Opts};
 use scan::Agent;
 
-/// Runs the chosen detectors and returns the rendered report.
+/// Runs the chosen detectors and returns the rendered report with the `--fail-on` thresholds
+/// each section exceeds, one message apiece.
 ///
 /// # Errors
-/// Returns a message when `--since` is invalid or no transcript folder can be read.
-pub fn run(cli: &Cli) -> Result<String, String> {
+/// Returns a message when `--since` is invalid, no transcript folder can be read, or `--fail-on`
+/// names a section the report lacks or goes with `diff` or `completions`.
+pub fn run(cli: &Cli) -> Result<(String, Vec<String>), String> {
     if let cli::Command::Completions { shell } = cli.command {
-        return Ok(completions(shell));
+        reject_gate(cli)?;
+        return Ok((completions(shell), Vec::new()));
     }
     if let cli::Command::Diff { before, after } = &cli.command {
-        return diff::run(cli, before, after);
+        reject_gate(cli)?;
+        return diff::run(cli, before, after).map(|out| (out, Vec::new()));
     }
     let since = window_start(cli)?;
     let home = std::env::home_dir().map(|h| report::display_path(&h.display().to_string(), None));
@@ -64,7 +68,37 @@ pub fn run(cli: &Cli) -> Result<String, String> {
         home: home.as_deref(),
         records_scanned: stats.iter().any(|r| r.files_with_records > 0),
     };
-    Ok(render_report(cli, &meta, &sections))
+    let breaches = breaches(cli, &sections)?;
+    Ok((render_report(cli, &meta, &sections), breaches))
+}
+
+fn reject_gate(cli: &Cli) -> Result<(), String> {
+    if cli.fail_on.is_empty() {
+        Ok(())
+    } else {
+        Err("--fail-on does not apply to diff or completions".to_owned())
+    }
+}
+
+/// The `--fail-on` thresholds exceeded. A section's findings are its table rows, counting
+/// those `--limit` leaves out.
+fn breaches(cli: &Cli, sections: &[report::Section]) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    for (name, max) in &cli.fail_on {
+        let section = sections
+            .iter()
+            .find(|s| s.name == name)
+            .ok_or_else(|| format!("--fail-on: no section named {name} in this report"))?;
+        let found: usize = section
+            .tables
+            .iter()
+            .map(|t| t.rows.len() + t.omitted)
+            .sum();
+        if found > *max {
+            out.push(format!("{name} has {found} findings, more than {max}"));
+        }
+    }
+    Ok(out)
 }
 
 fn build_sections(
