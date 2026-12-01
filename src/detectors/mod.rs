@@ -170,6 +170,20 @@ pub fn result_chars(content: &Value) -> u64 {
     }
 }
 
+struct JsonCharCount(u64);
+
+impl io::Write for JsonCharCount {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        // Each UTF-8 scalar starts with one byte outside the continuation range.
+        self.0 += bytes.iter().filter(|&&byte| byte & 0xc0 != 0x80).count() as u64;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 /// Characters in a value's compact JSON, or in the string itself.
 #[must_use]
 pub fn json_chars(v: &Value) -> u64 {
@@ -177,21 +191,7 @@ pub fn json_chars(v: &Value) -> u64 {
         return chars(s);
     }
 
-    struct Count(u64);
-
-    impl io::Write for Count {
-        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-            // Each UTF-8 scalar starts with one byte outside the continuation range.
-            self.0 += bytes.iter().filter(|&&byte| byte & 0xc0 != 0x80).count() as u64;
-            Ok(bytes.len())
-        }
-
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-
-    let mut count = Count(0);
+    let mut count = JsonCharCount(0);
     serde_json::to_writer(&mut count, v).expect("JSON value can be written to a counter");
     count.0
 }
@@ -307,6 +307,18 @@ mod tests {
     use super::codex_calls::item_result;
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn json_character_counter_accepts_split_scalars() {
+        use std::io::Write as _;
+
+        let mut counter = JsonCharCount(0);
+        for byte in "é😺a".as_bytes().chunks(1) {
+            counter.write_all(byte).unwrap();
+            counter.flush().unwrap();
+        }
+        assert_eq!(counter.0, 3);
+    }
 
     #[test]
     fn json_character_counts_include_compact_escapes() {
