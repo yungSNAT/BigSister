@@ -162,10 +162,10 @@ fn cline_unreadable_file_counts_in_unreadable() {
     let target = dir.join("target");
     fs::create_dir_all(&target).expect("mkdir");
     std::os::unix::fs::symlink(&target, dir.join("bad.messages.json")).expect("symlink");
-    let prices = Prices::bundled();
+    let prices = std::rc::Rc::new(Prices::bundled());
     let mut dets = crate::detectors::build(
         crate::cli::Command::Tools,
-        &crate::programs::Programs::default(),
+        &std::rc::Rc::new(crate::programs::Programs::default()),
         &prices,
     );
     let stats = scan(&[(Agent::Cline, dir.clone())], None, &prices, &mut dets);
