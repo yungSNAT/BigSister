@@ -3465,13 +3465,19 @@ fn markdown_holds_every_section_and_row_json_holds() {
     assert!(md.starts_with("# bigsister "), "{md}");
     let mut table_lines = 0;
     for (name, section) in json["detectors"].as_object().expect("sections") {
-        let title = section["title"].as_str().expect("a title");
+        let title = section["title"]
+            .as_str()
+            .expect("a title")
+            .replace('<', "\\<");
         assert!(
             md.contains(&format!("\n## {name}: {title}\n")),
             "{name}\n{md}"
         );
         for t in section["tables"].as_array().expect("tables") {
-            let title = t["title"].as_str().expect("a table title");
+            let title = t["title"]
+                .as_str()
+                .expect("a table title")
+                .replace('<', "\\<");
             assert!(md.contains(&format!("\n### {title}\n")), "{title}\n{md}");
             table_lines += 2 + t["rows"].as_array().expect("rows").len();
         }
