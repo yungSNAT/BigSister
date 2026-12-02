@@ -6,9 +6,9 @@ use clap::{Parser, Subcommand, ValueEnum};
 
 /// Find where your coding agent's tokens go, from its own transcripts.
 ///
-/// Reads Claude Code, Codex, pi, OpenCode, Gemini CLI, Qwen Code and Antigravity transcripts,
-/// and OTLP/JSON trace files of GenAI spans, on this machine and prints names, counts and
-/// sizes. Never prints message text, tool inputs or tool outputs.
+/// Reads Claude Code, Codex, pi, OpenCode, Gemini CLI, Qwen Code, Antigravity and Cline
+/// transcripts, and OTLP/JSON trace files of GenAI spans, on this machine and prints names,
+/// counts and sizes. Never prints message text, tool inputs or tool outputs.
 #[derive(Parser, Debug)]
 #[command(name = "bigsister", version)]
 pub struct Cli {
@@ -28,6 +28,7 @@ pub struct Cli {
             "gemini_root",
             "qwen_root",
             "antigravity_root",
+            "cline_root",
             "otlp_root",
         ]
     )]
@@ -68,6 +69,9 @@ pub struct Cli {
     /// Antigravity conversation folder, repeatable [default: ~/.gemini/antigravity/brain]
     #[arg(long, global = true, value_name = "DIR")]
     pub antigravity_root: Vec<PathBuf>,
+    /// Cline transcript folder, repeatable [default: ~/.cline/data/sessions, ~/.cline/data/tasks, VS Code tasks]
+    #[arg(long, global = true, value_name = "DIR")]
+    pub cline_root: Vec<PathBuf>,
     /// Folder of OTLP/JSON trace files holding GenAI spans (*.json, *.jsonl, *.jsonl.zst), repeatable; read only when given. A session also read from transcripts counts twice
     #[arg(long, global = true, value_name = "DIR")]
     pub otlp_root: Vec<PathBuf>,
@@ -152,13 +156,13 @@ pub enum Command {
     Context,
     /// Tool schemas loaded against tools called, and skills listed against skills used (Claude)
     Schemas,
-    /// Test runs whose exit status a pipe into tail or head hides (Claude, Codex, pi, OpenCode, Gemini, Qwen, Antigravity)
+    /// Test runs whose exit status a pipe into tail or head hides (Claude, Codex, pi, OpenCode, Gemini, Qwen, Antigravity, Cline)
     Pipes,
-    /// Commands repeated with no edit in between (Claude, Codex, pi, OpenCode, Gemini, Qwen, Antigravity)
+    /// Commands repeated with no edit in between (Claude, Codex, pi, OpenCode, Gemini, Qwen, Antigravity, Cline)
     Polls,
     /// Files read again after a context compaction (Claude, Codex, pi, OpenCode, Qwen)
     Rereads,
-    /// Tool calls by tool: result sizes, errors, error cascades and retry churn (Claude, pi, OpenCode, Gemini, Qwen, Antigravity, OTLP)
+    /// Tool calls by tool: result sizes, errors, error cascades and retry churn (Claude, pi, OpenCode, Gemini, Qwen, Antigravity, Cline, OTLP)
     Tools,
     /// Cache writes by cause: new context, or rebuilds after an idle gap, a model switch or otherwise (Claude)
     Cache,
@@ -192,6 +196,7 @@ pub enum AgentChoice {
     Gemini,
     Qwen,
     Antigravity,
+    Cline,
     Otlp,
     All,
 }

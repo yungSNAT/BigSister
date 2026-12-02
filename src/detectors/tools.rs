@@ -149,6 +149,7 @@ impl Detector for Tools {
             Agent::Gemini,
             Agent::Qwen,
             Agent::Antigravity,
+            Agent::Cline,
             Agent::Otlp,
         ]
     }

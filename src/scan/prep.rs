@@ -11,7 +11,7 @@ use super::feed::{
     Earlier, Feed, Window, claude_model_name, codex_model_line, is_subagent, raw_timestamp,
     scan_file,
 };
-use super::files::{Lines, Open, one_line, open, read_error};
+use super::files::{Lines, Open, one_line, open, open_cline, read_error};
 use super::{Agent, CLAUDE_BLOB_PREFIX, Detector, Prefilter, RootStats, Session};
 use crate::antigravity::Antigravity;
 use crate::gemini::{Gemini, Rewrite};
@@ -29,15 +29,25 @@ pub(super) enum OpenError {
     Unreadable(String),
 }
 
+fn open_err(e: Open) -> OpenError {
+    match e {
+        Open::NotZstd => OpenError::NotZstd,
+        Open::Io(reason) => OpenError::Unreadable(reason),
+    }
+}
+
 fn open_for_agent(
+    root: &Path,
     path: &Path,
     agent: Agent,
 ) -> Result<(Box<dyn BufRead>, Option<Rewrite>), OpenError> {
-    let reader = match open(path) {
-        Ok(r) => r,
-        Err(Open::NotZstd) => return Err(OpenError::NotZstd),
-        Err(Open::Io(reason)) => return Err(OpenError::Unreadable(reason)),
-    };
+    if agent == Agent::Cline {
+        let (reader, mtime) = open_cline(root, path).map_err(open_err)?;
+        return crate::cline::jsonl_reader(reader, mtime)
+            .map(|r| (r, None))
+            .map_err(OpenError::Unreadable);
+    }
+    let reader = open(path).map_err(open_err)?;
     match agent {
         Agent::Gemini => indexed(reader, path, Gemini::index)
             .map(|(r, index)| (r, Some(Rewrite::Gemini(index))))
@@ -67,6 +77,7 @@ fn record_open_error(st: &mut RootStats, err: &OpenError) {
 
 pub(super) struct PrepareOpts<'a> {
     pub(super) agent: Agent,
+    pub(super) root: &'a Path,
     pub(super) prefilters: Option<&'a [Prefilter]>,
     pub(super) prices: &'a Prices,
     pub(super) max_events: usize,
@@ -292,7 +303,7 @@ fn push_timestamp(out: &mut Vec<PreparedEvent>, line: &str) -> bool {
 }
 
 pub(super) fn prepare_file(path: &Path, opts: &PrepareOpts<'_>) -> PreparedFile {
-    let (reader, rewrite) = match open_for_agent(path, opts.agent) {
+    let (reader, rewrite) = match open_for_agent(opts.root, path, opts.agent) {
         Ok(pair) => pair,
         Err(err) => return PreparedFile::OpenErr(err),
     };
@@ -336,7 +347,7 @@ fn scan_path(
     st: &mut RootStats,
     earlier: &mut Earlier,
 ) {
-    match open_for_agent(path, st.agent) {
+    match open_for_agent(&st.root, path, st.agent) {
         Ok((reader, rewrite)) => {
             st.files += 1;
             if let Err(e) = scan_file(reader, rewrite, path, window, dets, active, st, earlier) {
@@ -430,8 +441,10 @@ pub(super) fn scan_files_with_budget(
     let prefilters: Option<Vec<Prefilter>> = (active.len() <= 64)
         .then(|| active.iter().map(|&i| dets[i].prefilter()).collect())
         .flatten();
+    let root = st.root.clone();
     let opts = PrepareOpts {
         agent: st.agent,
+        root: &root,
         prefilters: prefilters.as_deref(),
         prices: window.prices,
         max_events,

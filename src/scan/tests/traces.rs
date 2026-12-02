@@ -129,6 +129,7 @@ fn pi_branch_events_count_toward_prep_budget() {
     let prices = Prices::bundled();
     let opts = PrepareOpts {
         agent: Agent::Pi,
+        root: Path::new(""),
         prefilters: None,
         prices: &prices,
         max_events: 4,

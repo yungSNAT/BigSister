@@ -7,7 +7,8 @@ mod prep;
 mod tests;
 
 use feed::{Earlier, Window, scan_file};
-use files::{antigravity_logs, first_time, first_time_in, list_files, one_line};
+pub(crate) use files::read_error;
+use files::{antigravity_logs, cline_logs, first_time, first_time_in, list_files, one_line};
 use prep::{scan_files, scan_opencode};
 
 use std::collections::BTreeMap;
@@ -33,6 +34,7 @@ pub enum Agent {
     Gemini,
     Qwen,
     Antigravity,
+    Cline,
     /// GenAI spans in OTLP/JSON trace files ([`crate::otlp`]).
     Otlp,
 }
@@ -48,13 +50,15 @@ impl Agent {
             Agent::Gemini => "gemini",
             Agent::Qwen => "qwen",
             Agent::Antigravity => "antigravity",
+            Agent::Cline => "cline",
             Agent::Otlp => "otlp",
         }
     }
 
     /// Whether the agent's records reach the detectors as Claude Code records: pi's,
-    /// OpenCode's, Gemini CLI's, Qwen Code's and OTLP spans are rewritten into them
-    /// ([`crate::pi`], [`crate::opencode`], [`crate::gemini`], [`crate::otlp`]).
+    /// OpenCode's, Gemini CLI's, Qwen Code's, Antigravity's, Cline's and OTLP spans are
+    /// rewritten into them ([`crate::pi`], [`crate::opencode`], [`crate::gemini`],
+    /// [`crate::antigravity`], [`crate::cline`], [`crate::otlp`]).
     #[must_use]
     pub fn claude_shaped(self) -> bool {
         matches!(
@@ -65,6 +69,7 @@ impl Agent {
                 | Agent::Gemini
                 | Agent::Qwen
                 | Agent::Antigravity
+                | Agent::Cline
                 | Agent::Otlp
         )
     }
@@ -305,14 +310,12 @@ fn scan_roots(
             out.push(st);
             continue;
         }
-        let mut files = if *agent == Agent::Antigravity {
-            antigravity_logs(root, cutoff, &mut st)
-        } else {
-            list_files(root, cutoff, *agent == Agent::Otlp, &mut st)
-        };
+        let mut files = root_files(*agent, root, cutoff, &mut st);
         // Antigravity's steps record `created_at`, not `timestamp`, and an OTLP line has
         // no top-level time; neither copies another file, so their files are not sorted.
-        if agent.claude_shaped() && !matches!(agent, Agent::Antigravity | Agent::Otlp) {
+        if agent.claude_shaped()
+            && !matches!(agent, Agent::Antigravity | Agent::Cline | Agent::Otlp)
+        {
             // A copied record keeps its time, so reading by each file's first time reads
             // an original before a copy of part of it, whose first record is later. A pi
             // fork's header is written when it is made, after the entries it copies.
@@ -325,6 +328,14 @@ fn scan_roots(
         out.push(st);
     }
     out
+}
+
+fn root_files(agent: Agent, root: &Path, cutoff: SystemTime, st: &mut RootStats) -> Vec<PathBuf> {
+    match agent {
+        Agent::Antigravity => antigravity_logs(root, cutoff, st),
+        Agent::Cline => cline_logs(root, cutoff, st),
+        _ => list_files(root, cutoff, agent == Agent::Otlp, st),
+    }
 }
 
 /// A transcript held in memory: the agent that wrote it, its path below its root and its
@@ -417,7 +428,7 @@ fn scan_memory_files(
         // In the order `scan` reads a folder's files.
         let mut mine: Vec<&Memory> = files.iter().filter(|f| f.agent == agent).collect();
         mine.sort_by_key(|f| Path::new(f.path));
-        if agent.claude_shaped() && agent != Agent::Antigravity {
+        if agent.claude_shaped() && !matches!(agent, Agent::Antigravity | Agent::Cline) {
             mine.sort_by_cached_key(|f| first_time_in(Box::new(f.text.as_bytes())));
         }
         for f in mine {
@@ -442,7 +453,9 @@ fn scan_memory_files(
 
 fn memory_reader(file: &Memory) -> (Box<dyn BufRead>, Option<Rewrite>) {
     let reader: Box<dyn BufRead> = Box::new(file.text.as_bytes());
-    if file.agent == Agent::Otlp {
+    if file.agent == Agent::Cline {
+        (crate::cline::memory_reader(file.text.as_bytes()), None)
+    } else if file.agent == Agent::Otlp {
         let reader = if file.path.ends_with(".json") {
             one_line(reader)
         } else {

@@ -131,6 +131,7 @@ impl Detector for Polls {
             Agent::Gemini,
             Agent::Qwen,
             Agent::Antigravity,
+            Agent::Cline,
         ]
     }
 
@@ -142,6 +143,7 @@ impl Detector for Polls {
             | Agent::Gemini
             | Agent::Qwen
             | Agent::Antigravity
+            | Agent::Cline
             | Agent::Otlp => {
                 line.contains("\"tool_use\"")
                     || self.claude.wants(line)
@@ -196,6 +198,7 @@ impl Detector for Polls {
             | Agent::Gemini
             | Agent::Qwen
             | Agent::Antigravity
+            | Agent::Cline
             | Agent::Otlp => {
                 self.truncation.note_claude_turn(r);
                 for b in tool_uses(r) {

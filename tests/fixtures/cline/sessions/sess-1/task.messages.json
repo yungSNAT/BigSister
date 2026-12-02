@@ -1,0 +1,156 @@
+{
+  "version": 1,
+  "updated_at": "2026-11-09T06:05:30.000Z",
+  "agent": "lead",
+  "messages": [
+    {
+      "role": "user",
+      "ts": 1794204000000,
+      "metadata": { "displayOnly": true },
+      "content": "CLINE_SENTINEL_DISPLAY ignored status"
+    },
+    {
+      "role": "user",
+      "ts": 1794204001000,
+      "content": "CLINE_SENTINEL_TEXT run the tests"
+    },
+    {
+      "role": "assistant",
+      "ts": 1794204010000,
+      "modelInfo": { "id": "claude-sonnet-5-5", "provider": "anthropic" },
+      "metrics": { "inputTokens": 400, "outputTokens": 9, "cacheReadTokens": 1200, "cacheWriteTokens": 0 },
+      "content": [
+        { "type": "thinking", "thinking": "CLINE_SENTINEL_THOUGHT" },
+        {
+          "type": "tool_use",
+          "id": "call_0",
+          "name": "run_commands",
+          "input": { "commands": ["cargo test 2>&1 | tail -5"] }
+        }
+      ]
+    },
+    {
+      "role": "user",
+      "ts": 1794204011000,
+      "content": [
+        {
+          "type": "tool_result",
+          "tool_use_id": "call_0",
+          "content": "test result: FAILED. 1 passed; 1 failed; CLINE_SENTINEL_OUT",
+          "is_error": false
+        }
+      ]
+    },
+    {
+      "role": "assistant",
+      "ts": 1794204040000,
+      "modelInfo": { "id": "claude-sonnet-5-5", "provider": "anthropic" },
+      "metrics": { "inputTokens": 400, "outputTokens": 9, "cacheReadTokens": 1200, "cacheWriteTokens": 0 },
+      "content": [
+        {
+          "type": "tool_use",
+          "id": "call_1",
+          "name": "run_commands",
+          "input": { "commands": [{ "command": "git", "args": ["status"] }] }
+        }
+      ]
+    },
+    {
+      "role": "user",
+      "ts": 1794204041000,
+      "content": [
+        {
+          "type": "tool_result",
+          "tool_use_id": "call_1",
+          "content": "On branch main CLINE_SENTINEL_OUT",
+          "is_error": false
+        }
+      ]
+    },
+    {
+      "role": "assistant",
+      "ts": 1794204070000,
+      "modelInfo": { "id": "claude-sonnet-5-5", "provider": "anthropic" },
+      "metrics": { "inputTokens": 400, "outputTokens": 9, "cacheReadTokens": 1200, "cacheWriteTokens": 0 },
+      "content": [
+        {
+          "type": "tool_use",
+          "id": "call_2",
+          "name": "run_commands",
+          "input": { "commands": ["git status"] }
+        }
+      ]
+    },
+    {
+      "role": "user",
+      "ts": 1794204071000,
+      "content": [
+        {
+          "type": "tool_result",
+          "tool_use_id": "call_2",
+          "content": "On branch main CLINE_SENTINEL_OUT",
+          "is_error": false
+        }
+      ]
+    },
+    {
+      "role": "assistant",
+      "ts": 1794204100000,
+      "modelInfo": { "id": "claude-sonnet-5-5", "provider": "anthropic" },
+      "metrics": { "inputTokens": 400, "outputTokens": 9, "cacheReadTokens": 1200, "cacheWriteTokens": 0 },
+      "content": [
+        {
+          "type": "tool_use",
+          "id": "call_3",
+          "name": "read_files",
+          "input": { "paths": [{ "path": "/w/src/lib.rs" }] }
+        }
+      ]
+    },
+    {
+      "role": "user",
+      "ts": 1794204101000,
+      "content": [
+        {
+          "type": "tool_result",
+          "tool_use_id": "call_3",
+          "content": "CLINE_SENTINEL_FILE",
+          "is_error": false
+        }
+      ]
+    },
+    {
+      "role": "assistant",
+      "ts": 1794204130000,
+      "modelInfo": { "id": "claude-sonnet-5-5", "provider": "anthropic" },
+      "metrics": { "inputTokens": 400, "outputTokens": 9, "cacheReadTokens": 1200, "cacheWriteTokens": 0 },
+      "content": [
+        {
+          "type": "tool_use",
+          "id": "call_4",
+          "name": "editor",
+          "input": { "path": "/w/src/lib.rs", "old_text": "CLINE_SENTINEL_OLD", "new_text": "CLINE_SENTINEL_NEW" }
+        }
+      ]
+    },
+    {
+      "role": "user",
+      "ts": 1794204131000,
+      "content": [
+        {
+          "type": "tool_result",
+          "tool_use_id": "call_4",
+          "content": "CLINE_SENTINEL_ERROR",
+          "is_error": true
+        }
+      ]
+    },
+    {
+      "role": "assistant",
+      "ts": 1794204160000,
+      "modelInfo": { "id": "claude-sonnet-5-5", "provider": "anthropic" },
+      "metrics": { "inputTokens": 400, "outputTokens": 9, "cacheReadTokens": 1200, "cacheWriteTokens": 0 },
+      "content": "CLINE_SENTINEL_TEXT done"
+    }
+  ]
+}

@@ -68,6 +68,7 @@ impl Detector for Pipes {
             Agent::Gemini,
             Agent::Qwen,
             Agent::Antigravity,
+            Agent::Cline,
         ]
     }
 
@@ -79,6 +80,7 @@ impl Detector for Pipes {
             | Agent::Gemini
             | Agent::Qwen
             | Agent::Antigravity
+            | Agent::Cline
             | Agent::Otlp => line.contains("\"tool_use\"") || self.claude.wants(line),
             Agent::Codex => codex_call_line(line) || self.codex.wants(line),
         }
@@ -108,6 +110,7 @@ impl Detector for Pipes {
             | Agent::Gemini
             | Agent::Qwen
             | Agent::Antigravity
+            | Agent::Cline
             | Agent::Otlp => {
                 for b in tool_uses(r) {
                     let id = b.get("id").and_then(Value::as_str);
@@ -150,7 +153,7 @@ impl Detector for Pipes {
         table.truncate(opts.limit);
         Section {
             name: "pipes",
-            title: "test runs piped into tail or head (Claude and OpenCode Bash, Codex commands, pi bash and powershell, Gemini and Qwen shell)",
+            title: "test runs piped into tail or head (Claude, OpenCode and Cline Bash, Codex commands, pi bash and powershell, Gemini and Qwen shell)",
             summary: fields
                 .iter()
                 .map(|(k, v)| ((*k).to_owned(), json!(v)))

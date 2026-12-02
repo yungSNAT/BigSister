@@ -287,6 +287,8 @@ fn diff_deduplicates_skipped_roots_across_windows() {
         ])
         .env("HOME", &fake_home)
         .env("USERPROFILE", &fake_home)
+        .env_remove("APPDATA")
+        .env_remove("XDG_CONFIG_HOME")
         .output()
         .expect("run");
     assert_eq!(
