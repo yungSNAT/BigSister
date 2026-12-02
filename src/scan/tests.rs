@@ -416,9 +416,48 @@ fn set_matching_win_times(path: &Path) {
 }
 
 #[cfg(windows)]
+fn make_junction(link: &Path, target: &Path) {
+    let mk = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(link)
+        .arg(target)
+        .status()
+        .expect("run mklink /J");
+    assert!(mk.success(), "mklink /J failed");
+}
+
+#[cfg(windows)]
+fn swap_dir_to_junction(dir: &Path, stash: &Path, target: &Path) {
+    fs::rename(dir, stash).expect("stash dir");
+    make_junction(dir, target);
+}
+
+#[cfg(windows)]
+fn restore_junction_dir(dir: &Path, stash: &Path) {
+    if stash.exists() {
+        let _ = fs::remove_dir(dir);
+        fs::rename(stash, dir).expect("restore dir");
+    }
+}
+
+#[cfg(windows)]
+struct JunctionRestore<'a> {
+    dir: &'a Path,
+    stash: &'a Path,
+}
+
+#[cfg(windows)]
+impl Drop for JunctionRestore<'_> {
+    fn drop(&mut self) {
+        restore_junction_dir(self.dir, self.stash);
+    }
+}
+
+#[cfg(windows)]
 #[test]
 fn open_cline_rejects_windows_junction_and_toctou() {
-    use std::os::windows::io::AsRawHandle;
+    use std::ffi::OsStr;
+    use std::os::windows::io::{AsHandle, AsRawHandle, OwnedHandle};
 
     // SAFETY: Passing null explicitly exercises the `GetFileInformationByHandle` error path.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage -- unit test for invalid raw handle error handling
@@ -432,16 +471,35 @@ fn open_cline_rejects_windows_junction_and_toctou() {
     // SAFETY: `reg_file` holds a live open Windows handle for the duration of the call.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage -- unit test verifying `FileId` extraction from an open file handle
     assert!(unsafe { identity_from_raw_handle(reg_file.as_raw_handle()) }.is_some());
-    drop(reg_file);
+    assert!(validate_leaf_handle(&OwnedHandle::from(reg_file)).is_ok());
+
+    let dir_h = open_anchored_root(&fs::canonicalize(&root).expect("canon"))
+        .ok()
+        .expect("root dir");
+    assert!(validate_leaf_handle(&dir_h).is_err());
+    let nul = fs::File::open("NUL").expect("open NUL");
+    assert!(validate_leaf_handle(&OwnedHandle::from(nul)).is_err());
+    assert!(nt_open_component(dir_h.as_handle(), &vec![b'a' as u16; 33_000], 0x80, 0).is_err());
+    drop(dir_h);
+
+    for bad in ["", "a:b", "a/b", r"a\b", "a\0b"] {
+        assert!(validate_nt_component(OsStr::new(bad)).is_err(), "{bad:?}");
+    }
+    assert!(open_cline(&root, &root.join("note.messages.json:stream")).is_err());
+    assert!(open_cline(&regular, &regular.join("x.messages.json")).is_err());
+
+    let root_leaf = root.join("top.messages.json");
+    fs::write(&root_leaf, b"{\"messages\":[]}").expect("write top");
+    assert!(open_cline(&root, &root_leaf).is_ok());
+
+    let deep_dir = sub.join("nested");
+    fs::create_dir_all(&deep_dir).expect("mkdir nested");
+    let deep_leaf = deep_dir.join("deep.messages.json");
+    fs::write(&deep_leaf, b"{\"messages\":[]}").expect("write deep");
+    assert!(open_cline(&root, &deep_leaf).is_ok());
 
     let junction = root.join("junction_dir");
-    let mkj = std::process::Command::new("cmd")
-        .args(["/C", "mklink", "/J"])
-        .arg(&junction)
-        .arg(&outside)
-        .status()
-        .expect("run mklink /J");
-    assert!(mkj.success(), "mklink /J failed");
+    make_junction(&junction, &outside);
     let mut st = RootStats::new(Agent::Cline, root.clone());
     let found = cline_logs(&root, SystemTime::UNIX_EPOCH, &mut st);
     assert!(found.iter().all(|p| !p.starts_with(&junction)), "{found:?}");
@@ -450,20 +508,14 @@ fn open_cline_rejects_windows_junction_and_toctou() {
 
     let gone = sub.join("gone.messages.json");
     fs::write(&gone, b"{\"messages\":[]}").expect("write gone");
-    assert!(
-        open_cline_with(&root, &gone, || {
-            fs::remove_file(&gone).expect("rm gone");
-        })
-        .is_err()
-    );
+    assert!(open_cline_with(&root, &gone, || fs::remove_file(&gone).expect("rm")).is_err());
     let _ = fs::remove_dir_all(&dir);
 }
 
 #[cfg(windows)]
-#[test]
-fn open_cline_rejects_windows_ancestor_junction_toctou_with_matching_metadata() {
+fn matching_metadata_race_fixture(tag: &str) -> (PathBuf, PathBuf, PathBuf, PathBuf, PathBuf) {
     use std::os::windows::fs::MetadataExt;
-    let (dir, root, _sub, outside, _regular, _out_file) = setup_cline_open_fixture("win-id");
+    let (dir, root, _sub, outside, _regular, _out_file) = setup_cline_open_fixture(tag);
     let race_dir = root.join("race_dir");
     let race_stash = dir.join("race_stash");
     fs::create_dir_all(&race_dir).expect("mkdir race_dir");
@@ -479,26 +531,139 @@ fn open_cline_rejects_windows_ancestor_junction_toctou_with_matching_metadata() 
     assert_eq!(in_meta.last_write_time(), out_meta.last_write_time());
     assert_eq!(in_meta.file_size(), out_meta.file_size());
     assert_eq!(in_meta.file_attributes(), out_meta.file_attributes());
+    (dir, root, outside, race_dir, race_stash)
+}
 
-    let raced = open_cline_with_after(
-        &root,
-        &race_file,
-        || {
-            fs::rename(&race_dir, &race_stash).expect("stash race_dir");
-            let mk = std::process::Command::new("cmd")
-                .args(["/C", "mklink", "/J"])
-                .arg(&race_dir)
-                .arg(&outside)
-                .status()
-                .expect("run mklink /J race");
-            assert!(mk.success(), "mklink /J race failed");
-        },
-        || {
-            fs::remove_dir(&race_dir).expect("remove junction");
-            fs::rename(&race_stash, &race_dir).expect("restore race_dir");
-        },
+#[cfg(windows)]
+#[test]
+fn open_cline_rejects_windows_ancestor_junction_toctou_with_matching_metadata() {
+    use std::os::windows::fs::MetadataExt;
+    let (dir, root, outside, race_dir, race_stash) = matching_metadata_race_fixture("win-id");
+    let race_file = race_dir.join("same.messages.json");
+    let decoy_file = outside.join("same.messages.json");
+    let swapped_old = dir.join("swapped_old.messages.json");
+    let decoy_stage = dir.join("decoy_stage.messages.json");
+    fs::copy(&decoy_file, &decoy_stage).expect("copy decoy");
+    set_matching_win_times(&decoy_stage);
+    assert_eq!(
+        fs::symlink_metadata(&decoy_stage)
+            .expect("stage")
+            .file_size(),
+        fs::symlink_metadata(&race_file).expect("race").file_size()
     );
-    assert!(raced.is_err());
+
+    {
+        let _restore = JunctionRestore {
+            dir: &race_dir,
+            stash: &race_stash,
+        };
+        let raced = open_cline_with_after(
+            &root,
+            &race_file,
+            || swap_dir_to_junction(&race_dir, &race_stash, &outside),
+            || restore_junction_dir(&race_dir, &race_stash),
+        );
+        assert!(raced.is_err());
+    }
+
+    assert!(
+        open_cline_with_after(
+            &root,
+            &race_file,
+            || {},
+            || {
+                fs::rename(&race_file, &swapped_old).expect("move open leaf aside");
+                fs::rename(&decoy_stage, &race_file).expect("replace leaf with decoy");
+            },
+        )
+        .is_err()
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[cfg(windows)]
+#[test]
+fn open_leaf_from_root_stays_anchored_on_mid_walk_junction_swap() {
+    use std::ffi::OsStr;
+    use std::os::windows::io::AsHandle;
+    let (dir, root, outside, race_dir, race_stash) = matching_metadata_race_fixture("win-anc");
+    let root_h = open_anchored_root(&fs::canonicalize(&root).expect("canon"))
+        .ok()
+        .expect("root");
+    let dir_u = [validate_nt_component(OsStr::new("race_dir"))
+        .ok()
+        .expect("dir u16")];
+    let leaf_u = validate_nt_component(OsStr::new("same.messages.json"))
+        .ok()
+        .expect("leaf u16");
+    let attrs = FILE_READ_ATTRIBUTES | SYNCHRONIZE;
+    let (_, pre_id) = open_leaf_from_root(root_h.as_handle(), &dir_u, &leaf_u, attrs, || {})
+        .ok()
+        .expect("pre leaf");
+    {
+        let _restore = JunctionRestore {
+            dir: &race_dir,
+            stash: &race_stash,
+        };
+        let (leaf, opened_id) = open_leaf_from_root(
+            root_h.as_handle(),
+            &dir_u,
+            &leaf_u,
+            FILE_READ_DATA | attrs,
+            || swap_dir_to_junction(&race_dir, &race_stash, &outside),
+        )
+        .ok()
+        .expect("anchored dir handle stays on inside file");
+        assert!(opened_id == pre_id);
+        let mut content = String::new();
+        fs::File::from(leaf)
+            .read_to_string(&mut content)
+            .expect("read");
+        assert_eq!(content, r#"{"messages":[],"src":"in"}"#);
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[cfg(windows)]
+#[test]
+fn open_cline_mid_walk_swaps_are_rejected() {
+    let (dir, root, outside, race_dir, race_stash) = matching_metadata_race_fixture("win-mid");
+    let race_file = race_dir.join("same.messages.json");
+    let decoy_stage = dir.join("decoy_mid.messages.json");
+    let old_mid = dir.join("old_mid.messages.json");
+    fs::copy(outside.join("same.messages.json"), &decoy_stage).expect("copy decoy");
+    set_matching_win_times(&decoy_stage);
+
+    let mut after_ran = false;
+    {
+        let _restore = JunctionRestore {
+            dir: &race_dir,
+            stash: &race_stash,
+        };
+        let res = open_cline_with_hooks(
+            &root,
+            &race_file,
+            || {},
+            || swap_dir_to_junction(&race_dir, &race_stash, &outside),
+            || after_ran = true,
+        );
+        assert!(res.is_err());
+    }
+    assert!(after_ran);
+
+    assert!(
+        open_cline_with_hooks(
+            &root,
+            &race_file,
+            || {},
+            || {
+                fs::rename(&race_file, &old_mid).expect("move leaf aside mid-walk");
+                fs::rename(&decoy_stage, &race_file).expect("swap matching-metadata leaf");
+            },
+            || {},
+        )
+        .is_err()
+    );
     let _ = fs::remove_dir_all(&dir);
 }
 

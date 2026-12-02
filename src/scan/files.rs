@@ -276,7 +276,7 @@ pub(super) fn open_cline(
     root: &Path,
     path: &Path,
 ) -> Result<(Box<dyn BufRead>, Option<Timestamp>), Open> {
-    open_cline_with_after(root, path, || {}, || {})
+    open_cline_with_hooks(root, path, || {}, || {}, || {})
 }
 
 #[cfg(test)]
@@ -285,47 +285,27 @@ pub(super) fn open_cline_with(
     path: &Path,
     before_open: impl FnOnce(),
 ) -> Result<(Box<dyn BufRead>, Option<Timestamp>), Open> {
-    open_cline_with_after(root, path, before_open, || {})
+    open_cline_with_hooks(root, path, before_open, || {}, || {})
 }
 
-fn io_open(e: impl std::fmt::Display) -> Open {
-    Open::Io(format!("a file cannot be opened: {e}"))
-}
-
+#[cfg(all(test, windows))]
 pub(super) fn open_cline_with_after(
     root: &Path,
     path: &Path,
     before_open: impl FnOnce(),
     after_open: impl FnOnce(),
 ) -> Result<(Box<dyn BufRead>, Option<Timestamp>), Open> {
-    let (canon_root, checked, pre_id) = resolve_contained(root, path)?;
-    before_open();
-    let file = open_no_follow(&checked)?;
-    let opened = file.metadata().map_err(io_open)?;
-    #[cfg(windows)]
-    let opened_id = handle_id(&file)?;
-    #[cfg(not(windows))]
-    let opened_id = meta_id(&opened);
-    after_open();
-    let (post_root, _, post_id) = resolve_contained(root, path)?;
-    if post_root != canon_root
-        || !is_regular_file(&opened)
-        || pre_id != opened_id
-        || pre_id != post_id
-    {
-        return Err(Open::Io(
-            "a Cline transcript is not a regular file or changed whilst opening".to_owned(),
-        ));
-    }
-    let mtime = opened
-        .modified()
-        .ok()
-        .and_then(|t| Timestamp::try_from(t).ok());
-    Ok((Box::new(BufReader::new(file)), mtime))
+    open_cline_with_hooks(root, path, before_open, || {}, after_open)
 }
 
-fn resolve_contained(root: &Path, path: &Path) -> Result<(PathBuf, PathBuf, FileId), Open> {
-    let canon_root = fs::canonicalize(root).map_err(io_open)?;
+fn io_open(e: impl std::fmt::Display) -> Open {
+    Open::Io(format!("a file cannot be opened: {e}"))
+}
+
+fn split_relative_parts<'a>(
+    root: &Path,
+    path: &'a Path,
+) -> Result<(Vec<&'a std::ffi::OsStr>, &'a std::ffi::OsStr), Open> {
     let rel = path
         .strip_prefix(root)
         .map_err(|_| Open::Io("a Cline transcript lies outside its folder".to_owned()))?;
@@ -345,6 +325,44 @@ fn resolve_contained(root: &Path, path: &Path) -> Result<(PathBuf, PathBuf, File
             "a Cline transcript is not a regular file".to_owned(),
         ));
     };
+    Ok((dir_parts.to_vec(), *file_part))
+}
+
+#[cfg(not(windows))]
+pub(super) fn open_cline_with_hooks(
+    root: &Path,
+    path: &Path,
+    before_open: impl FnOnce(),
+    _mid_walk: impl FnOnce(),
+    after_open: impl FnOnce(),
+) -> Result<(Box<dyn BufRead>, Option<Timestamp>), Open> {
+    let (canon_root, checked, pre_id) = resolve_contained(root, path)?;
+    before_open();
+    let file = open_no_follow(&checked)?;
+    let opened = file.metadata().map_err(io_open)?;
+    let opened_id = meta_id(&opened);
+    after_open();
+    let (post_root, _, post_id) = resolve_contained(root, path)?;
+    if post_root != canon_root
+        || !is_regular_file(&opened)
+        || pre_id != opened_id
+        || pre_id != post_id
+    {
+        return Err(Open::Io(
+            "a Cline transcript is not a regular file or changed whilst opening".to_owned(),
+        ));
+    }
+    let mtime = opened
+        .modified()
+        .ok()
+        .and_then(|t| Timestamp::try_from(t).ok());
+    Ok((Box::new(BufReader::new(file)), mtime))
+}
+
+#[cfg(not(windows))]
+fn resolve_contained(root: &Path, path: &Path) -> Result<(PathBuf, PathBuf, FileId), Open> {
+    let canon_root = fs::canonicalize(root).map_err(io_open)?;
+    let (dir_parts, file_part) = split_relative_parts(root, path)?;
     let mut cur = canon_root.clone();
     for part in dir_parts {
         cur.push(part);
@@ -362,11 +380,7 @@ fn resolve_contained(root: &Path, path: &Path) -> Result<(PathBuf, PathBuf, File
             "a Cline transcript is not a regular file".to_owned(),
         ));
     }
-    #[cfg(windows)]
-    let id = open_meta_id(&cur)?;
-    #[cfg(not(windows))]
-    let id = meta_id(&meta);
-    Ok((canon_root, cur, id))
+    Ok((canon_root, cur, meta_id(&meta)))
 }
 
 #[cfg(any(
@@ -405,17 +419,6 @@ pub(super) fn open_no_follow(path: &Path) -> Result<File, Open> {
     OpenOptions::new()
         .read(true)
         .custom_flags(FLAGS)
-        .open(path)
-        .map_err(io_open)
-}
-
-#[cfg(windows)]
-pub(super) fn open_no_follow(path: &Path) -> Result<File, Open> {
-    use std::os::windows::fs::OpenOptionsExt;
-    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-    OpenOptions::new()
-        .read(true)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)
         .map_err(io_open)
 }
@@ -466,6 +469,66 @@ fn meta_id(meta: &fs::Metadata) -> FileId {
 }
 
 #[cfg(windows)]
+pub(super) const FILE_READ_DATA: u32 = 0x0000_0001;
+#[cfg(windows)]
+const FILE_TRAVERSE: u32 = 0x0000_0020;
+#[cfg(windows)]
+pub(super) const FILE_READ_ATTRIBUTES: u32 = 0x0000_0080;
+#[cfg(windows)]
+pub(super) const SYNCHRONIZE: u32 = 0x0010_0000;
+#[cfg(windows)]
+const FILE_SHARE_ALL: u32 = 0x7;
+#[cfg(windows)]
+const OBJ_CASE_INSENSITIVE: u32 = 0x40;
+#[cfg(windows)]
+const FILE_DIRECTORY_FILE: u32 = 0x0000_0001;
+#[cfg(windows)]
+const FILE_SYNCHRONOUS_IO_NONALERT: u32 = 0x0000_0020;
+#[cfg(windows)]
+const FILE_NON_DIRECTORY_FILE: u32 = 0x0000_0040;
+#[cfg(windows)]
+const FILE_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+#[cfg(windows)]
+const FILE_FLAG_OPEN_REPARSE_POINT: u32 = FILE_OPEN_REPARSE_POINT;
+#[cfg(windows)]
+const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+#[cfg(windows)]
+const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x0000_0010;
+#[cfg(windows)]
+const FILE_ATTRIBUTE_DEVICE: u32 = 0x0000_0040;
+#[cfg(windows)]
+const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
+#[cfg(windows)]
+const FILE_TYPE_DISK: u32 = 1;
+
+#[cfg(windows)]
+#[repr(C)]
+struct UnicodeString {
+    length: u16,
+    maximum_length: u16,
+    buffer: *const u16,
+}
+
+#[cfg(windows)]
+#[repr(C)]
+struct ObjectAttributes {
+    length: u32,
+    root_directory: *mut core::ffi::c_void,
+    object_name: *const UnicodeString,
+    attributes: u32,
+    security_descriptor: *const core::ffi::c_void,
+    security_quality_of_service: *const core::ffi::c_void,
+}
+
+#[cfg(windows)]
+#[repr(C)]
+#[derive(Default)]
+struct IoStatusBlock {
+    status_or_pointer: usize,
+    information: usize,
+}
+
+#[cfg(windows)]
 #[repr(C)]
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 struct FileTime {
@@ -507,6 +570,245 @@ pub(super) struct FileId {
 unsafe extern "system" {
     fn GetFileInformationByHandle(file: *mut core::ffi::c_void, info: *mut ByHandleFileInfo)
     -> i32;
+    fn GetFileType(file: *mut core::ffi::c_void) -> u32;
+}
+
+#[cfg(windows)]
+#[link(name = "ntdll")]
+unsafe extern "system" {
+    fn NtOpenFile(
+        file_handle: *mut *mut core::ffi::c_void,
+        desired_access: u32,
+        object_attributes: *const ObjectAttributes,
+        io_status_block: *mut IoStatusBlock,
+        share_access: u32,
+        open_options: u32,
+    ) -> i32;
+    fn RtlNtStatusToDosError(status: i32) -> u32;
+}
+
+#[cfg(windows)]
+pub(super) fn open_cline_with_hooks(
+    root: &Path,
+    path: &Path,
+    before_open: impl FnOnce(),
+    mid_walk: impl FnOnce(),
+    after_open: impl FnOnce(),
+) -> Result<(Box<dyn BufRead>, Option<Timestamp>), Open> {
+    use std::os::windows::io::AsHandle;
+    let canon_root = fs::canonicalize(root).map_err(io_open)?;
+    let (raw_dirs, raw_leaf) = split_relative_parts(root, path)?;
+    let dir_units = raw_dirs
+        .into_iter()
+        .map(validate_nt_component)
+        .collect::<Result<Vec<_>, _>>()?;
+    let leaf_units = validate_nt_component(raw_leaf)?;
+    let root_handle = open_anchored_root(&canon_root)?;
+    let pre_id = {
+        let (pre_leaf, id) = open_leaf_from_root(
+            root_handle.as_handle(),
+            &dir_units,
+            &leaf_units,
+            FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+            || {},
+        )?;
+        drop(pre_leaf);
+        id
+    };
+    before_open();
+    let (leaf, opened_id) = open_leaf_from_root(
+        root_handle.as_handle(),
+        &dir_units,
+        &leaf_units,
+        FILE_READ_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+        mid_walk,
+    )?;
+    after_open();
+    let (_, post_id) = open_leaf_from_root(
+        root_handle.as_handle(),
+        &dir_units,
+        &leaf_units,
+        FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+        || {},
+    )?;
+    if pre_id != opened_id || pre_id != post_id {
+        return Err(Open::Io(
+            "a Cline transcript is not a regular file or changed whilst opening".to_owned(),
+        ));
+    }
+    let file = File::from(leaf);
+    let mtime = file
+        .metadata()
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| Timestamp::try_from(t).ok());
+    Ok((Box::new(BufReader::new(file)), mtime))
+}
+
+#[cfg(windows)]
+pub(super) fn validate_nt_component(comp: &std::ffi::OsStr) -> Result<Vec<u16>, Open> {
+    use std::os::windows::ffi::OsStrExt;
+    let units: Vec<u16> = comp.encode_wide().collect();
+    if units.is_empty() || units.iter().any(|&u| matches!(u, 0 | 0x3A | 0x5C | 0x2F)) {
+        return Err(Open::Io(
+            "a Cline transcript name contains an invalid Windows component".to_owned(),
+        ));
+    }
+    Ok(units)
+}
+
+#[cfg(windows)]
+pub(super) fn open_anchored_root(
+    canon_root: &Path,
+) -> Result<std::os::windows::io::OwnedHandle, Open> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::{AsHandle, OwnedHandle};
+    let dir = OpenOptions::new()
+        .access_mode(FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(canon_root)
+        .map_err(io_open)?;
+    let owned = OwnedHandle::from(dir);
+    let info = handle_id(owned.as_handle())?;
+    if info.file_attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)
+        != FILE_ATTRIBUTE_DIRECTORY
+    {
+        return Err(Open::Io(
+            "a Cline transcript folder is not a safe directory".to_owned(),
+        ));
+    }
+    Ok(owned)
+}
+
+#[cfg(windows)]
+pub(super) fn open_leaf_from_root(
+    root: std::os::windows::io::BorrowedHandle<'_>,
+    dir_parts: &[Vec<u16>],
+    leaf_units: &[u16],
+    desired_access: u32,
+    before_leaf: impl FnOnce(),
+) -> Result<(std::os::windows::io::OwnedHandle, FileId), Open> {
+    use std::os::windows::io::AsHandle;
+    let mut parts = dir_parts.iter();
+    let mut cur_owned = match parts.next() {
+        Some(first) => Some(open_safe_dir(root, first)?),
+        None => None,
+    };
+    if let Some(dir) = cur_owned.as_mut() {
+        for part in parts {
+            *dir = open_safe_dir(dir.as_handle(), part)?;
+        }
+    }
+    before_leaf();
+    let parent = cur_owned.as_ref().map_or(root, AsHandle::as_handle);
+    let leaf = nt_open_component(
+        parent,
+        leaf_units,
+        desired_access,
+        FILE_OPEN_REPARSE_POINT | FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT,
+    )?;
+    let id = validate_leaf_handle(&leaf)?;
+    Ok((leaf, id))
+}
+
+#[cfg(windows)]
+fn open_safe_dir(
+    parent: std::os::windows::io::BorrowedHandle<'_>,
+    part: &[u16],
+) -> Result<std::os::windows::io::OwnedHandle, Open> {
+    use std::os::windows::io::AsHandle;
+    let dir = nt_open_component(
+        parent,
+        part,
+        FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+        FILE_OPEN_REPARSE_POINT | FILE_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT,
+    )?;
+    let info = handle_id(dir.as_handle())?;
+    if info.file_attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)
+        != FILE_ATTRIBUTE_DIRECTORY
+    {
+        return Err(Open::Io(
+            "a Cline transcript traverses a symlink or reparse point".to_owned(),
+        ));
+    }
+    Ok(dir)
+}
+
+#[cfg(windows)]
+pub(super) fn validate_leaf_handle(
+    handle: &std::os::windows::io::OwnedHandle,
+) -> Result<FileId, Open> {
+    use std::os::windows::io::{AsHandle, AsRawHandle};
+    // SAFETY: `handle` owns a live Windows handle for the duration of `GetFileType`.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage -- Win32 GetFileType verifies disk-backed file type before reading
+    let file_type = unsafe { GetFileType(handle.as_raw_handle()) };
+    let id = handle_id(handle.as_handle())?;
+    if file_type != FILE_TYPE_DISK
+        || id.file_attributes
+            & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DEVICE)
+            != 0
+    {
+        return Err(Open::Io(
+            "a Cline transcript is not a regular file".to_owned(),
+        ));
+    }
+    Ok(id)
+}
+
+#[cfg(windows)]
+fn handle_id(handle: std::os::windows::io::BorrowedHandle<'_>) -> Result<FileId, Open> {
+    use std::os::windows::io::AsRawHandle;
+    // SAFETY: `BorrowedHandle` guarantees the handle is valid and open for the call duration.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage -- I/O-safe BorrowedHandle passed to GetFileInformationByHandle
+    unsafe { identity_from_raw_handle_err(handle.as_raw_handle()) }
+}
+
+#[cfg(windows)]
+pub(super) fn nt_open_component(
+    parent: std::os::windows::io::BorrowedHandle<'_>,
+    name_units: &[u16],
+    desired_access: u32,
+    open_options: u32,
+) -> Result<std::os::windows::io::OwnedHandle, Open> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    let byte_len = u16::try_from(name_units.len().saturating_mul(2))
+        .map_err(|_| io_open("component name is too long"))?;
+    let name = UnicodeString {
+        length: byte_len,
+        maximum_length: byte_len,
+        buffer: name_units.as_ptr(),
+    };
+    let oa = ObjectAttributes {
+        length: core::mem::size_of::<ObjectAttributes>() as u32,
+        root_directory: parent.as_raw_handle(),
+        object_name: &raw const name,
+        attributes: OBJ_CASE_INSENSITIVE,
+        security_descriptor: core::ptr::null(),
+        security_quality_of_service: core::ptr::null(),
+    };
+    let mut iosb = IoStatusBlock::default();
+    let mut raw_handle = core::ptr::null_mut();
+    // SAFETY: `raw_handle`, `oa` (referencing live `parent` and `name_units`) and `iosb` are valid for the synchronous `NtOpenFile` syscall.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage -- Win32 NtOpenFile opens one handle-relative component with FILE_OPEN_REPARSE_POINT
+    let status = unsafe {
+        NtOpenFile(
+            &raw mut raw_handle,
+            desired_access,
+            &raw const oa,
+            &raw mut iosb,
+            FILE_SHARE_ALL,
+            open_options,
+        )
+    };
+    if status < 0 {
+        // SAFETY: `status` is a negative NTSTATUS code returned by `NtOpenFile`.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage -- maps NTSTATUS failure code via ntdll RtlNtStatusToDosError
+        let dos = unsafe { RtlNtStatusToDosError(status) };
+        return Err(io_open(io::Error::from_raw_os_error(dos as i32)));
+    }
+    // SAFETY: `NtOpenFile` succeeded (`status >= 0`) and wrote a fresh kernel handle into `raw_handle`.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage -- wraps new NT handle immediately in OwnedHandle RAII
+    Ok(unsafe { OwnedHandle::from_raw_handle(raw_handle) })
 }
 
 #[cfg(windows)]
@@ -535,37 +837,19 @@ pub(super) unsafe fn identity_from_raw_handle(handle: *mut core::ffi::c_void) ->
 }
 
 #[cfg(windows)]
+/// Maps `identity_from_raw_handle` failure on an invalid handle to `Open::Io`.
+///
 /// # Safety
 /// `handle` must be null or a valid open Windows handle for the duration of this call.
 pub(super) unsafe fn identity_from_raw_handle_err(
     handle: *mut core::ffi::c_void,
 ) -> Result<FileId, Open> {
     // SAFETY: Caller guarantees `handle` satisfies `identity_from_raw_handle`'s contract.
-    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage -- delegates to Win32 GetFileInformationByHandle wrapper under caller safety contract
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage -- delegates to Win32 GetFileInformationByHandle wrapper on caller-verified handle
     let Some(id) = (unsafe { identity_from_raw_handle(handle) }) else {
         return Err(io_open(io::Error::last_os_error()));
     };
     Ok(id)
-}
-
-#[cfg(windows)]
-fn handle_id(file: &File) -> Result<FileId, Open> {
-    use std::os::windows::io::AsRawHandle;
-    // SAFETY: `&file` guarantees its raw Windows handle stays valid and open for the call.
-    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage -- `&file` guarantees the raw handle is open for the duration of the Win32 metadata query
-    unsafe { identity_from_raw_handle_err(file.as_raw_handle()) }
-}
-
-#[cfg(windows)]
-fn open_meta_id(path: &Path) -> Result<FileId, Open> {
-    use std::os::windows::fs::OpenOptionsExt;
-    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-    let probe = OpenOptions::new()
-        .access_mode(0)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(path)
-        .map_err(io_open)?;
-    handle_id(&probe)
 }
 
 #[cfg(not(any(unix, windows)))]
