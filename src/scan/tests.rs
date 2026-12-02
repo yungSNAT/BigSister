@@ -473,9 +473,7 @@ fn open_cline_rejects_windows_junction_and_toctou() {
     assert!(unsafe { identity_from_raw_handle(reg_file.as_raw_handle()) }.is_some());
     assert!(validate_leaf_handle(&OwnedHandle::from(reg_file)).is_ok());
 
-    let dir_h = open_anchored_root(&fs::canonicalize(&root).expect("canon"))
-        .ok()
-        .expect("root dir");
+    let dir_h = open_anchored_root(&root).ok().expect("root dir");
     assert!(validate_leaf_handle(&dir_h).is_err());
     let nul = fs::File::open("NUL").expect("open NUL");
     assert!(validate_leaf_handle(&OwnedHandle::from(nul)).is_err());
@@ -587,9 +585,7 @@ fn open_leaf_from_root_stays_anchored_on_mid_walk_junction_swap() {
     use std::ffi::OsStr;
     use std::os::windows::io::AsHandle;
     let (dir, root, outside, race_dir, race_stash) = matching_metadata_race_fixture("win-anc");
-    let root_h = open_anchored_root(&fs::canonicalize(&root).expect("canon"))
-        .ok()
-        .expect("root");
+    let root_h = open_anchored_root(&root).ok().expect("root");
     let dir_u = [validate_nt_component(OsStr::new("race_dir"))
         .ok()
         .expect("dir u16")];
@@ -664,6 +660,58 @@ fn open_cline_mid_walk_swaps_are_rejected() {
         )
         .is_err()
     );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[cfg(windows)]
+#[test]
+fn open_cline_root_pins_handle_and_rejects_root_junction() {
+    let tag = format!("win-root-pin-{}", std::process::id());
+    // nosemgrep: rust.lang.security.temp-dir.temp-dir -- test fixture directory
+    let dir = std::env::temp_dir().join(format!("bigsister-{tag}"));
+    let _ = fs::remove_dir_all(&dir);
+    let root = dir.join("root");
+    let root_stash = dir.join("root-stash");
+    let root_link = dir.join("root-link");
+    let outside = dir.join("outside");
+    fs::create_dir_all(&root).expect("create root");
+    fs::create_dir_all(&outside).expect("create outside");
+    let root_leaf = root.join("leaf.messages.json");
+    let outside_leaf = outside.join("leaf.messages.json");
+    fs::write(&root_leaf, r#"{"messages":[],"src":"in"}"#).expect("write in");
+    fs::write(&outside_leaf, r#"{"messages":[],"src":"out"}"#).expect("write out");
+
+    // A root that already resolves through a Windows junction must be rejected directly.
+    make_junction(&root_link, &outside);
+    let link_res = open_cline_with_hooks(
+        &root_link,
+        &root_link.join("leaf.messages.json"),
+        || {},
+        || {},
+        || {},
+    );
+    assert!(link_res.is_err());
+
+    // Once root is opened directly, swapping the root path to a junction cannot hijack reads.
+    let _restore = JunctionRestore {
+        dir: &root,
+        stash: &root_stash,
+    };
+    let (mut reader, _) = match open_cline_with_hooks(
+        &root,
+        &root_leaf,
+        || swap_dir_to_junction(&root, &root_stash, &outside),
+        || {},
+        || {},
+    ) {
+        Ok(res) => res,
+        Err(_) => panic!("pinned root handle must read original root"),
+    };
+    let mut content = String::new();
+    reader.read_to_string(&mut content).expect("read");
+    assert_eq!(content, r#"{"messages":[],"src":"in"}"#);
+    drop(reader);
+    drop(_restore);
     let _ = fs::remove_dir_all(&dir);
 }
 

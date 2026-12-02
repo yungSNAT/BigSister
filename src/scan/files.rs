@@ -587,6 +587,10 @@ unsafe extern "system" {
     fn RtlNtStatusToDosError(status: i32) -> u32;
 }
 
+/// Opens a Cline transcript relative to `root` without following symlinks or junctions.
+/// `root` itself is opened once directly with `FILE_FLAG_OPEN_REPARSE_POINT` and pinned
+/// as an `OwnedHandle` across all three anchored walks (removing any canonicalize-to-open
+/// TOCTOU gap); caller-configured ancestors of `root` are trusted, matching Unix `resolve_contained`.
 #[cfg(windows)]
 pub(super) fn open_cline_with_hooks(
     root: &Path,
@@ -596,14 +600,13 @@ pub(super) fn open_cline_with_hooks(
     after_open: impl FnOnce(),
 ) -> Result<(Box<dyn BufRead>, Option<Timestamp>), Open> {
     use std::os::windows::io::AsHandle;
-    let canon_root = fs::canonicalize(root).map_err(io_open)?;
     let (raw_dirs, raw_leaf) = split_relative_parts(root, path)?;
     let dir_units = raw_dirs
         .into_iter()
         .map(validate_nt_component)
         .collect::<Result<Vec<_>, _>>()?;
     let leaf_units = validate_nt_component(raw_leaf)?;
-    let root_handle = open_anchored_root(&canon_root)?;
+    let root_handle = open_anchored_root(root)?;
     let pre_id = {
         let (pre_leaf, id) = open_leaf_from_root(
             root_handle.as_handle(),
@@ -658,15 +661,13 @@ pub(super) fn validate_nt_component(comp: &std::ffi::OsStr) -> Result<Vec<u16>, 
 }
 
 #[cfg(windows)]
-pub(super) fn open_anchored_root(
-    canon_root: &Path,
-) -> Result<std::os::windows::io::OwnedHandle, Open> {
+pub(super) fn open_anchored_root(root: &Path) -> Result<std::os::windows::io::OwnedHandle, Open> {
     use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::io::{AsHandle, OwnedHandle};
     let dir = OpenOptions::new()
         .access_mode(FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(canon_root)
+        .open(root)
         .map_err(io_open)?;
     let owned = OwnedHandle::from(dir);
     let info = handle_id(owned.as_handle())?;
