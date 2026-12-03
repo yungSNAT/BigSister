@@ -1,0 +1,31 @@
+# BigSister
+
+> A free command-line tool that shows developers where a coding agent's tokens and checks go,
+> from the transcripts the agent already saves. It reads Claude Code, Codex, pi, OpenCode,
+> Gemini CLI, Qwen Code, Antigravity and Cline sessions, plus OTLP/JSON trace files from other
+> agents. It prints names, paths, counts, sizes and times, never message text, tool inputs or
+> tool outputs, and makes no network call unless you pass `--prices-update`.
+
+Version 0.2.1, under Apache-2.0. Each release carries 6 prebuilt executables for Linux (x86_64
+and aarch64), macOS (x86_64 and aarch64) and Windows (x86_64 and aarch64), with `SHA256SUMS`,
+SPDX SBOMs and signed build provenance. To build instead, use Rust 1.99 or later. Start with
+`bigsister all`.
+
+## Start
+
+- [README](https://github.com/yungSNAT/BigSister#readme): what it reports and how to read the agents' transcripts.
+- [Install](https://github.com/yungSNAT/BigSister#install): release executables, the verifying installer and building from source.
+- [Use](https://github.com/yungSNAT/BigSister#use): each subcommand and the measures it reports.
+- [Privacy](https://github.com/yungSNAT/BigSister#privacy): what the output holds and the one optional network request.
+- [Limits](https://github.com/yungSNAT/BigSister#limits): transcript formats it reads and what it does not measure.
+
+## Docs
+
+- [Design](https://github.com/yungSNAT/BigSister/blob/main/docs/DESIGN.md): the detectors and how they work.
+- [RELEASE_NOTES.md](https://github.com/yungSNAT/BigSister/blob/main/RELEASE_NOTES.md): what changed between releases.
+- [SECURITY.md](https://github.com/yungSNAT/BigSister/blob/main/SECURITY.md): how to report a vulnerability.
+- [NOTICE](https://github.com/yungSNAT/BigSister/blob/main/NOTICE): attribution to keep if you redistribute or build on it.
+
+## Related
+
+- [yungSNAT](https://github.com/yungSNAT): other yungSNAT tools.

@@ -16,7 +16,7 @@
 
 </div>
 
-`bigsister` reads the transcripts that Claude Code, Codex, [pi](https://github.com/earendil-works/pi), [OpenCode](https://github.com/anomalyco/opencode), [Gemini CLI](https://github.com/google-gemini/gemini-cli), [Qwen Code](https://github.com/QwenLM/qwen-code), Antigravity and [Cline](https://github.com/cline/cline) save on your machine and reports where tokens and checks are wasted, from context loaded before the first reply to slow hooks; the table under [Use](#use) lists each measure. For any other agent that records OpenTelemetry GenAI spans, it reads the OTLP/JSON trace files in a folder you name (`--otlp-root`) for cost by model and tool errors.
+`bigsister` is a free command-line tool that shows developers where a coding agent's tokens and checks go, from the transcripts the agent already saves. It reads the transcripts that Claude Code, Codex, [pi](https://github.com/earendil-works/pi), [OpenCode](https://github.com/anomalyco/opencode), [Gemini CLI](https://github.com/google-gemini/gemini-cli), [Qwen Code](https://github.com/QwenLM/qwen-code), Antigravity and [Cline](https://github.com/cline/cline) save on your machine and reports where they are wasted, from context loaded before the first reply to slow hooks; the table under [Use](#use) lists each measure. For any other agent that records OpenTelemetry GenAI spans, it reads the OTLP/JSON trace files in a folder you name (`--otlp-root`) for cost by model and tool errors.
 
 It prints names, paths, counts, sizes and times, as listed under [Privacy](#privacy). It never prints message text, tool inputs or tool outputs, and it makes no network call unless you pass `--prices-update`.
 
