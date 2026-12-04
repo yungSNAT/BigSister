@@ -33,6 +33,22 @@ fn split_marks_only_single_pipes() {
 }
 
 #[test]
+fn an_unquoted_newline_separates_commands_and_a_quoted_one_does_not() {
+    assert_eq!(
+        segments("echo ok\nrm -rf x"),
+        vec![vec!["echo", "ok"], vec!["rm", "-rf", "x"]]
+    );
+    assert_eq!(
+        segments("echo 'a\nrm -rf x'"),
+        vec![vec!["echo", "a\nrm -rf x"]]
+    );
+    assert_eq!(
+        segments("echo \"a\nb\" && ls"),
+        vec![vec!["echo", "a\nb"], vec!["ls"]]
+    );
+}
+
+#[test]
 fn heredoc_bodies_are_not_commands() {
     let cmd = "git commit -F - <<'EOF'\nMore notes here\ncargo test | tail\nEOF\ncat a.md";
     assert_eq!(
