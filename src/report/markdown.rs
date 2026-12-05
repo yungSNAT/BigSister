@@ -2,8 +2,6 @@
 
 use std::fmt::Write as _;
 
-use serde_json::Value;
-
 use super::{Meta, NOTHING_SCANNED, Section, Table, cell, local, run_lines, text_cell};
 
 /// Backslash-escapes every ASCII punctuation character, which CommonMark reads as the
@@ -70,17 +68,10 @@ fn markdown_table(out: &mut String, t: &Table) {
         .iter()
         .map(|c| md_escape(&c.replace('_', " ")))
         .collect();
-    let rule = (0..t.columns.len())
-        .map(|i| {
-            if t.rows
-                .iter()
-                .any(|r| r.get(i).is_some_and(Value::is_number))
-            {
-                "---:".to_owned()
-            } else {
-                "---".to_owned()
-            }
-        })
+    let rule = t
+        .numeric()
+        .into_iter()
+        .map(|n| if n { "---:" } else { "---" }.to_owned())
         .collect();
     let _ = writeln!(out, "{}\n{}", row(head), row(rule));
     for r in &t.rows {
@@ -104,7 +95,7 @@ fn markdown_table(out: &mut String, t: &Table) {
 #[cfg(test)]
 mod tests {
     use jiff::Timestamp;
-    use serde_json::json;
+    use serde_json::{Value, json};
 
     use super::*;
 

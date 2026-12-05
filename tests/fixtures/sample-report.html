@@ -1,0 +1,512 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'sha256-zv2twOUZz0iRknngazrHUwGneDJhkJ1dPXOpuPFuI2Q='">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>bigsister VERSION: records since 2026-11-01 00:00 +00:00</title>
+<style>:root { color-scheme: light dark; --fg: #000; --bg: #e5e4e2; --accent: #23297a; --head: #23297a; --rule: #66023c; }
+@media (prefers-color-scheme: dark) { :root { --fg: #e5e4e2; --bg: #000; --accent: #ffd32a; --head: #66023c; --rule: #990024; } }
+body { margin: 0; color: var(--fg); background: var(--bg); font: 15px/1.5 system-ui, sans-serif; }
+main { max-width: 90rem; margin: 0 auto; padding: 1rem; }
+h1, h2, caption { color: var(--accent); }
+caption { padding: 0.5rem 0; font-weight: bold; text-align: left; }
+table { margin-bottom: 1rem; border-collapse: collapse; }
+th, td { padding: 0.25rem 0.5rem; border: 1px solid var(--rule); text-align: left; vertical-align: top; }
+th { color: #e5e4e2; background: var(--head); }
+.num { text-align: right; font-variant-numeric: tabular-nums; }
+.sub { margin-left: 1.5rem; list-style: circle; }
+.warn { padding-left: 0.5rem; border-left: 4px solid var(--rule); font-weight: bold; }
+</style>
+</head>
+<body>
+<main>
+<h1>bigsister VERSION: records since 2026-11-01 00:00 +00:00</h1>
+<ul>
+<li>claude: 6 files under (bundled sample) (unreadable files or folders: 0, lines skipped: 1, compressed files skipped: 0)</li>
+<li>codex: 2 files under (bundled sample) (unreadable files or folders: 0, lines skipped: 0, compressed files skipped: 0)</li>
+<li>pi: 2 files under (bundled sample) (unreadable files or folders: 0, lines skipped: 0, compressed files skipped: 0)</li>
+</ul>
+<section>
+<h2>ranked: the largest estimated costs across sections</h2>
+<ul>
+<li>usd basis: bundled</li>
+</ul>
+<table>
+<caption>Most dollars first</caption>
+<thead>
+<tr><th scope="col">section</th><th scope="col">finding</th><th scope="col" class="num">waste tokens est</th><th scope="col" class="num">waste usd est</th><th scope="col" class="num">unpriced tokens est</th></tr>
+</thead>
+<tbody>
+<tr><td>polls</td><td>output of commands run again with no edit since</td><td class="num">1010</td><td class="num">0.01</td><td class="num">10</td></tr>
+<tr><td>rereads</td><td>files read again after a compaction</td><td class="num">1009</td><td class="num">0.01</td><td class="num">9</td></tr>
+<tr><td>schemas</td><td>tool schemas loaded in sessions that never called them</td><td class="num">27</td><td class="num">0.00</td><td class="num">7</td></tr>
+</tbody>
+</table>
+<p>Note: Each figure sums one section&#39;s table before --limit cuts it, row by row as the table shows it: its token estimates (the characters a model read, divided by 4 and rounded up in each row) and its dollars (each at that model&#39;s input price, or at the --usd-per-mtok rate, rounded to cents in each row), so a figure can differ from an unrounded total by up to a token and half a cent a row. The figures share that basis, so they rank against each other, but they can overlap (a command&#39;s output can be both a poll and a re-read), so do not add them up. Unpriced tokens est are unpriced as each section&#39;s note defines them. A figure with no tokens, as when --agent leaves out its section&#39;s agents, is left out, so fewer than 4 rows can show. Cache rebuilds (cache) and model choice (models) are priced on other bases and are left out. Figures cover the report window, not a month. An illustration, not a bill.</p>
+</section>
+<section>
+<h2>startup: loaded before the first non-synthetic reply of each main session (Claude)</h2>
+<ul>
+<li>sessions: 1</li>
+<li>entry points: claude-desktop 1</li>
+<li>median total chars: 230</li>
+<li>sessions with request tokens: 1</li>
+<li>median first request tokens: 4312</li>
+</ul>
+<table>
+<caption>By source</caption>
+<thead>
+<tr><th scope="col">piece</th><th scope="col" class="num">sessions</th><th scope="col" class="num">median chars</th><th scope="col" class="num">max chars</th></tr>
+</thead>
+<tbody>
+<tr><td>tool schemas (loaded)</td><td class="num">1</td><td class="num">121</td><td class="num">121</td></tr>
+<tr><td>skill listing</td><td class="num">1</td><td class="num">30</td><td class="num">30</td></tr>
+<tr><td>file: C:/Users/tester/.claude/CLAUDE.md</td><td class="num">1</td><td class="num">25</td><td class="num">25</td></tr>
+<tr><td>deferred tool names</td><td class="num">1</td><td class="num">19</td><td class="num">19</td></tr>
+<tr><td>hook: hub-digest.js</td><td class="num">1</td><td class="num">19</td><td class="num">19</td></tr>
+<tr><td>mcp instructions: firecrawl</td><td class="num">1</td><td class="num">16</td><td class="num">16</td></tr>
+</tbody>
+</table>
+<p>Note: Only sessions whose first attachment, request or reply falls in the window are measured.</p>
+<p>Note: First request tokens are the input tokens Claude Code recorded for the first reply, cached or not, over the sessions with request tokens; characters by source are not tokens.</p>
+</section>
+<section>
+<h2>context: what each request&#39;s input held, rebuilt from Claude Code&#39;s request log (Claude)</h2>
+<ul>
+<li>requests rebuilt: 3</li>
+<li>requests not rebuilt: 1</li>
+<li>requests partly rebuilt: 1</li>
+<li>requests with tokens: 3</li>
+<li>messages not found: 1</li>
+<li>median input tokens: 1010</li>
+</ul>
+<table>
+<caption>By part</caption>
+<thead>
+<tr><th scope="col">part</th><th scope="col" class="num">requests</th><th scope="col" class="num">median chars</th><th scope="col" class="num">max chars</th><th scope="col" class="num">share of chars</th><th scope="col" class="num">est input tokens</th></tr>
+</thead>
+<tbody>
+<tr><td>system prompt</td><td class="num">3</td><td class="num">37</td><td class="num">37</td><td class="num">0.06</td><td class="num">175</td></tr>
+<tr><td>built-in tools</td><td class="num">3</td><td class="num">79</td><td class="num">79</td><td class="num">0.16</td><td class="num">473</td></tr>
+<tr><td>MCP tools</td><td class="num">2</td><td class="num">263</td><td class="num">263</td><td class="num">0.36</td><td class="num">902</td></tr>
+<tr><td>system messages</td><td class="num">2</td><td class="num">20</td><td class="num">20</td><td class="num">0.03</td><td class="num">69</td></tr>
+<tr><td>reminders</td><td class="num">2</td><td class="num">58</td><td class="num">58</td><td class="num">0.08</td><td class="num">199</td></tr>
+<tr><td>tool results</td><td class="num">1</td><td class="num">0</td><td class="num">78</td><td class="num">0.05</td><td class="num">117</td></tr>
+<tr><td>tool calls</td><td class="num">1</td><td class="num">0</td><td class="num">88</td><td class="num">0.06</td><td class="num">132</td></tr>
+<tr><td>thinking</td><td class="num">1</td><td class="num">0</td><td class="num">32</td><td class="num">0.02</td><td class="num">48</td></tr>
+<tr><td>text</td><td class="num">3</td><td class="num">66</td><td class="num">66</td><td class="num">0.1</td><td class="num">275</td></tr>
+<tr><td>other blocks</td><td class="num">1</td><td class="num">0</td><td class="num">90</td><td class="num">0.06</td><td class="num">135</td></tr>
+</tbody>
+</table>
+<table>
+<caption>By MCP server</caption>
+<thead>
+<tr><th scope="col">server</th><th scope="col" class="num">requests</th><th scope="col" class="num">median chars</th><th scope="col" class="num">max chars</th><th scope="col" class="num">est input tokens</th></tr>
+</thead>
+<tbody>
+<tr><td>browser</td><td class="num">2</td><td class="num">181</td><td class="num">181</td><td class="num">621</td></tr>
+<tr><td>notes</td><td class="num">2</td><td class="num">82</td><td class="num">82</td><td class="num">281</td></tr>
+</tbody>
+</table>
+<table>
+<caption>Largest requests by recorded input tokens, with each part&#39;s est input tokens</caption>
+<thead>
+<tr><th scope="col">time</th><th scope="col">scope</th><th scope="col">model</th><th scope="col" class="num">input tokens</th><th scope="col" class="num">messages</th><th scope="col" class="num">system prompt</th><th scope="col" class="num">built in tools</th><th scope="col" class="num">mcp tools</th><th scope="col" class="num">system messages</th><th scope="col" class="num">reminders</th><th scope="col" class="num">tool results</th><th scope="col" class="num">tool calls</th><th scope="col" class="num">thinking</th><th scope="col" class="num">text</th><th scope="col" class="num">other blocks</th></tr>
+</thead>
+<tbody>
+<tr><td>2026-11-08T01:04:00+00:00</td><td>main</td><td>claude-opus-5-5</td><td class="num">1215</td><td class="num">5</td><td class="num">55</td><td class="num">118</td><td class="num">394</td><td class="num">30</td><td class="num">87</td><td class="num">117</td><td class="num">132</td><td class="num">48</td><td class="num">99</td><td class="num">135</td></tr>
+<tr><td>2026-11-08T01:01:00+00:00</td><td>main</td><td>claude-opus-5-5</td><td class="num">1010</td><td class="num">3</td><td class="num">71</td><td class="num">153</td><td class="num">508</td><td class="num">39</td><td class="num">112</td><td class="num">0</td><td class="num">0</td><td class="num">0</td><td class="num">127</td><td class="num">0</td></tr>
+<tr><td>2026-11-08T01:11:00+00:00</td><td>subagent</td><td>claude-haiku-5-5</td><td class="num">300</td><td class="num">1</td><td class="num">49</td><td class="num">202</td><td class="num">0</td><td class="num">0</td><td class="num">0</td><td class="num">0</td><td class="num">0</td><td class="num">0</td><td class="num">49</td><td class="num">0</td></tr>
+</tbody>
+</table>
+<p>Note: Requests come from the request log Claude Code writes in its transcripts (api-request, api-request-shape and api-request-blob records); a transcript without one adds none.</p>
+<p>Note: Characters: text blocks count their text, thinking blocks their thinking text, other blocks and loaded tool schemas their compact JSON; reminders are user text blocks starting &lt;system-reminder&gt;.</p>
+<p>Note: est input tokens split each request&#39;s recorded input tokens (uncached, cache writes and cache reads, from the first reply that names the request) across its parts by their share of its characters, by largest remainder so that they add up to its input tokens, and the MCP tools&#39; across their servers; they are estimates, as tokens per character differ between parts.</p>
+<p>Note: Medians by part are over every rebuilt request, a request without the part counting 0; by MCP server, over the requests that loaded its tools.</p>
+<p>Note: A request not rebuilt names a base request or shape its transcript does not hold, or has a base, keep or tail field it cannot read. A request partly rebuilt lists a message not found: one that no request blob, user record, run of consecutive user records or reply in its transcript matches, counted once a transcript. Neither counts in any table.</p>
+</section>
+<section>
+<h2>schemas: tool schemas loaded against tools called, and skills listed against skills used (Claude)</h2>
+<ul>
+<li>main sessions: 1</li>
+<li>subagent sessions: 2</li>
+<li>skill listings skipped: 1</li>
+<li>skill calls skipped: 0</li>
+<li>usd basis: bundled</li>
+</ul>
+<table>
+<caption>By tool or MCP server, most idle characters first</caption>
+<thead>
+<tr><th scope="col">scope</th><th scope="col">tool</th><th scope="col" class="num">tools</th><th scope="col" class="num">sessions loaded</th><th scope="col" class="num">sessions called</th><th scope="col" class="num">calls</th><th scope="col" class="num">median chars</th><th scope="col" class="num">idle chars</th><th scope="col" class="num">idle tokens est</th><th scope="col" class="num">idle usd est</th><th scope="col" class="num">unpriced tokens est</th></tr>
+</thead>
+<tbody>
+<tr><td>subagent</td><td>Bash</td><td class="num">1</td><td class="num">2</td><td class="num">1</td><td class="num">2</td><td class="num">15</td><td class="num">79</td><td class="num">20</td><td class="num">0.00</td><td class="num">0</td></tr>
+<tr><td>main</td><td>mcp__unused__*</td><td class="num">1</td><td class="num">1</td><td class="num">0</td><td class="num">0</td><td class="num">28</td><td class="num">28</td><td class="num">7</td><td class="num">0.00</td><td class="num">7</td></tr>
+<tr><td>main</td><td>Bash</td><td class="num">1</td><td class="num">1</td><td class="num">1</td><td class="num">12</td><td class="num">15</td><td class="num">0</td><td class="num">0</td><td class="num">0.00</td><td class="num">0</td></tr>
+<tr><td>main</td><td>Read</td><td class="num">1</td><td class="num">1</td><td class="num">1</td><td class="num">3</td><td class="num">15</td><td class="num">0</td><td class="num">0</td><td class="num">0.00</td><td class="num">0</td></tr>
+<tr><td>main</td><td>mcp__browser__*</td><td class="num">2</td><td class="num">1</td><td class="num">1</td><td class="num">1</td><td class="num">63</td><td class="num">0</td><td class="num">0</td><td class="num">0.00</td><td class="num">0</td></tr>
+</tbody>
+</table>
+<table>
+<caption>By skill, most idle characters first</caption>
+<thead>
+<tr><th scope="col">scope</th><th scope="col">skill</th><th scope="col">sessions listed</th><th scope="col">sessions used</th><th scope="col">uses</th><th scope="col">median chars</th><th scope="col">idle chars</th><th scope="col">idle tokens est</th><th scope="col">idle usd est</th><th scope="col">unpriced tokens est</th></tr>
+</thead>
+<tbody>
+</tbody>
+</table>
+<p>Note: Idle characters are schema characters loaded in sessions that never called the tool.</p>
+<p>Note: A skill is listed when a skill listing in the window names it, which costs its listing characters: its line and the lines after it up to the next skill&#39;s, each with a newline. It is used when a Skill call names it or a slash command runs it. Its idle characters are those listed in sessions that never used it. A listing without a names array and a Skill call without a string skill are counted as skipped.</p>
+<p>Note: Token estimates (tokens est) divide each row&#39;s characters by 4, rounded up, so rows need not add up to a total; the model&#39;s own count differs.</p>
+<p>Note: Idle characters, of schemas and skills alike, are priced at the model of the session&#39;s replies, and stay unpriced when its replies&#39; models differ in price.</p>
+<p>Note: Dollars (usd est) price the characters of each estimate, divided by 4, once as uncached input at the published price of the model whose reply read them, from prices bundled with this release and read on 1 December 2026: an illustration, not a bill. Cached re-sends cost less and text kept in context costs again in later turns. Unpriced tokens est are those read by a model without a bundled price, by a model priced by prompt size whose prompt size is not recorded, or by no reply, and add no dollars.</p>
+<p>Note: Tools sent with defer_loading are not counted as loaded, and a tool only ever sent that way gets no row.</p>
+</section>
+<section>
+<h2>pipes: test runs piped into tail or head (Claude, OpenCode and Cline Bash, Codex commands, pi bash and powershell, Gemini and Qwen shell)</h2>
+<ul>
+<li>test runs: 6</li>
+<li>piped into tail or head: 6</li>
+<li>over ssh not judged: 1</li>
+<li>guarded with pipefail or pipestatus: 1</li>
+<li>unguarded: 4</li>
+<li>unguarded results found: 3</li>
+<li>unguarded reported success: 3</li>
+<li>showed a failure but reported success: 2</li>
+<li>showed no pass or fail line: 0</li>
+<li>codex outputs not paired: 0</li>
+</ul>
+<table>
+<caption>By agent</caption>
+<thead>
+<tr><th scope="col">agent</th><th scope="col" class="num">test runs</th><th scope="col" class="num">piped into tail or head</th><th scope="col" class="num">over ssh not judged</th><th scope="col" class="num">guarded with pipefail or pipestatus</th><th scope="col" class="num">unguarded</th><th scope="col" class="num">unguarded results found</th><th scope="col" class="num">unguarded reported success</th><th scope="col" class="num">showed a failure but reported success</th><th scope="col" class="num">showed no pass or fail line</th></tr>
+</thead>
+<tbody>
+<tr><td>claude</td><td class="num">5</td><td class="num">5</td><td class="num">1</td><td class="num">1</td><td class="num">3</td><td class="num">2</td><td class="num">2</td><td class="num">1</td><td class="num">0</td></tr>
+<tr><td>pi</td><td class="num">1</td><td class="num">1</td><td class="num">0</td><td class="num">0</td><td class="num">1</td><td class="num">1</td><td class="num">1</td><td class="num">1</td><td class="num">0</td></tr>
+</tbody>
+</table>
+<p>Note: An unguarded pipe reports tail&#39;s or head&#39;s exit status, not the test runner&#39;s.</p>
+<p>Note: Fix: set -o pipefail before the pipe, or keep the runner&#39;s own exit status.</p>
+<p>Note: A Codex command&#39;s result is the CommandExecution record Codex wrote as it ended, tied to the command by its text; a command no record ties takes the result its exec cell printed in its place only when the cell printed one result per command and has one command, Codex wrote no such record whilst the cell ran, or it is the one command left untied and each tied command&#39;s result is printed whole in its own place. Codex outputs not paired counts the calls with an unguarded test run whose results could not all be paired: a function_call, whose output is not read, or an exec cell that had no call id, whose call id another exec cell in the session had, whose output never came or with a command neither tied nor paired. Codex may run PowerShell, where pipefail does not apply; a failure shown whilst the exit code was 0 is hidden there too.</p>
+</section>
+<section>
+<h2>polls: commands repeated exactly within a session</h2>
+<ul>
+<li>codex outputs not paired: 7</li>
+<li>codex commands not paired: 7</li>
+<li>truncated outputs: 0</li>
+<li>truncation reruns: 0</li>
+<li>usd basis: bundled</li>
+</ul>
+<table>
+<caption>By agent and scope</caption>
+<thead>
+<tr><th scope="col">agent</th><th scope="col">scope</th><th scope="col" class="num">commands</th><th scope="col" class="num">polls</th><th scope="col" class="num">polls after failure</th><th scope="col" class="num">poll chars</th><th scope="col" class="num">poll tokens est</th><th scope="col" class="num">poll usd est</th><th scope="col" class="num">unpriced tokens est</th><th scope="col" class="num">reruns after edit</th></tr>
+</thead>
+<tbody>
+<tr><td>claude</td><td>main</td><td class="num">20</td><td class="num">3</td><td class="num">2</td><td class="num">37</td><td class="num">10</td><td class="num">0.00</td><td class="num">10</td><td class="num">1</td></tr>
+<tr><td>claude</td><td>subagent</td><td class="num">2</td><td class="num">1</td><td class="num">0</td><td class="num">0</td><td class="num">0</td><td class="num">0.00</td><td class="num">0</td><td class="num">0</td></tr>
+<tr><td>codex</td><td>main</td><td class="num">5</td><td class="num">1</td><td class="num">0</td><td class="num">0</td><td class="num">0</td><td class="num">0.00</td><td class="num">0</td><td class="num">1</td></tr>
+<tr><td>codex</td><td>subagent</td><td class="num">2</td><td class="num">1</td><td class="num">0</td><td class="num">0</td><td class="num">0</td><td class="num">0.00</td><td class="num">0</td><td class="num">0</td></tr>
+<tr><td>pi</td><td>main</td><td class="num">4</td><td class="num">1</td><td class="num">0</td><td class="num">4000</td><td class="num">1000</td><td class="num">0.01</td><td class="num">0</td><td class="num">1</td></tr>
+</tbody>
+</table>
+<table>
+<caption>By verb class, most polls first</caption>
+<thead>
+<tr><th scope="col">agent</th><th scope="col">verb</th><th scope="col" class="num">polls</th><th scope="col" class="num">polls after failure</th><th scope="col" class="num">poll chars</th><th scope="col" class="num">poll tokens est</th><th scope="col" class="num">poll usd est</th><th scope="col" class="num">unpriced tokens est</th><th scope="col" class="num">reruns after edit</th></tr>
+</thead>
+<tbody>
+<tr><td>claude</td><td>agent-heavy</td><td class="num">2</td><td class="num">1</td><td class="num">37</td><td class="num">10</td><td class="num">0.00</td><td class="num">10</td><td class="num">0</td></tr>
+<tr><td>claude</td><td>git</td><td class="num">2</td><td class="num">1</td><td class="num">0</td><td class="num">0</td><td class="num">0.00</td><td class="num">0</td><td class="num">0</td></tr>
+<tr><td>codex</td><td>git</td><td class="num">1</td><td class="num">0</td><td class="num">0</td><td class="num">0</td><td class="num">0.00</td><td class="num">0</td><td class="num">1</td></tr>
+<tr><td>codex</td><td>ssh agent-heavy</td><td class="num">1</td><td class="num">0</td><td class="num">0</td><td class="num">0</td><td class="num">0.00</td><td class="num">0</td><td class="num">0</td></tr>
+<tr><td>pi</td><td>git</td><td class="num">1</td><td class="num">0</td><td class="num">4000</td><td class="num">1000</td><td class="num">0.01</td><td class="num">0</td><td class="num">1</td></tr>
+<tr><td>claude</td><td>cargo</td><td class="num">0</td><td class="num">0</td><td class="num">0</td><td class="num">0</td><td class="num">0.00</td><td class="num">0</td><td class="num">1</td></tr>
+</tbody>
+</table>
+<table>
+<caption>Command results by verb class, largest first</caption>
+<thead>
+<tr><th scope="col">agent</th><th scope="col">verb</th><th scope="col" class="num">commands</th><th scope="col" class="num">results</th><th scope="col" class="num">result chars</th><th scope="col" class="num">result tokens est</th><th scope="col" class="num">result usd est</th><th scope="col" class="num">unpriced tokens est</th></tr>
+</thead>
+<tbody>
+<tr><td>pi</td><td>git</td><td class="num">3</td><td class="num">3</td><td class="num">4080</td><td class="num">1020</td><td class="num">0.01</td><td class="num">0</td></tr>
+<tr><td>claude</td><td>echo</td><td class="num">5</td><td class="num">5</td><td class="num">100</td><td class="num">25</td><td class="num">0.00</td><td class="num">5</td></tr>
+<tr><td>claude</td><td>cargo</td><td class="num">3</td><td class="num">1</td><td class="num">71</td><td class="num">18</td><td class="num">0.00</td><td class="num">18</td></tr>
+<tr><td>claude</td><td>agent-heavy</td><td class="num">3</td><td class="num">3</td><td class="num">64</td><td class="num">16</td><td class="num">0.00</td><td class="num">16</td></tr>
+<tr><td>pi</td><td>cargo</td><td class="num">1</td><td class="num">1</td><td class="num">57</td><td class="num">15</td><td class="num">0.00</td><td class="num">0</td></tr>
+<tr><td>claude</td><td>pytest</td><td class="num">1</td><td class="num">1</td><td class="num">30</td><td class="num">8</td><td class="num">0.00</td><td class="num">8</td></tr>
+<tr><td>claude</td><td>ls</td><td class="num">1</td><td class="num">1</td><td class="num">19</td><td class="num">5</td><td class="num">0.00</td><td class="num">0</td></tr>
+<tr><td>claude</td><td>tail</td><td class="num">1</td><td class="num">1</td><td class="num">13</td><td class="num">4</td><td class="num">0.00</td><td class="num">4</td></tr>
+<tr><td>claude</td><td>cat</td><td class="num">1</td><td class="num">0</td><td class="num">0</td><td class="num">0</td><td class="num">0.00</td><td class="num">0</td></tr>
+<tr><td>claude</td><td>git</td><td class="num">4</td><td class="num">0</td><td class="num">0</td><td class="num">0</td><td class="num">0.00</td><td class="num">0</td></tr>
+<tr><td>claude</td><td>head</td><td class="num">1</td><td class="num">0</td><td class="num">0</td><td class="num">0</td><td class="num">0.00</td><td class="num">0</td></tr>
+<tr><td>claude</td><td>set</td><td class="num">1</td><td class="num">0</td><td class="num">0</td><td class="num">0</td><td class="num">0.00</td><td class="num">0</td></tr>
+<tr><td>claude</td><td>ssh cargo</td><td class="num">1</td><td class="num">0</td><td class="num">0</td><td class="num">0</td><td class="num">0.00</td><td class="num">0</td></tr>
+<tr><td>codex</td><td>cat</td><td class="num">1</td><td class="num">0</td><td class="num">0</td><td class="num">0</td><td class="num">0.00</td><td class="num">0</td></tr>
+<tr><td>codex</td><td>get-content</td><td class="num">1</td><td class="num">0</td><td class="num">0</td><td class="num">0</td><td class="num">0.00</td><td class="num">0</td></tr>
+<tr><td>codex</td><td>git</td><td class="num">3</td><td class="num">0</td><td class="num">0</td><td class="num">0</td><td class="num">0.00</td><td class="num">0</td></tr>
+<tr><td>codex</td><td>ssh agent-heavy</td><td class="num">2</td><td class="num">0</td><td class="num">0</td><td class="num">0</td><td class="num">0.00</td><td class="num">0</td></tr>
+</tbody>
+</table>
+<table>
+<caption>Truncation-triggered command re-runs</caption>
+<thead>
+<tr><th scope="col">agent</th><th scope="col">verb</th><th scope="col">truncated outputs</th><th scope="col">truncation reruns</th><th scope="col">rerun chars</th><th scope="col">rerun tokens est</th><th scope="col">rerun usd est</th><th scope="col">unpriced tokens est</th></tr>
+</thead>
+<tbody>
+</tbody>
+</table>
+<p>Note: A poll repeats a command with no file edit since its last run; a rerun follows an edit.</p>
+<p>Note: Edits made through shell commands are not seen, so some polls may be reruns.</p>
+<p>Note: Command results count every non-blank command in the window by verb class, polled or not: results are those read, and result chars their characters of text, for Codex only what the exec cell printed of them, which is what reached the model.</p>
+<p>Note: Polls after failure repeat a command whose previous run&#39;s result was read before the repeat and marked as an error, which a hook&#39;s denial also is; poll chars are the characters of text in polls&#39; results, for Codex only of what the exec cell printed of them. A Codex command&#39;s result is the CommandExecution record Codex wrote as it ended, tied to the command by its text; a command no record ties takes the result its exec cell printed in its place only when the cell printed one result per command and has one command, Codex wrote no such record whilst the cell ran, or it is the one command left untied and each tied command&#39;s result is printed whole in its own place; Codex marks a failure by a non-zero exit code. Codex outputs not paired counts the calls in the window whose results could not all be paired: a function_call, whose output is not read, or an exec cell that had no call id, whose call id another exec cell in the session had, whose output never came or with a command neither tied nor paired. Codex commands not paired counts those commands, whose results were not judged.</p>
+<p>Note: Truncation-triggered command re-runs count identical shell commands executed again within 2 turns of a truncated or stashed tool output (structured truncated/stashed/persistedOutputPath fields or bounded output markers such as persisted-output, output too long, omitted/truncated counts, saved/stashed notices or recall hints).</p>
+<p>Note: Token estimates (tokens est) divide each row&#39;s characters by 4, rounded up, so rows need not add up to a total; the model&#39;s own count differs.</p>
+<p>Note: Dollars (usd est) price the characters of each estimate, divided by 4, once as uncached input at the published price of the model whose reply read them, from prices bundled with this release and read on 1 December 2026: an illustration, not a bill. Cached re-sends cost less and text kept in context costs again in later turns. Unpriced tokens est are those read by a model without a bundled price, by a model priced by prompt size whose prompt size is not recorded, or by no reply, and add no dollars.</p>
+</section>
+<section>
+<h2>rereads: files read again after a context compaction</h2>
+<ul>
+<li>codex outputs not paired: 1</li>
+<li>compactions measured: 0</li>
+<li>extreme loss compactions: 0</li>
+<li>compaction thrashing passes: 0</li>
+<li>post compaction churn rereads: 1</li>
+<li>post compaction churn reedits: 0</li>
+<li>post compaction revert cycles: 0</li>
+<li>usd basis: bundled</li>
+</ul>
+<table>
+<caption>By agent and scope</caption>
+<thead>
+<tr><th scope="col">agent</th><th scope="col">scope</th><th scope="col" class="num">sessions compacted</th><th scope="col" class="num">compactions</th><th scope="col" class="num">reads</th><th scope="col" class="num">rereads</th><th scope="col" class="num">reread chars</th><th scope="col" class="num">reread tokens est</th><th scope="col" class="num">reread usd est</th><th scope="col" class="num">unpriced tokens est</th><th scope="col" class="num">rereads per compaction</th><th scope="col" class="num">reread share</th></tr>
+</thead>
+<tbody>
+<tr><td>claude</td><td>main</td><td class="num">1</td><td class="num">1</td><td class="num">8</td><td class="num">2</td><td class="num">33</td><td class="num">9</td><td class="num">0.00</td><td class="num">9</td><td class="num">2.0</td><td class="num">0.25</td></tr>
+<tr><td>codex</td><td>main</td><td class="num">1</td><td class="num">1</td><td class="num">3</td><td class="num">1</td><td class="num">0</td><td class="num">0</td><td class="num">0.00</td><td class="num">0</td><td class="num">1.0</td><td class="num">0.33</td></tr>
+<tr><td>pi</td><td>main</td><td class="num">1</td><td class="num">1</td><td class="num">2</td><td class="num">1</td><td class="num">4000</td><td class="num">1000</td><td class="num">0.01</td><td class="num">0</td><td class="num">1.0</td><td class="num">0.5</td></tr>
+</tbody>
+</table>
+<table>
+<caption>By compaction trigger</caption>
+<thead>
+<tr><th scope="col">agent</th><th scope="col">trigger</th><th scope="col" class="num">compactions</th><th scope="col" class="num">median pre compaction tokens</th><th scope="col" class="num">max pre compaction tokens</th><th scope="col" class="num">rereads</th><th scope="col" class="num">reread chars</th><th scope="col" class="num">reread tokens est</th><th scope="col" class="num">reread usd est</th><th scope="col" class="num">unpriced tokens est</th><th scope="col" class="num">rereads per compaction</th></tr>
+</thead>
+<tbody>
+<tr><td>claude</td><td>auto</td><td class="num">1</td><td class="num">100</td><td class="num">100</td><td class="num">2</td><td class="num">33</td><td class="num">9</td><td class="num">0.00</td><td class="num">9</td><td class="num">2.0</td></tr>
+<tr><td>codex</td><td>not recorded</td><td class="num">1</td><td class="num">-</td><td class="num">-</td><td class="num">1</td><td class="num">0</td><td class="num">0</td><td class="num">0.00</td><td class="num">0</td><td class="num">1.0</td></tr>
+<tr><td>pi</td><td>not recorded</td><td class="num">1</td><td class="num">-</td><td class="num">-</td><td class="num">1</td><td class="num">4000</td><td class="num">1000</td><td class="num">0.01</td><td class="num">0</td><td class="num">1.0</td></tr>
+</tbody>
+</table>
+<table>
+<caption>Compaction health</caption>
+<thead>
+<tr><th scope="col">agent</th><th scope="col">scope</th><th scope="col" class="num">compactions</th><th scope="col" class="num">measured</th><th scope="col">median post pre ratio</th><th scope="col">min post pre ratio</th><th scope="col" class="num">extreme loss gt95</th><th scope="col" class="num">thrashing passes</th><th scope="col" class="num">churn rereads</th><th scope="col" class="num">churn reedits</th><th scope="col" class="num">revert cycles</th></tr>
+</thead>
+<tbody>
+<tr><td>claude</td><td>main</td><td class="num">1</td><td class="num">0</td><td>-</td><td>-</td><td class="num">0</td><td class="num">0</td><td class="num">0</td><td class="num">0</td><td class="num">0</td></tr>
+<tr><td>codex</td><td>main</td><td class="num">1</td><td class="num">0</td><td>-</td><td>-</td><td class="num">0</td><td class="num">0</td><td class="num">0</td><td class="num">0</td><td class="num">0</td></tr>
+<tr><td>pi</td><td>main</td><td class="num">1</td><td class="num">0</td><td>-</td><td>-</td><td class="num">0</td><td class="num">0</td><td class="num">1</td><td class="num">0</td><td class="num">0</td></tr>
+</tbody>
+</table>
+<p>Note: A re-read is a file read after a compaction that was read before it and not yet since.</p>
+<p>Note: Reread share divides re-reads by every read in the window, in compacted sessions or not.</p>
+<p>Note: Compaction health measures post/pre retention ratio (postTokens when recorded on the boundary, else the next non-synthetic reply&#39;s input tokens, divided by preTokens), flagging extreme loss (&gt; 95% dropped, post/pre &lt; 0.05) and compaction thrashing (&lt; 10% saved across 2 or more consecutive passes). Churn rereads, churn reedits and revert cycles count files edited before a compaction that are re-read, re-edited or re-read then re-edited within 5 turns after the compaction.</p>
+<p>Note: By compaction trigger: the trigger is the compactMetadata trigger Claude Code records on each compaction, such as auto or manual, printed as tool names are ((other) for any other text); Codex, pi, OpenCode and Qwen record none. Pre-compaction tokens are the preTokens it records, measured, not estimated: the median (by nearest rank, so the lower of 2 middle values) and largest of the row&#39;s compactions that record them; a row none of whose compactions records them shows null. A re-read, with its result, counts toward the trigger of the latest compaction before its call in its session.</p>
+<p>Note: Reread chars are the characters of text in the results of calls that re-read, each call counted once; a result holds what the tool returned, which can be more or less than the file. A Codex call&#39;s result is all the text its exec cell printed; Codex outputs not paired counts the calls in the window that re-read but were a function_call, whose output is not read, or an exec cell that had no call id, shared it with another exec cell in the session or whose output never came.</p>
+<p>Note: Token estimates (tokens est) divide each row&#39;s characters by 4, rounded up, so rows need not add up to a total; the model&#39;s own count differs.</p>
+<p>Note: Dollars (usd est) price the characters of each estimate, divided by 4, once as uncached input at the published price of the model whose reply read them, from prices bundled with this release and read on 1 December 2026: an illustration, not a bill. Cached re-sends cost less and text kept in context costs again in later turns. Unpriced tokens est are those read by a model without a bundled price, by a model priced by prompt size whose prompt size is not recorded, or by no reply, and add no dollars.</p>
+</section>
+<section>
+<h2>tools: tool calls and their results, by tool</h2>
+<ul>
+<li>cascades: 0</li>
+<li>calls in cascades: 0</li>
+<li>retry churn calls: 0</li>
+<li>usd basis: bundled</li>
+</ul>
+<table>
+<caption>By agent and tool, largest results first</caption>
+<thead>
+<tr><th scope="col">agent</th><th scope="col">tool</th><th scope="col" class="num">calls</th><th scope="col" class="num">result chars</th><th scope="col" class="num">result tokens est</th><th scope="col" class="num">result usd est</th><th scope="col" class="num">unpriced tokens est</th><th scope="col" class="num">errors</th><th scope="col" class="num">error chars</th><th scope="col" class="num">images</th><th scope="col" class="num">documents</th></tr>
+</thead>
+<tbody>
+<tr><td>pi</td><td>Read</td><td class="num">2</td><td class="num">4400</td><td class="num">1100</td><td class="num">0.01</td><td class="num">0</td><td class="num">0</td><td class="num">0</td><td class="num">0</td><td class="num">0</td></tr>
+<tr><td>pi</td><td>Bash</td><td class="num">4</td><td class="num">4137</td><td class="num">1035</td><td class="num">0.01</td><td class="num">0</td><td class="num">0</td><td class="num">0</td><td class="num">0</td><td class="num">0</td></tr>
+<tr><td>claude</td><td>Bash</td><td class="num">22</td><td class="num">297</td><td class="num">75</td><td class="num">0.00</td><td class="num">50</td><td class="num">5</td><td class="num">107</td><td class="num">0</td><td class="num">0</td></tr>
+<tr><td>claude</td><td>Read</td><td class="num">5</td><td class="num">105</td><td class="num">27</td><td class="num">0.00</td><td class="num">17</td><td class="num">0</td><td class="num">0</td><td class="num">1</td><td class="num">0</td></tr>
+<tr><td>claude</td><td>Edit</td><td class="num">2</td><td class="num">20</td><td class="num">5</td><td class="num">0.00</td><td class="num">0</td><td class="num">0</td><td class="num">0</td><td class="num">0</td><td class="num">0</td></tr>
+<tr><td>claude</td><td>Write</td><td class="num">1</td><td class="num">20</td><td class="num">5</td><td class="num">0.00</td><td class="num">0</td><td class="num">1</td><td class="num">20</td><td class="num">0</td><td class="num">0</td></tr>
+<tr><td>pi</td><td>Edit</td><td class="num">1</td><td class="num">2</td><td class="num">1</td><td class="num">0.00</td><td class="num">0</td><td class="num">0</td><td class="num">0</td><td class="num">0</td><td class="num">0</td></tr>
+<tr><td>claude</td><td>mcp__browser__navigate</td><td class="num">1</td><td class="num">0</td><td class="num">0</td><td class="num">0.00</td><td class="num">0</td><td class="num">0</td><td class="num">0</td><td class="num">0</td><td class="num">0</td></tr>
+</tbody>
+</table>
+<p>Note: Result chars are the characters of text in each call&#39;s result, which the agent sends to the model; errors are results the agent marked as an error, which a hook&#39;s denial also is. Web search and fetch rows measure what their results added to context, not what could have been avoided.</p>
+<p>Note: Images and documents are counted, not sized: their tokens depend on pixels and pages, which the transcript does not record.</p>
+<p>Note: A cascade is a run of 3 or more erroring results in a row within a session, counted once with its calls. Retry churn counts a call whose tool and exact input erred twice before without succeeding in between, from its third erroring result on. A call can be in both. Results outside the window, and copies of an earlier session&#39;s records, count nowhere and neither extend nor end a run. OTLP rows count calls and errors only: spans record no result text or input, so they are in no cascade or churn.</p>
+<p>Note: Token estimates (tokens est) divide each row&#39;s characters by 4, rounded up, so rows need not add up to a total; the model&#39;s own count differs.</p>
+<p>Note: Dollars (usd est) price the characters of each estimate, divided by 4, once as uncached input at the published price of the model whose reply read them, from prices bundled with this release and read on 1 December 2026: an illustration, not a bill. Cached re-sends cost less and text kept in context costs again in later turns. Unpriced tokens est are those read by a model without a bundled price, by a model priced by prompt size whose prompt size is not recorded, or by no reply, and add no dollars.</p>
+</section>
+<section>
+<h2>cache: cache writes: new context, and rebuilds of what the previous reply had cached (Claude)</h2>
+<ul>
+<li>sessions: 3</li>
+<li>write tokens: 1200</li>
+<li>idle rebuilds: 0</li>
+<li>sessions with idle rebuilds: 0</li>
+<li>idle rebuild share: 0.0</li>
+<li>replies skipped: 21</li>
+<li>replies without split: 3</li>
+<li>sub ttl busts: 0</li>
+<li>sub ttl bust tokens: 0</li>
+<li>sub ttl bust token share: 0.0</li>
+<li>sub ttl bust usd share: 0.0</li>
+<li>sub ttl bust penalty usd est: 0.0</li>
+<li>usd basis: bundled</li>
+</ul>
+<table>
+<caption>By scope and cause</caption>
+<thead>
+<tr><th scope="col">scope</th><th scope="col">cause</th><th scope="col" class="num">replies</th><th scope="col" class="num">write tokens</th><th scope="col" class="num">write usd est</th><th scope="col" class="num">unpriced tokens</th></tr>
+</thead>
+<tbody>
+<tr><td>main</td><td>first reply</td><td class="num">1</td><td class="num">1000</td><td class="num">0.01</td><td class="num">0</td></tr>
+<tr><td>main</td><td>new context</td><td class="num">1</td><td class="num">200</td><td class="num">0.00</td><td class="num">0</td></tr>
+</tbody>
+</table>
+<table>
+<caption>Sub-TTL cache busts (&lt; 5 min)</caption>
+<thead>
+<tr><th scope="col">scope</th><th scope="col">cause</th><th scope="col">busts</th><th scope="col">rebuilt tokens</th><th scope="col">bust token share</th><th scope="col">write usd est</th><th scope="col">penalty usd est</th><th scope="col">bust usd share</th><th scope="col">usd to token ratio</th><th scope="col">unpriced tokens</th></tr>
+</thead>
+<tbody>
+</tbody>
+</table>
+<p>Note: Each reply&#39;s cache writes (cache_creation_input_tokens) are measured. Rebuilt tokens are an estimate of what was cached again: of the tokens the previous reply in the session left cached (its cache reads and writes), those this reply did not read, up to what it wrote. They assume each reply extends the previous one&#39;s prompt, as Claude Code&#39;s replies in one file do; the rest of a reply&#39;s writes are new context, and a reply after a compaction, or after a reply none of whose records holds every field this section reads, writes new context only. Such replies count as skipped (replies skipped) and add to no total, so with any skipped the totals are a floor.</p>
+<p>Note: A rebuild follows an idle gap when the time between the 2 replies exceeds the cache&#39;s lifetime: 1 hour once a reply of the session has written 1-hour cache, otherwise 5 minutes. Otherwise it follows a model switch when the model changed, and is rebuilt otherwise when neither holds, as after a rewind or a changed prefix.</p>
+<p>Note: Sub-TTL cache busts (&lt; 5 min) flag replies that rebuilt cached tokens less than 5 minutes after the previous reply, before the shortest cache lifetime can expire, classified from transcript metadata into model swap, tool load / schema change (changed request shape, deferred tool delta, ToolSearch or plan-mode switch), mid-history edit / rewind (reduced api-request keep, rewind/microcompact system record or earlier parentUuid) or proxy or prefix change. Penalty usd est subtracts what warm cache reads would have cost at each model&#39;s cache read multiplier from write usd est; bust token share vs bust usd share and usd to token ratio show how cache-weighted dollars diverge from raw token share.</p>
+<p>Note: Dollars (write usd est) estimate what the writes cost, not what could have been saved: the tokens at the cache write price, 1.25 times the input price for 5-minute writes and 2 times for 1-hour writes, split as the reply records (1.25 times when its split is 0 at both lifetimes, or when it records no split at all, as replies without split do: their 1-hour writes, if any, are priced as 5-minute ones, so dollars stay a floor; nor do they set the 1-hour lifetime, so in a session of them a gap of 5 to 60 minutes counts as idle even if the cache lived an hour), where the input price is the uncached input price of the reply&#39;s model, from prices bundled with this release and read on 1 December 2026. A warm cache would have read rebuilt tokens at a fraction of the input price: a tenth or less, by model. Unpriced tokens are those of a model without a price. An illustration, not a bill.</p>
+</section>
+<section>
+<h2>models: input-side cost by scope, model, reasoning effort and subagent type (Claude)</h2>
+<ul>
+<li>replies: 12</li>
+<li>replies skipped: 21</li>
+<li>replies without split: 3</li>
+<li>replies unpriced: 0</li>
+<li>unpriced input tokens: 0</li>
+<li>subagent sessions: 2</li>
+<li>subagent sessions on top model: 0</li>
+<li>subagent sessions below top model: 1</li>
+<li>subagent sessions indeterminate: 1</li>
+<li>on top input usd est: 0.0</li>
+<li>otlp non inference spans: 0</li>
+<li>usd basis: bundled</li>
+</ul>
+<table>
+<caption>By scope, model, effort and agent type, most input dollars first</caption>
+<thead>
+<tr><th scope="col">scope</th><th scope="col">model</th><th scope="col">effort</th><th scope="col">agent type</th><th scope="col" class="num">replies</th><th scope="col" class="num">input tokens</th><th scope="col" class="num">cache write tokens</th><th scope="col" class="num">cache read tokens</th><th scope="col" class="num">output tokens</th><th scope="col" class="num">input usd est</th><th scope="col" class="num">input usd share</th><th scope="col" class="num">unpriced replies</th></tr>
+</thead>
+<tbody>
+<tr><td>main</td><td>claude-opus-5-5</td><td>(none)</td><td>(none)</td><td class="num">11</td><td class="num">105</td><td class="num">1200</td><td class="num">1010</td><td class="num">104</td><td class="num">0.01</td><td class="num">1.0</td><td class="num">0</td></tr>
+<tr><td>subagent</td><td>claude-haiku-5-5</td><td>(none)</td><td>(none)</td><td class="num">1</td><td class="num">300</td><td class="num">0</td><td class="num">0</td><td class="num">2</td><td class="num">0.00</td><td class="num">0.0</td><td class="num">0</td></tr>
+</tbody>
+</table>
+<p>Note: Each reply counts once (the first record of its message.id); synthetic replies are left out, and a reply none of whose records reads whole (a message with an id, a model and a usage whose input_tokens, output_tokens, cache_creation_input_tokens, cache_read_input_tokens and, when it has a cache_creation split, ephemeral_5m_input_tokens and ephemeral_1h_input_tokens are integers from 0 to 2^40; a session id; and effort and agent type as text when recorded) counts as skipped (replies skipped) and adds to no total, so with any skipped the totals are a floor. Effort is the reasoning effort the reply records and agent type the subagent type Claude Code records (attributionAgent); (none) marks a reply that records neither.</p>
+<p>Note: Input usd est is an input-side estimate, not spend: uncached input at the input price, cache writes at 1.25 times it (5-minute) or 2 times (1-hour), as the reply records (1.25 times for replies without split, which record none), and cache reads at the model&#39;s cache read price, 0.025, 0.05 or 0.1 times the input price as Anthropic&#39;s pricing page gave on 1 December 2026, where the input price is the uncached input price of the reply&#39;s model, from prices bundled with this release and read on 1 December 2026. Output tokens are counted but not priced, as bigsister reads input prices only; output costs several times as much as input per token. Input usd share is each row&#39;s part of all rows&#39; input usd est, rounded to 2 places, so shares need not sum to 1. Unpriced replies are those of a model without a price, or of one priced by prompt size whose prompt size is not recorded; dollars and shares leave them out, and replies unpriced and unpriced input tokens (their input, cache write and cache read tokens) count them whatever --limit cuts. An illustration, not a bill.</p>
+<p>Note: Each model is ranked at its base input price (its price for the shortest prompt, so a model priced by prompt size ranks the same whatever the prompt), from the bundled prices or the price file&#39;s with --prices, whatever --usd-per-mtok gives: a subagent session is on its parent&#39;s top model when the cheapest model of its replies in the window costs at least the dearest of its parent session&#39;s, so the same model on both sides is on top, and below when cheaper. It is indeterminate when the parent session (the main session whose id its records carry) was not read or had no reply in the window, or it or the subagent had a reply in the window skipped or on a model without a price (a skipped one without a session id, or whose blocks name different sessions, counts against every session its file&#39;s records in the window name, and against none, counting only in replies skipped, when no record names one), as such a reply&#39;s model may be dearer or cheaper. On top input usd est sums those sessions&#39; input usd est.</p>
+</section>
+<section>
+<h2>hooks: hook runs, cancellations and durations (Claude)</h2>
+<table>
+<caption>By hook name and command, most cancellations first</caption>
+<thead>
+<tr><th scope="col">hook name</th><th scope="col">hook</th><th scope="col" class="num">runs</th><th scope="col" class="num">cancelled</th><th scope="col" class="num">timed out</th><th scope="col" class="num">errors</th><th scope="col" class="num">median ms</th><th scope="col" class="num">p90 ms</th><th scope="col" class="num">max ms</th><th scope="col" class="num">median output chars</th></tr>
+</thead>
+<tbody>
+<tr><td>PreToolUse:Bash</td><td>rtk</td><td class="num">1</td><td class="num">1</td><td class="num">1</td><td class="num">0</td><td class="num">15000</td><td class="num">15000</td><td class="num">15000</td><td class="num">-</td></tr>
+<tr><td>SessionStart:startup</td><td>hub-digest.js</td><td class="num">1</td><td class="num">0</td><td class="num">0</td><td class="num">0</td><td class="num">120</td><td class="num">120</td><td class="num">120</td><td class="num">19</td></tr>
+<tr><td>PreToolUse:Bash</td><td>guard.exe</td><td class="num">1</td><td class="num">0</td><td class="num">0</td><td class="num">0</td><td class="num">40</td><td class="num">40</td><td class="num">40</td><td class="num">0</td></tr>
+</tbody>
+</table>
+</section>
+<section>
+<h2>permissions: permission decisions on tool calls, allowed and blocked, by cause (Claude)</h2>
+<ul>
+<li>decisions: 8</li>
+<li>allowed: 3</li>
+<li>blocked: 5</li>
+<li>answered by you: 3</li>
+<li>blocked by you: 1</li>
+<li>blocked by hook: 1</li>
+<li>blocked by safety check: 1</li>
+<li>blocked by auto mode: 1</li>
+<li>blocked by rule: 1</li>
+<li>blocked by mode: 0</li>
+<li>blocked by other: 0</li>
+<li>tool results without decision: 11</li>
+</ul>
+<table>
+<caption>By decision and cause</caption>
+<thead>
+<tr><th scope="col">decision</th><th scope="col">cause</th><th scope="col" class="num">decisions</th></tr>
+</thead>
+<tbody>
+<tr><td>blocked</td><td>you</td><td class="num">1</td></tr>
+<tr><td>blocked</td><td>hook</td><td class="num">1</td></tr>
+<tr><td>blocked</td><td>safety_check</td><td class="num">1</td></tr>
+<tr><td>blocked</td><td>auto_mode</td><td class="num">1</td></tr>
+<tr><td>blocked</td><td>rule</td><td class="num">1</td></tr>
+<tr><td>allowed</td><td>you</td><td class="num">2</td></tr>
+<tr><td>allowed</td><td>mode</td><td class="num">1</td></tr>
+</tbody>
+</table>
+<table>
+<caption>By recorded fields, most first</caption>
+<thead>
+<tr><th scope="col">decision</th><th scope="col">source</th><th scope="col">reason type</th><th scope="col">rule source</th><th scope="col" class="num">decisions</th></tr>
+</thead>
+<tbody>
+<tr><td>allowed</td><td>config</td><td>mode</td><td>(none)</td><td class="num">1</td></tr>
+<tr><td>allowed</td><td>user_permanent</td><td>rule</td><td>localSettings</td><td class="num">1</td></tr>
+<tr><td>allowed</td><td>user_temporary</td><td>(none)</td><td>(none)</td><td class="num">1</td></tr>
+<tr><td>blocked</td><td>config</td><td>classifier</td><td>(none)</td><td class="num">1</td></tr>
+<tr><td>blocked</td><td>config</td><td>safetyCheck</td><td>(none)</td><td class="num">1</td></tr>
+<tr><td>blocked</td><td>config</td><td>subcommandResults</td><td>projectSettings</td><td class="num">1</td></tr>
+<tr><td>blocked</td><td>hook</td><td>hook</td><td>(none)</td><td class="num">1</td></tr>
+<tr><td>blocked</td><td>user_reject</td><td>rule</td><td>userSettings</td><td class="num">1</td></tr>
+</tbody>
+</table>
+<table>
+<caption>By tool, most blocked first</caption>
+<thead>
+<tr><th scope="col">tool</th><th scope="col" class="num">decisions</th><th scope="col" class="num">allowed</th><th scope="col" class="num">blocked</th><th scope="col" class="num">answered by you</th></tr>
+</thead>
+<tbody>
+<tr><td>Bash</td><td class="num">5</td><td class="num">1</td><td class="num">4</td><td class="num">0</td></tr>
+<tr><td>Write</td><td class="num">1</td><td class="num">0</td><td class="num">1</td><td class="num">1</td></tr>
+<tr><td>Edit</td><td class="num">1</td><td class="num">1</td><td class="num">0</td><td class="num">1</td></tr>
+<tr><td>Read</td><td class="num">1</td><td class="num">1</td><td class="num">0</td><td class="num">1</td></tr>
+</tbody>
+</table>
+<table>
+<caption>Auto mode blocks by category</caption>
+<thead>
+<tr><th scope="col">classifier category</th><th scope="col" class="num">blocks</th></tr>
+</thead>
+<tbody>
+<tr><td>external_system_writes</td><td class="num">1</td></tr>
+</tbody>
+</table>
+<p>Note: Claude Code records a permission decision on each tool result, from about version 2.1.299: tool results without decision counts the results in the window that carry none, as older versions wrote, so a 0 there means every tool result in the window carried one. A decision answers the first tool result of its record; any other result in the record counts as without.</p>
+<p>Note: Each decision has one cause, the first that applies of: you (you answered a prompt for it, &#39;always&#39; included; whether Claude Code also records later calls under an answer for the session as yours is unverified), hook, safety_check (Claude Code&#39;s own safety check), auto_mode (auto mode&#39;s classifier), rule (a permission rule, read from a recorded rule source), mode (the permission mode, such as bypassPermissions or dontAsk) and other. The recorded fields table gives the values each decision recorded, which the causes are read from.</p>
+<p>Note: The rule&#39;s text and reason code are never printed. A recorded value not known to bigsister prints as (other); (none) means the field was not recorded. A tool is (unpaired) when the call the result answers was not read.</p>
+</section>
+</main>
+</body>
+</html>

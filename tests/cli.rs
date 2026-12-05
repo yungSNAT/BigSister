@@ -3479,6 +3479,14 @@ fn markdown_reports_a_diff() {
     assert!(md.contains("\n## "), "{md}");
 }
 
+#[test]
+fn html_reports_a_diff() {
+    let (code, page, stderr) = run(&["diff", CLAUDE, CLAUDE, "--since", SINCE, "--html"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(page.starts_with("<!DOCTYPE html>\n"), "{page}");
+    assert!(page.contains("\n<section>\n<h2>"), "{page}");
+}
+
 /// `--markdown` gives each section a heading and each table a title and a row a line,
 /// the sections and titles `--json` gives and as many table lines as it has rows.
 #[test]
@@ -3507,6 +3515,46 @@ fn markdown_holds_every_section_and_row_json_holds() {
     );
     assert!(md.contains("\n| --- "), "{md}");
     assert!(md.contains("---: |"), "{md}");
+}
+
+#[test]
+fn html_cannot_be_combined_with_another_format() {
+    for other in ["--json", "--csv", "--markdown"] {
+        let mut args = fixture_args("polls", &["--html"]);
+        args.push(other);
+        let (code, _, stderr) = run(&args);
+        assert_eq!(code, 2, "{stderr}");
+        assert!(stderr.contains("cannot be used with"), "{stderr}");
+    }
+}
+
+/// `--html` on the sample is the page kept in `tests/fixtures/sample-report.html`, read in
+/// UTC with only the stub programs on `PATH`, and with the version written as `VERSION`.
+#[test]
+fn html_on_the_sample_matches_the_kept_page() {
+    let env: &[(&str, &Path)] = &[("TZ", Path::new("UTC")), ("PATH", stubs())];
+    let (code, page, stderr) = run_env(&["all", "--sample", "--html"], env);
+    assert_eq!(code, 0, "{stderr}");
+    let page = page.replace(
+        &format!("bigsister {}:", env!("CARGO_PKG_VERSION")),
+        "bigsister VERSION:",
+    );
+    let kept = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/sample-report.html"),
+    )
+    .expect("kept page")
+    .replace("\r\n", "\n");
+    assert_eq!(page, kept);
+}
+
+/// `--fail-on` gates an HTML report as it gates the others: the page prints, then exit 3.
+#[test]
+fn html_prints_the_page_before_a_fail_on_exit() {
+    let (code, page, stderr) = run(&["all", "--sample", "--html", "--fail-on", "pipes=0"]);
+    assert_eq!(code, 3, "{stderr}");
+    assert!(page.starts_with("<!DOCTYPE html>\n"), "{page}");
+    assert!(page.ends_with("</html>\n"), "{page}");
+    assert!(stderr.contains("pipes has"), "{stderr}");
 }
 
 /// Writes `text` to a fresh price file named `name`.

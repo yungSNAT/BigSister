@@ -1,4 +1,4 @@
-//! Report sections and their text, Markdown, JSON and CSV renderings.
+//! Report sections and their text, Markdown, HTML, JSON and CSV renderings.
 
 use std::fmt::Write as _;
 
@@ -8,7 +8,9 @@ use serde_json::{Map, Value, json};
 
 use crate::scan::RootStats;
 
+mod html;
 mod markdown;
+pub use html::html;
 pub use markdown::markdown;
 
 /// Options that shape a detector's report.
@@ -49,6 +51,17 @@ impl Table {
             rows: Vec::new(),
             omitted: 0,
         }
+    }
+
+    /// Whether each column holds a number in any row, so its values align right.
+    fn numeric(&self) -> Vec<bool> {
+        (0..self.columns.len())
+            .map(|i| {
+                self.rows
+                    .iter()
+                    .any(|r| r.get(i).is_some_and(Value::is_number))
+            })
+            .collect()
     }
 
     /// Keeps the first `limit` rows and records how many were dropped.
@@ -309,13 +322,7 @@ fn render_table(out: &mut String, t: &Table) {
             .collect();
         let _ = writeln!(out, "  {}", parts.join("  ").trim_end());
     };
-    let numeric: Vec<bool> = (0..head.len())
-        .map(|i| {
-            t.rows
-                .iter()
-                .any(|r| r.get(i).is_some_and(Value::is_number))
-        })
-        .collect();
+    let numeric = t.numeric();
     line(out, &head, &numeric);
     for row in &cells {
         line(out, row, &numeric);

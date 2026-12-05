@@ -167,6 +167,8 @@ pub(crate) fn render_report(cli: &Cli, meta: &Meta<'_>, sections: &[report::Sect
         report::csv(sections)
     } else if cli.markdown {
         report::markdown(meta, sections)
+    } else if cli.html {
+        report::html(meta, sections)
     } else {
         report::text(meta, sections)
     }
