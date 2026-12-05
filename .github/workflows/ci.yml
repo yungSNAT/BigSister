@@ -74,7 +74,7 @@ jobs:
           target/release/bigsister all --sample --markdown --fail-on pipes=0 > bigsister.md || status=$?
           cat bigsister.md >> "$GITHUB_STEP_SUMMARY"
           test "$status" = 3
-          head -n 1 bigsister.md | grep '^# bigsister '
+          grep '^# bigsister ' "$GITHUB_STEP_SUMMARY"
       - name: Keep the coverage report for the floor and the Codecov upload
         if: runner.os != 'macOS'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -3479,6 +3479,14 @@ fn markdown_reports_a_diff() {
     assert!(md.contains("\n## "), "{md}");
 }
 
+#[test]
+fn html_reports_a_diff() {
+    let (code, page, stderr) = run(&["diff", CLAUDE, CLAUDE, "--since", SINCE, "--html"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(page.starts_with("<!DOCTYPE html>\n"), "{page}");
+    assert!(page.contains("\n<section>\n<h2>"), "{page}");
+}
+
 /// `--markdown` gives each section a heading and each table a title and a row a line,
 /// the sections and titles `--json` gives and as many table lines as it has rows.
 #[test]
