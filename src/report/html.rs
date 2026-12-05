@@ -3,6 +3,8 @@
 
 use std::fmt::Write as _;
 
+use sha2::{Digest, Sha256};
+
 use super::{Meta, NOTHING_SCANNED, Section, Table, cell, local, run_lines, text_cell};
 
 /// The banner's platinum, navy and burgundy, and black with gold when the system is dark;
@@ -21,6 +23,26 @@ th { color: #e5e4e2; background: var(--head); }
 .sub { margin-left: 1.5rem; list-style: circle; }
 .warn { padding-left: 0.5rem; border-left: 4px solid var(--rule); font-weight: bold; }
 ";
+
+/// Standard Base64, with padding, as a content security policy writes a hash.
+fn base64(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let n = chunk
+            .iter()
+            .enumerate()
+            .fold(0u32, |n, (i, b)| n | (u32::from(*b) << (16 - 8 * i)));
+        for i in 0..4 {
+            out.push(if i <= chunk.len() {
+                char::from(DIGITS[((n >> (18 - 6 * i)) & 63) as usize])
+            } else {
+                '='
+            });
+        }
+    }
+    out
+}
 
 /// Escapes the characters HTML reads as markup, `&`, `<`, `>`, `\"` and `'`, so a name or
 /// path from a transcript prints as text; a line break (`\n`, `\r\n` or `\r`) becomes `<br>`.
@@ -49,11 +71,14 @@ pub fn html(meta: &Meta<'_>, sections: &[Section]) -> String {
         env!("CARGO_PKG_VERSION"),
         local(meta.since)
     ));
+    // The policy allows the one style element by its hash: no script, no other style,
+    // nothing fetched.
+    let style = base64(&Sha256::digest(STYLE));
     let mut out = format!(
         "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n\
-         <meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'\">\n\
+         <meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'sha256-{style}'\">\n\
          <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
-         <title>{heading}</title>\n<style>\n{STYLE}</style>\n</head>\n<body>\n<main>\n<h1>{heading}</h1>\n"
+         <title>{heading}</title>\n<style>{STYLE}</style>\n</head>\n<body>\n<main>\n<h1>{heading}</h1>\n"
     );
     let lines = run_lines(meta);
     if !lines.is_empty() {
@@ -143,6 +168,41 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn base64_pads_each_length() {
+        for (bytes, want) in [
+            (&b""[..], ""),
+            (b"M", "TQ=="),
+            (b"Ma", "TWE="),
+            (b"Man", "TWFu"),
+            (b"\xff\xfe\xfd\xfc", "//79/A=="),
+        ] {
+            assert_eq!(base64(bytes), want);
+        }
+    }
+
+    /// The policy names the style element's SHA-256, worked out apart from this code, so a
+    /// browser applies the styles: change it with them.
+    #[test]
+    fn the_policy_allows_the_style_element_by_its_hash() {
+        let meta = Meta {
+            since: Timestamp::UNIX_EPOCH,
+            roots: &[],
+            skipped_roots: &[],
+            home: None,
+            records_scanned: true,
+        };
+        let page = html(&meta, &[]);
+        assert!(page.contains(&format!("<style>{STYLE}</style>")), "{page}");
+        assert!(
+            page.contains("style-src 'sha256-zv2twOUZz0iRknngazrHUwGneDJhkJ1dPXOpuPFuI2Q='\""),
+            "{page}"
+        );
+        // No run lines and records scanned: no list and no warning above the sections.
+        assert!(!page.contains("<ul>"), "{page}");
+        assert!(!page.contains("class=\"warn\""), "{page}");
+    }
+
     /// Names, folder paths and model names come from transcripts, so each is escaped.
     #[test]
     fn html_escapes_every_value_and_keeps_the_figures() {
@@ -179,7 +239,7 @@ mod tests {
         }
         for want in [
             "<!DOCTYPE html>\n<html lang=\"en\">\n",
-            "content=\"default-src 'none'; style-src 'unsafe-inline'\"",
+            "content=\"default-src 'none'; style-src 'sha256-",
             "prefers-color-scheme: dark",
             "<li>missing: /tmp/&lt;script",
             "<li class=\"sub\">unreadable: x</li>",
