@@ -96,7 +96,7 @@ To see a full report before you have transcripts of your own, run it on the samp
 bigsister all --sample
 ```
 
-The sample holds synthetic Claude Code, Codex and pi sessions, with a Claude Code request log, and every section finds something in it. It reads none of your folders and writes no file. `--json`, `--csv`, `--markdown`, `--limit`, `--agent` and the price options work with it; `--since` and the folder options do not, as the sample has its own window, from 2026-11-01. Hook labels still name only programs found on your machine.
+The sample holds synthetic Claude Code, Codex and pi sessions, with a Claude Code request log, and every section finds something in it. It reads none of your folders and writes no file. `--json`, `--csv`, `--markdown`, `--html`, `--limit`, `--agent` and the price options work with it; `--since` and the folder options do not, as the sample has its own window, from 2026-11-01. Hook labels still name only programs found on your machine.
 
 From a clone, this runs it on the synthetic test transcripts:
 
@@ -178,6 +178,7 @@ bigsister context --sample
 | `--json` | off | Print one JSON object with `schema_version` 2 |
 | `--csv` | off | Print the report's sections as one CSV table, one value a record; not with `--json` |
 | `--markdown` | off | Print the report as Markdown, a heading a section and a table for each table, with the figures the text report prints, to paste into a pull request or an issue; not with `--json` or `--csv` |
+| `--html` | off | Print the report as one self-contained HTML page with the tables `--markdown` prints, to save as a file and open in a browser: its styles are inline, it has no script and its content security policy lets it fetch nothing; every name and path is escaped; light or dark to suit the system; not with `--json`, `--csv` or `--markdown` |
 | `--limit N` | 20 | Rows per table |
 | `--paths` | off | List the most re-read file paths |
 | `--by-branch` | off | Add a `models` table of input-side cost by the Git branch each reply records; off by default, as branch names can be private |
@@ -211,6 +212,28 @@ A model missing from the file is unpriced, as is one priced by prompt size whose
 `--fail-on SECTION=COUNT` gates a CI job: after the report prints, `bigsister` exits 3 and names each section whose findings exceed its count on standard error. Repeat it for several sections, for example `bigsister all --since 24h --fail-on pipes=0 --fail-on hooks=5`. A section's findings are the rows of its tables, counting rows `--limit` leaves out. It names a section the run reports (`ranked` too, with `all`); one it does not report, a count that is not a whole number, or use with `diff` or `completions` is an error. It does not read `Nothing scanned` as clean: with no records in the window every count is 0 and the gate passes.
 
 Exit codes: 0 success, 1 a runtime error such as a missing transcript folder, a bad `--since` or a `--fail-on` section the run lacks, 2 a usage error, 3 a `--fail-on` count exceeded.
+
+### In GitHub Actions
+
+On a runner where a coding agent has worked, these steps put the report in the job summary, which needs no token permission, and fail the job when a section has more findings than you allow; the report reaches the summary whether or not the gate fails. `--markdown` and `--fail-on` need v0.3.0 or later.
+
+```yaml
+      - name: Install bigsister
+        run: |
+          base=https://github.com/yungSNAT/BigSister/releases/download/v0.3.0
+          asset=bigsister-0.3.0-x86_64-unknown-linux-musl.tar.gz
+          curl -fsSLO "$base/$asset" && curl -fsSLO "$base/SHA256SUMS"
+          awk -v f="$asset" '$2 == f' SHA256SUMS | sha256sum --check
+          mkdir -p ~/.local/bin && tar -xzf "$asset" -C ~/.local/bin bigsister
+      - name: Report token use and gate on it
+        run: |
+          status=0
+          ~/.local/bin/bigsister all --since 24h --markdown --fail-on pipes=0 > bigsister.md || status=$?
+          cat bigsister.md >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+```
+
+This repository's CI runs the second step on the sample, with `--sample` in place of `--since 24h`: the gate fails there, and CI checks that the exit code is 3 and the report reached the summary.
 
 ## Privacy
 

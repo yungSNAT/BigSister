@@ -66,6 +66,15 @@ jobs:
         run: >-
           target/release/bigsister all --since 2026-11-01
           --claude-root tests/fixtures/claude --codex-root tests/fixtures/codex
+      # The README's GitHub Actions recipe, on the sample, where pipes has findings: the
+      # gate exits 3 and the report still reaches the job summary.
+      - name: Run the README's CI recipe on the sample
+        run: |
+          status=0
+          target/release/bigsister all --sample --markdown --fail-on pipes=0 > bigsister.md || status=$?
+          cat bigsister.md >> "$GITHUB_STEP_SUMMARY"
+          test "$status" = 3
+          head -n 1 bigsister.md | grep '^# bigsister '
       - name: Keep the coverage report for the floor and the Codecov upload
         if: runner.os != 'macOS'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

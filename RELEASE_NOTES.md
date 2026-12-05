@@ -1,3 +1,28 @@
+# v0.3.0
+
+BigSister v0.3.0 adds a CI gate, Markdown and HTML reports, Cline's transcripts as a source, current prices fetched on request and cost by transcript folder.
+
+## New since v0.2.1
+
+- `--fail-on SECTION=COUNT`: after the report prints, exit 3 and name on standard error each section with more findings than COUNT, a section's findings being its table rows, those `--limit` leaves out included; repeatable. The README's 'In GitHub Actions' recipe runs it with `--markdown` and puts the report in the job summary.
+- `--markdown`: the report as Markdown, a heading a section and a table for each table, with the figures the text report prints, to paste into a pull request or an issue.
+- `--html`: the report as one self-contained HTML page with the tables `--markdown` prints, to save as a file: its styles are inline, it has no script, its content security policy lets it fetch nothing, every name and path is escaped, and it is light or dark to suit the system.
+- Cline's transcripts (`~/.cline/data/sessions`, `~/.cline/data/tasks` and VS Code's `saoudrizwan.claude-dev/tasks`, or `--cline-root`) for `pipes`, `polls`, `tools` and `diff`; `--agent cline` reads them alone.
+- `--prices-update`: fetches LiteLLM's price file over HTTPS with the system's `curl`, checks it all or nothing against the bundled prices and keeps only the prices it checked for later runs; a failed fetch falls back to the kept prices, else the bundled ones, with a warning. Without it, `bigsister` still makes no network call.
+- `--by-folder`: a `models` table of input-side cost by transcript folder, so 2 Claude config folders signed in to 2 accounts show apart; `bigsister` reads no account name, email or id.
+- `llms.txt`: what BigSister does and how to start, for assistants that read it.
+
+## Changes since v0.2.1
+
+- The bundled `gpt-5.6-sol` prices are OpenAI's standard prices from 1 December 2026, after its promotional rate ended on 30 November: US$5.00 per million input tokens, and US$10.00 for a prompt over 272,000 tokens.
+- A price file is read in one pass, and a kept `--prices-update` file holds only the prices it checked, so later runs read a small file.
+- Transcript sizes are counted without building a temporary string, so scans are faster.
+- The README says that a folder option given on both sides of the subcommand reads only the later side.
+
+## Fixes since v0.2.1
+
+- `--prices-update` judges a fetch by the days usable once its file is written, so a fetch written just past midnight UTC is no longer refused; a key repeated inside a price entry is reported without a misleading line and column.
+
 # v0.2.1
 
 BigSister v0.2.1 adds a `permissions` section, a `diff` command, Antigravity's logs and OpenTelemetry trace files as sources, and new tables and measures in `cache`, `rereads`, `polls` and `models`. An install of v0.1.0 should also read v0.2.0's notes below.

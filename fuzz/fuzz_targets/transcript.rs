@@ -51,6 +51,7 @@ fn diff_cli(before: String, after: String, json: bool, csv: bool) -> Cli {
         json,
         csv,
         markdown: false,
+        html: false,
         fail_on: Vec::new(),
         limit: 20,
         paths: false,
@@ -122,6 +123,8 @@ fuzz_target!(|data: &[u8]| {
     };
     let _ = report::text(&meta, &sections);
     let _ = report::markdown(&meta, &sections);
+    let page = report::html(&meta, &sections);
+    assert!(!page.contains("<script"), "{page}");
     let json = report::json(&meta, &sections);
     assert!(
         serde_json::from_str::<serde_json::Value>(&json).is_ok(),
