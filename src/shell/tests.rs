@@ -530,13 +530,14 @@ fn build_and_lint_runs_and_other_filters() {
 fn exit_masks_and_error_lines() {
     for masked in [
         "./scripts/migrate.sh || true",
-        "rm -f a.lock; true",
+        "./scripts/seed.sh; true",
         "npm run lint || :",
         "make clean || exit 0 ",
     ] {
         assert!(masks_exit(masked), "{masked}");
     }
     assert!(!masks_exit("test -f a || touch a"));
+    assert!(!masks_exit("rm -f a.lock; true"));
     assert!(!masks_exit("echo 'a || true'"));
     for text in [
         "error[E0308]: mismatched types",

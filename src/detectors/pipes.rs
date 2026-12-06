@@ -180,27 +180,7 @@ impl Detector for Pipes {
                         }
                     }
                 }
-                for b in tool_results(r) {
-                    let id = b.get("tool_use_id").and_then(Value::as_str).unwrap_or("");
-                    if let Some((cmd, watch)) = self.claude.take(id) {
-                        let text = text_of(b.get("content").unwrap_or(&Value::Null));
-                        let success = b.get("is_error").and_then(Value::as_bool) != Some(true);
-                        if !success && text.starts_with("PreToolUse:") {
-                            // A hook denied the command, so it never ran.
-                            continue;
-                        }
-                        // Only Claude Code's transcripts carry the replies that clear it.
-                        if !success
-                            && s.agent == Agent::Claude
-                            && shows_error(&text)
-                            && !(text.lines().next() == Some("Exit code 1")
-                                && failure_expected(&cmd, 1))
-                        {
-                            self.failed.insert(cmd);
-                        }
-                        self.judge(s.agent, watch, &text, success);
-                    }
-                }
+                self.results(s, r);
             }
             Agent::Codex => self.codex(s, r),
         }
@@ -249,6 +229,31 @@ impl Detector for Pipes {
 }
 
 impl Pipes {
+    /// Judges the results of a Claude-shaped record's Bash calls.
+    fn results(&mut self, s: &Session, r: &Record<'_>) {
+        for b in tool_results(r) {
+            let id = b.get("tool_use_id").and_then(Value::as_str).unwrap_or("");
+            let Some((cmd, watch)) = self.claude.take(id) else {
+                continue;
+            };
+            let text = text_of(b.get("content").unwrap_or(&Value::Null));
+            let success = b.get("is_error").and_then(Value::as_bool) != Some(true);
+            if !success && text.starts_with("PreToolUse:") {
+                // A hook denied the command, so it never ran.
+                continue;
+            }
+            // Only Claude Code's transcripts carry the replies that clear it.
+            if !success
+                && s.agent == Agent::Claude
+                && shows_error(&text)
+                && !(text.lines().next() == Some("Exit code 1") && failure_expected(&cmd, 1))
+            {
+                self.failed.insert(cmd);
+            }
+            self.judge(s.agent, watch, &text, success);
+        }
+    }
+
     /// Adds to the totals and to `agent`'s row.
     fn add(&mut self, agent: Agent, f: impl Fn(&mut Counts)) {
         f(&mut self.n);
@@ -518,7 +523,11 @@ mod tests {
         // The other converters keep tool calls only, so no reply could clear a failure.
         let steps = [("npm run build", TS_ERROR)];
         for agent in [Agent::Pi, Agent::Gemini, Agent::OpenCode, Agent::Cline] {
-            assert_eq!(summary(&session_as(agent, &steps), UNMENTIONED), 0, "{agent:?}");
+            assert_eq!(
+                summary(&session_as(agent, &steps), UNMENTIONED),
+                0,
+                "{agent:?}"
+            );
         }
     }
 

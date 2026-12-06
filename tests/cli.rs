@@ -2551,7 +2551,7 @@ fn help_says_pipes_reads_codex_commands_too() {
     assert_eq!(code, 0);
     let help = stdout.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(
-        help.contains("a pipe into a filter hides, exit masks and failures left unmentioned (Claude, Codex, pi, OpenCode, Gemini, Qwen, Antigravity, Cline)"),
+        help.contains("a pipe into a filter hides, exit masks and unmentioned failures (Claude, Codex, pi, OpenCode, Gemini, Qwen, Antigravity, Cline; unmentioned failures Claude only)"),
         "{stdout}"
     );
 }
