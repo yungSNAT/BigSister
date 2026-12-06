@@ -30,21 +30,21 @@ With the [GitHub CLI](https://cli.github.com/) installed, the installer from [re
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/ryanduguid/release-policy/ffbeffd5ff595b9b2fcaa885395ffb21108aaa2b/scripts/install.sh |
-  sh -s -- --modify-path yungSNAT/BigSister v0.3.0
+  sh -s -- --modify-path yungSNAT/BigSister v0.4.0
 ```
 
 On Windows, in PowerShell:
 
 ```powershell
 $url = 'https://raw.githubusercontent.com/ryanduguid/release-policy/ffbeffd5ff595b9b2fcaa885395ffb21108aaa2b/scripts/install.ps1'
-& ([scriptblock]::Create((Invoke-RestMethod $url))) yungSNAT/BigSister v0.3.0 -ModifyPath
+& ([scriptblock]::Create((Invoke-RestMethod $url))) yungSNAT/BigSister v0.4.0 -ModifyPath
 ```
 
-Without the GitHub CLI, check the checksum yourself. On Linux and macOS, this downloads v0.3.0 (swap `x86_64-unknown-linux-musl` for `aarch64-unknown-linux-musl`, `x86_64-apple-darwin` or `aarch64-apple-darwin` as needed, and use `shasum -a 256 --check` on macOS), stops if the file does not match `SHA256SUMS`, and installs to `~/.local/bin`, which must be on your `PATH`:
+Without the GitHub CLI, check the checksum yourself. On Linux and macOS, this downloads v0.4.0 (swap `x86_64-unknown-linux-musl` for `aarch64-unknown-linux-musl`, `x86_64-apple-darwin` or `aarch64-apple-darwin` as needed, and use `shasum -a 256 --check` on macOS), stops if the file does not match `SHA256SUMS`, and installs to `~/.local/bin`, which must be on your `PATH`:
 
 ```bash
-base=https://github.com/yungSNAT/BigSister/releases/download/v0.3.0
-asset=bigsister-0.3.0-x86_64-unknown-linux-musl.tar.gz
+base=https://github.com/yungSNAT/BigSister/releases/download/v0.4.0
+asset=bigsister-0.4.0-x86_64-unknown-linux-musl.tar.gz
 curl -fsSLO "$base/$asset" && curl -fsSLO "$base/SHA256SUMS" &&
   awk -v f="$asset" '$2 == f' SHA256SUMS | sha256sum --check &&
   mkdir -p ~/.local/bin && tar -xzf "$asset" -C ~/.local/bin bigsister &&
@@ -54,8 +54,8 @@ curl -fsSLO "$base/$asset" && curl -fsSLO "$base/SHA256SUMS" &&
 On Windows, in PowerShell (swap `x86_64-pc-windows-msvc` for `aarch64-pc-windows-msvc` on arm64):
 
 ```powershell
-$base = 'https://github.com/yungSNAT/BigSister/releases/download/v0.3.0'
-$asset = 'bigsister-0.3.0-x86_64-pc-windows-msvc.zip'
+$base = 'https://github.com/yungSNAT/BigSister/releases/download/v0.4.0'
+$asset = 'bigsister-0.4.0-x86_64-pc-windows-msvc.zip'
 Invoke-WebRequest "$base/$asset" -OutFile $asset
 Invoke-WebRequest "$base/SHA256SUMS" -OutFile SHA256SUMS
 $sum = (Select-String -Path SHA256SUMS -SimpleMatch $asset).Line.Split(' ')[0]
@@ -64,7 +64,7 @@ Expand-Archive $asset "$env:LOCALAPPDATA\Programs\bigsister" -Force
 & "$env:LOCALAPPDATA\Programs\bigsister\bigsister.exe" --version
 ```
 
-A matching checksum shows the download is intact, not who built it. To check that too, run `gh attestation verify <file> --repo yungSNAT/BigSister --signer-workflow ryanduguid/release-policy/.github/workflows/release-binary.yml --source-ref refs/tags/v0.3.0` with the [GitHub CLI](https://cli.github.com/) (for v0.1.0, use `--repo yungSNAT/ShaphansAudit --source-ref refs/tags/v0.1.0`); [Verify a release](https://github.com/ryanduguid/release-policy/blob/main/docs/verify-a-release.md) explains what it proves.
+A matching checksum shows the download is intact, not who built it. To check that too, run `gh attestation verify <file> --repo yungSNAT/BigSister --signer-workflow ryanduguid/release-policy/.github/workflows/release-binary.yml --source-ref refs/tags/v0.4.0` with the [GitHub CLI](https://cli.github.com/) (for v0.1.0, use `--repo yungSNAT/ShaphansAudit --source-ref refs/tags/v0.1.0`); [Verify a release](https://github.com/ryanduguid/release-policy/blob/main/docs/verify-a-release.md) explains what it proves.
 
 ### From source
 
@@ -107,7 +107,7 @@ bigsister all --since 2026-11-01 --claude-root tests/fixtures/claude --codex-roo
 Part of its output on a machine without `rtk`, with the `startup`, `context`, `schemas`, `polls` and `rereads` sections left out (hook labels name only programs found on your machine):
 
 ```text
-bigsister 0.3.0: records since 2026-11-01 00:00 +11:00
+bigsister 0.4.0: records since 2026-11-01 00:00 +11:00
 claude: 3 files under tests/fixtures/claude (unreadable files or folders: 0, lines skipped: 1, compressed files skipped: 0)
 codex: 2 files under tests/fixtures/codex (unreadable files or folders: 0, lines skipped: 0, compressed files skipped: 0)
 
@@ -217,9 +217,9 @@ A model missing from the file is unpriced, as is one priced by prompt size whose
 
 `--fail-on SECTION=COUNT` gates a CI job: after the report prints, `bigsister` exits 3 and names each section whose findings exceed its count on standard error. Repeat it for several sections, for example `bigsister all --since 24h --fail-on pipes=0 --fail-on hooks=5`. A section's findings are the rows of its tables, counting rows `--limit` leaves out. It names a section the run reports (`ranked` too, with `all`); one it does not report, a count that is not a whole number, or use with `diff` or `completions` is an error. Alone it cannot tell `Nothing scanned` from clean: with no records in the window every count is 0 and the gate passes, so a job pointed at the wrong folder, or run before any session exists, goes green.
 
-`--min-files N` sets the evidence the gate needs: after the report prints, `bigsister` exits 4 when fewer than N transcript files hold a record in the window, and says on standard error how many did against how many it needs. It counts files as `--json` counts each root's `files_with_records`, summed over the roots: a transcript file, or an OpenCode session, with at least one record in the window. The minimum counts files with records across everything the command scans, so with `all` the records of any one tool can meet it for every section; `0` sets no minimum. It outranks `--fail-on`: when both fail, the exit code is 4 and no section's count is named, since a count over too little evidence means nothing. Without it an empty scan exits 0, as before. N must be a whole number; use with `diff` or `completions` is an error. **Unreleased:** `--min-files` is not in v0.3.0, the latest release.
+`--min-files N` sets the evidence the gate needs: after the report prints, `bigsister` exits 4 when fewer than N transcript files hold a record in the window, and says on standard error how many did against how many it needs. It counts files as `--json` counts each root's `files_with_records`, summed over the roots: a transcript file, or an OpenCode session, with at least one record in the window. The minimum counts files with records across everything the command scans, so with `all` the records of any one tool can meet it for every section; `0` sets no minimum. It outranks `--fail-on`: when both fail, the exit code is 4 and no section's count is named, since a count over too little evidence means nothing. Without it an empty scan exits 0, as before. N must be a whole number; use with `diff` or `completions` is an error.
 
-Exit codes: 0 success, 1 a runtime error such as a missing transcript folder, a bad `--since` or a `--fail-on` section the run lacks, 2 a usage error, 3 a `--fail-on` count exceeded, 4 fewer files than `--min-files` (not in v0.3.0).
+Exit codes: 0 success, 1 a runtime error such as a missing transcript folder, a bad `--since` or a `--fail-on` section the run lacks, 2 a usage error, 3 a `--fail-on` count exceeded, 4 fewer files than `--min-files`.
 
 ### In GitHub Actions
 
@@ -228,8 +228,8 @@ On a runner where a coding agent has worked, these steps put the report in the j
 ```yaml
       - name: Install bigsister
         run: |
-          base=https://github.com/yungSNAT/BigSister/releases/download/v0.3.0
-          asset=bigsister-0.3.0-x86_64-unknown-linux-musl.tar.gz
+          base=https://github.com/yungSNAT/BigSister/releases/download/v0.4.0
+          asset=bigsister-0.4.0-x86_64-unknown-linux-musl.tar.gz
           curl -fsSLO "$base/$asset" && curl -fsSLO "$base/SHA256SUMS"
           awk -v f="$asset" '$2 == f' SHA256SUMS | sha256sum --check
           mkdir -p ~/.local/bin && tar -xzf "$asset" -C ~/.local/bin bigsister
@@ -243,7 +243,7 @@ On a runner where a coding agent has worked, these steps put the report in the j
 
 This repository's CI runs the second step on the sample, with `--sample` in place of `--since 24h`: the gate fails there, and CI checks that the exit code is 3 and the report reached the summary.
 
-With v0.3.0 this job passes when no record falls in the window. To enforce the gate, also require evidence, so that an empty scan fails with exit 4 instead; this is the recommended form once a release has `--min-files` (**Unreleased:** v0.3.0 does not, so with the download above this line exits 2):
+As written, this job passes when no record falls in the window. To enforce the gate, also require evidence, so that an empty scan fails with exit 4 instead:
 
 ```sh
 ~/.local/bin/bigsister all --since 24h --markdown --min-files 1 --fail-on pipes=0 > bigsister.md || status=$?
