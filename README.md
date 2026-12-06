@@ -96,7 +96,7 @@ To see a full report before you have transcripts of your own, run it on the samp
 bigsister all --sample
 ```
 
-The sample holds synthetic Claude Code, Codex and pi sessions, with a Claude Code request log, and every section finds something in it. It reads none of your folders and writes no file. `--json`, `--csv`, `--markdown`, `--html`, `--limit`, `--agent` and the price options work with it; `--since` and the folder options do not, as the sample has its own window, from 2026-11-01. Hook labels still name only programs found on your machine.
+The sample holds synthetic Claude Code, Codex and pi sessions, with a Claude Code request log, and every section finds something in it. It reads none of your folders and writes no file. `--json`, `--csv`, `--markdown`, `--html`, `--limit`, `--agent` and the price options work with it (the latest release, v0.2.1, has no `--markdown` or `--html`); `--since` and the folder options do not, as the sample has its own window, from 2026-11-01. Hook labels still name only programs found on your machine.
 
 From a clone, this runs it on the synthetic test transcripts:
 
@@ -215,7 +215,7 @@ Exit codes: 0 success, 1 a runtime error such as a missing transcript folder, a 
 
 ### In GitHub Actions
 
-On a runner where a coding agent has worked, these steps put the report in the job summary, which needs no token permission, and fail the job when a section has more findings than you allow; the report reaches the summary whether or not the gate fails. `--markdown` and `--fail-on` need v0.3.0 or later.
+On a runner where a coding agent has worked, these steps put the report in the job summary, which needs no token permission, and fail the job when a section has more findings than you allow; the report reaches the summary whether or not the gate fails. **Unreleased:** it needs a release after v0.2.1 (`--markdown` and `--fail-on` are not in v0.2.1) and v0.3.0 is not published, so the download below does not work yet and the example is not runnable from the current release assets.
 
 ```yaml
       - name: Install bigsister
