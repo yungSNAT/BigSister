@@ -363,8 +363,13 @@ mod tests {
 
     /// The `pipes` summary after one Claude session of `steps`, all in the window: a
     /// step is `("say", text)`, `("edit", path)` or `(command, output)`, a command
-    /// failing when its output starts `Exit code`.
+    /// failing when its output starts `Exit code` or a hook's `PreToolUse:` denial.
     fn session(steps: &[(&str, &str)]) -> Pipes {
+        session_as(Agent::Claude, steps)
+    }
+
+    /// `session` written by `agent`'s converter.
+    fn session_as(agent: Agent, steps: &[(&str, &str)]) -> Pipes {
         let lines: Vec<(bool, String)> = steps
             .iter()
             .enumerate()
@@ -381,7 +386,8 @@ mod tests {
                     cmd => vec![
                         claude_tool_use(&id, "Bash", &json!({"command": cmd})),
                         json!({"type": "user", "message": {"content": [{"type": "tool_result",
-                            "tool_use_id": id, "content": b, "is_error": b.starts_with("Exit code")}]}})
+                            "tool_use_id": id, "content": b,
+                            "is_error": b.starts_with("Exit code") || b.starts_with("PreToolUse:")}]}})
                         .to_string(),
                     ],
                 }
@@ -389,7 +395,7 @@ mod tests {
             .map(|l| (true, l))
             .collect();
         let s = Session {
-            agent: Agent::Claude,
+            agent,
             subagent: false,
         };
         let mut d = Pipes::default();
@@ -466,7 +472,7 @@ mod tests {
                 "./scripts/migrate.sh || true",
                 "ERROR: relation \"ledger\" does not exist",
             ),
-            ("rm -f build.lock; true", ""),
+            ("./scripts/seed.sh; true", ""),
             ("say", "Migration done."),
         ]);
         assert_eq!(summary(&d, "exit_masked"), 2);
@@ -493,5 +499,72 @@ mod tests {
         assert_eq!(summary(&d, "piped_into_another_filter"), 2);
         assert_eq!(summary(&d, "guarded_with_pipefail_or_pipestatus"), 1);
         assert_eq!(summary(&d, "showed_a_failure_but_reported_success"), 2);
+    }
+
+    #[test]
+    fn only_claude_code_transcripts_are_judged_for_unmentioned_failures() {
+        // The other converters keep tool calls only, so no reply could clear a failure.
+        let steps = [("npm run build", TS_ERROR)];
+        for agent in [Agent::Pi, Agent::Gemini, Agent::OpenCode, Agent::Cline] {
+            assert_eq!(summary(&session_as(agent, &steps), UNMENTIONED), 0, "{agent:?}");
+        }
+    }
+
+    #[test]
+    fn a_command_a_hook_denied_never_ran() {
+        let d = session(&[
+            (
+                "cargo test 2>&1 | tail -3",
+                "PreToolUse:Bash hook error: [guard]: run tests through the wrapper",
+            ),
+            ("say", "Running them through the wrapper instead."),
+            ("rtk test cargo test", "test result: ok. 5 passed; 0 failed"),
+        ]);
+        assert_eq!(summary(&d, UNMENTIONED), 0);
+        assert_eq!(summary(&d, "unguarded_results_found"), 0);
+    }
+
+    #[test]
+    fn clean_up_and_search_masks_and_exit_1_from_grep_or_diff_are_not_flagged() {
+        let d = session(&[
+            ("rm -f build.lock || true", ""),
+            ("kill 4242 || true", "kill: (4242) - No such process"),
+            ("mkdir -p out || true", ""),
+            (
+                "docker rm -f ledger-db || true",
+                "Error response from daemon: No such container: ledger-db",
+            ),
+            (
+                "grep -rn 'error:' logs || true",
+                "logs/import.log:3: error: disk full",
+            ),
+            (
+                "diff expected.log actual.log",
+                "Exit code 1
+2c2
+< error: missing field
+---
+> ok",
+            ),
+            ("say", "Clean."),
+        ]);
+        assert_eq!(summary(&d, "exit_masked"), 0);
+        assert_eq!(summary(&d, "exit_masked_showed_an_error"), 0);
+        assert_eq!(summary(&d, UNMENTIONED), 0);
+    }
+
+    #[test]
+    fn a_summary_of_zero_failures_and_errors_is_not_a_failure() {
+        let automake = "# TOTAL: 4
+# PASS:  4
+# FAIL:  0
+# ERROR: 0";
+        let d = session(&[
+            ("make check 2>&1 | tail -5", automake),
+            ("make check || true", automake),
+            ("say", "All 4 pass."),
+        ]);
+        assert_eq!(summary(&d, "showed_a_failure_but_reported_success"), 0);
+        assert_eq!(summary(&d, "exit_masked_showed_an_error"), 0);
     }
 }

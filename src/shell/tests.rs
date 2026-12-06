@@ -520,9 +520,9 @@ fn build_and_lint_runs_and_other_filters() {
     assert!(filtered.runner && filtered.filtered && !filtered.piped);
     assert!(pipe_check("cargo test | sort | tail").filtered);
     assert!(!pipe_check("git log | grep fix").runner);
-    let remote = pipe_check("ssh ll 'cargo build | grep error'");
+    let remote = pipe_check("ssh build-box 'cargo build | grep error'");
     assert!(remote.filtered && remote.remote && !remote.piped);
-    let local = pipe_check("ssh ll 'cargo build' | grep error");
+    let local = pipe_check("ssh build-box 'cargo build' | grep error");
     assert!(local.filtered && !local.remote);
 }
 
@@ -563,6 +563,10 @@ fn waits_are_written_as_n() {
     assert_eq!(
         without_waits("tail --sleep-interval 5 log"),
         "tail --sleep-interval 5 log"
+    );
+    assert_eq!(
+        without_waits("pytest --timeout 30 tests"),
+        "pytest --timeout 30 tests"
     );
 }
 

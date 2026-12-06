@@ -178,8 +178,9 @@ fn reads_with_no_path_are_not_reads() {
 }
 
 /// `rereads` and `unchanged_rereads` after one Claude session of `steps`, all in the
-/// window: a step is `read <path>`, `page <path> <offset>`, `edit <path>`,
-/// `write <path>`, `compact` or a shell command.
+/// window: a step is `read <path>`, `page <path> <offset>`, `pdf <path> <pages>`,
+/// `edit <path>`, `write <path>`, `tool <name> <command>`, `compact` or a shell
+/// command.
 fn unchanged(steps: &[&str]) -> Value {
     let lines: Vec<(bool, String)> = steps
         .iter()
@@ -194,6 +195,12 @@ fn unchanged(steps: &[&str]) -> Value {
                     "Read",
                     &json!({"file_path": path, "offset": offset.parse::<u64>().expect("a number"), "limit": 50}),
                 ),
+                ["pdf", path, pages] => {
+                    claude_tool_use(&id, "Read", &json!({"file_path": path, "pages": pages}))
+                }
+                ["tool", name, ref command @ ..] => {
+                    claude_tool_use(&id, name, &json!({"command": command.join(" ")}))
+                }
                 ["edit", path] => claude_tool_use(&id, "Edit", &json!({"file_path": path})),
                 ["write", path] => claude_tool_use(&id, "Write", &json!({"file_path": path})),
                 ["compact"] => json!({"type": "system", "subtype": "compact_boundary"}).to_string(),
@@ -265,4 +272,62 @@ fn a_read_after_a_write_or_of_another_range_or_file_is_not_an_unchanged_reread()
 fn a_read_after_a_compaction_counts_as_a_reread_and_later_ones_as_unchanged() {
     let a = "read /home/dev/ledger-kit/config/app.toml";
     assert_eq!(unchanged(&[a, a, "compact", a, a]), json!([[1, 2]]));
+}
+
+#[test]
+fn pages_of_a_pdf_are_different_ranges() {
+    assert_eq!(
+        unchanged(&[
+            "pdf /home/dev/ledger-kit/docs/spec.pdf 1-5",
+            "pdf /home/dev/ledger-kit/docs/spec.pdf 6-10",
+            "pdf /home/dev/ledger-kit/docs/spec.pdf 1-5",
+        ]),
+        json!([[0, 1]])
+    );
+}
+
+#[test]
+fn a_read_after_a_tool_that_may_write_is_not_an_unchanged_reread() {
+    let a = "read /home/dev/ledger-kit/src/names.rs";
+    for between in [
+        "tool PowerShell cargo fmt",
+        "tool Task rename old_name across src",
+        "tool Agent rename old_name across src",
+        "tool mcp__files__write_file src/names.rs",
+    ] {
+        assert_eq!(unchanged(&[a, between, a]), json!([[0, 0]]), "{between}");
+    }
+    // Tools that only read, and a PowerShell command that only reads, change nothing.
+    assert_eq!(
+        unchanged(&[
+            a,
+            "tool Grep old_name",
+            "tool Glob src/**/*.rs",
+            a,
+            "tool PowerShell git status",
+            a,
+        ]),
+        json!([[0, 2]])
+    );
+}
+
+#[test]
+fn a_codex_read_after_another_tool_call_is_not_an_unchanged_reread() {
+    use crate::detectors::codex_tests::{function_call, in_window, replay};
+    let other = json!({"type": "response_item", "payload": {"type": "function_call",
+        "name": "mcp__files__write_file", "arguments": "{}", "call_id": "m"}})
+    .to_string();
+    let plan = json!({"type": "response_item", "payload": {"type": "function_call",
+        "name": "update_plan", "arguments": "{}", "call_id": "p"}})
+    .to_string();
+    let cat = |id| function_call(id, "cat src/names.rs");
+    for (between, n) in [(&other, 0), (&plan, 1)] {
+        let mut d = Rereads::default();
+        replay(&mut d, &in_window(&[cat("a"), between.clone(), cat("b")]));
+        assert_eq!(
+            table_cells(&d, "By agent and scope", &["unchanged_rereads"]),
+            json!([[n]]),
+            "{between}"
+        );
+    }
 }
