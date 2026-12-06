@@ -1272,6 +1272,10 @@ fn pipes_count_unguarded_test_runs_and_masked_failures() {
         "unguarded_reported_success": 2,
         "showed_a_failure_but_reported_success": 1,
         "showed_no_pass_or_fail_line": 0,
+        "piped_into_another_filter": 0,
+        "exit_masked": 0,
+        "exit_masked_showed_an_error": 0,
+        "failed_then_neither_rerun_nor_mentioned": 0,
         "codex_outputs_not_paired": 0,
     });
     assert_eq!(s, &expected);
@@ -2547,7 +2551,7 @@ fn help_says_pipes_reads_codex_commands_too() {
     assert_eq!(code, 0);
     let help = stdout.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(
-        help.contains("a pipe into tail or head hides (Claude, Codex, pi, OpenCode, Gemini, Qwen, Antigravity, Cline)"),
+        help.contains("a pipe into a filter hides, exit masks and failures left unmentioned (Claude, Codex, pi, OpenCode, Gemini, Qwen, Antigravity, Cline)"),
         "{stdout}"
     );
 }

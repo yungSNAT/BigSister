@@ -75,7 +75,9 @@ pub fn pipe_check(cmd: &str) -> PipeCheck {
             .get(i + 1)
             .filter(|_| seg.piped)
             .and_then(|next| command_words(&next.words).first().map(|w| program(w)));
-        let into_tail = next.as_deref().is_some_and(|p| matches!(p, "tail" | "head"));
+        let into_tail = next
+            .as_deref()
+            .is_some_and(|p| matches!(p, "tail" | "head"));
         let into_filter = next.as_deref().is_some_and(|p| FILTERS.contains(&p));
         let remote = match words.first() {
             Some(w) if program(w) == "ssh" => ssh_remote(&words[1..]).map(|r| pipe_check(&r)),

@@ -396,7 +396,6 @@ mod tests {
         d
     }
 
-
     const UNMENTIONED: &str = "failed_then_neither_rerun_nor_mentioned";
     const TS_ERROR: &str = "Exit code 1\nsrc/index.ts(4,7): error TS2322: Type 'string' is not assignable to type 'number'.";
 

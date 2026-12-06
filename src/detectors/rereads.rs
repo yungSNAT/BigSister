@@ -214,13 +214,7 @@ impl Detector for Rereads {
                     for (path, range) in claude_reads(b) {
                         reread |= self.read(s, &path, &range, r.in_window);
                     }
-                    for path in compaction::claude_edit_paths(b) {
-                        self.health.on_edit(s, &path, r.in_window);
-                        self.seen.remove(&normalise_path(&path));
-                    }
-                    if name_of(b) == "Bash" && may_write(input_str(b, "command").unwrap_or("")) {
-                        self.seen.clear();
-                    }
+                    self.wrote(s, b, r.in_window);
                     if reread
                         && fresh
                         && let Some(id) = id
@@ -307,6 +301,18 @@ impl Rereads {
             .values()
             .map(|c| c.reread_priced.exact_usd(c.reread_chars, rate))
             .sum()
+    }
+
+    /// Notes the edits of a Claude `tool_use` block, and forgets the reads it may have
+    /// changed.
+    fn wrote(&mut self, s: &Session, b: &Value, in_window: bool) {
+        for path in compaction::claude_edit_paths(b) {
+            self.health.on_edit(s, &path, in_window);
+            self.seen.remove(&normalise_path(&path));
+        }
+        if name_of(b) == "Bash" && may_write(input_str(b, "command").unwrap_or("")) {
+            self.seen.clear();
+        }
     }
 
     /// Reads a Codex call's reads, or the output of a call that re-read.

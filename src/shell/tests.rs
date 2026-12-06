@@ -552,12 +552,18 @@ fn exit_masks_and_error_lines() {
 
 #[test]
 fn waits_are_written_as_n() {
-    assert_eq!(without_waits("sleep 15; cat job.status"), "sleep N; cat job.status");
+    assert_eq!(
+        without_waits("sleep 15; cat job.status"),
+        "sleep N; cat job.status"
+    );
     assert_eq!(
         without_waits("timeout 1.5m gh run watch && sleep 30s"),
         "timeout N gh run watch && sleep N"
     );
-    assert_eq!(without_waits("tail --sleep-interval 5 log"), "tail --sleep-interval 5 log");
+    assert_eq!(
+        without_waits("tail --sleep-interval 5 log"),
+        "tail --sleep-interval 5 log"
+    );
 }
 
 #[test]
