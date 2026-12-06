@@ -30,21 +30,21 @@ With the [GitHub CLI](https://cli.github.com/) installed, the installer from [re
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/ryanduguid/release-policy/ffbeffd5ff595b9b2fcaa885395ffb21108aaa2b/scripts/install.sh |
-  sh -s -- --modify-path yungSNAT/BigSister v0.2.1
+  sh -s -- --modify-path yungSNAT/BigSister v0.3.0
 ```
 
 On Windows, in PowerShell:
 
 ```powershell
 $url = 'https://raw.githubusercontent.com/ryanduguid/release-policy/ffbeffd5ff595b9b2fcaa885395ffb21108aaa2b/scripts/install.ps1'
-& ([scriptblock]::Create((Invoke-RestMethod $url))) yungSNAT/BigSister v0.2.1 -ModifyPath
+& ([scriptblock]::Create((Invoke-RestMethod $url))) yungSNAT/BigSister v0.3.0 -ModifyPath
 ```
 
-Without the GitHub CLI, check the checksum yourself. On Linux and macOS, this downloads v0.2.1 (swap `x86_64-unknown-linux-musl` for `aarch64-unknown-linux-musl`, `x86_64-apple-darwin` or `aarch64-apple-darwin` as needed, and use `shasum -a 256 --check` on macOS), stops if the file does not match `SHA256SUMS`, and installs to `~/.local/bin`, which must be on your `PATH`:
+Without the GitHub CLI, check the checksum yourself. On Linux and macOS, this downloads v0.3.0 (swap `x86_64-unknown-linux-musl` for `aarch64-unknown-linux-musl`, `x86_64-apple-darwin` or `aarch64-apple-darwin` as needed, and use `shasum -a 256 --check` on macOS), stops if the file does not match `SHA256SUMS`, and installs to `~/.local/bin`, which must be on your `PATH`:
 
 ```bash
-base=https://github.com/yungSNAT/BigSister/releases/download/v0.2.1
-asset=bigsister-0.2.1-x86_64-unknown-linux-musl.tar.gz
+base=https://github.com/yungSNAT/BigSister/releases/download/v0.3.0
+asset=bigsister-0.3.0-x86_64-unknown-linux-musl.tar.gz
 curl -fsSLO "$base/$asset" && curl -fsSLO "$base/SHA256SUMS" &&
   awk -v f="$asset" '$2 == f' SHA256SUMS | sha256sum --check &&
   mkdir -p ~/.local/bin && tar -xzf "$asset" -C ~/.local/bin bigsister &&
@@ -54,8 +54,8 @@ curl -fsSLO "$base/$asset" && curl -fsSLO "$base/SHA256SUMS" &&
 On Windows, in PowerShell (swap `x86_64-pc-windows-msvc` for `aarch64-pc-windows-msvc` on arm64):
 
 ```powershell
-$base = 'https://github.com/yungSNAT/BigSister/releases/download/v0.2.1'
-$asset = 'bigsister-0.2.1-x86_64-pc-windows-msvc.zip'
+$base = 'https://github.com/yungSNAT/BigSister/releases/download/v0.3.0'
+$asset = 'bigsister-0.3.0-x86_64-pc-windows-msvc.zip'
 Invoke-WebRequest "$base/$asset" -OutFile $asset
 Invoke-WebRequest "$base/SHA256SUMS" -OutFile SHA256SUMS
 $sum = (Select-String -Path SHA256SUMS -SimpleMatch $asset).Line.Split(' ')[0]
@@ -64,7 +64,7 @@ Expand-Archive $asset "$env:LOCALAPPDATA\Programs\bigsister" -Force
 & "$env:LOCALAPPDATA\Programs\bigsister\bigsister.exe" --version
 ```
 
-A matching checksum shows the download is intact, not who built it. To check that too, run `gh attestation verify <file> --repo yungSNAT/BigSister --signer-workflow ryanduguid/release-policy/.github/workflows/release-binary.yml --source-ref refs/tags/v0.2.1` with the [GitHub CLI](https://cli.github.com/) (for v0.1.0, use `--repo yungSNAT/ShaphansAudit --source-ref refs/tags/v0.1.0`); [Verify a release](https://github.com/ryanduguid/release-policy/blob/main/docs/verify-a-release.md) explains what it proves.
+A matching checksum shows the download is intact, not who built it. To check that too, run `gh attestation verify <file> --repo yungSNAT/BigSister --signer-workflow ryanduguid/release-policy/.github/workflows/release-binary.yml --source-ref refs/tags/v0.3.0` with the [GitHub CLI](https://cli.github.com/) (for v0.1.0, use `--repo yungSNAT/ShaphansAudit --source-ref refs/tags/v0.1.0`); [Verify a release](https://github.com/ryanduguid/release-policy/blob/main/docs/verify-a-release.md) explains what it proves.
 
 ### From source
 
@@ -96,7 +96,7 @@ To see a full report before you have transcripts of your own, run it on the samp
 bigsister all --sample
 ```
 
-The sample holds synthetic Claude Code, Codex and pi sessions, with a Claude Code request log, and every section finds something in it. It reads none of your folders and writes no file. `--json`, `--csv`, `--markdown`, `--html`, `--limit`, `--agent` and the price options work with it (the latest release, v0.2.1, has no `--markdown` or `--html`); `--since` and the folder options do not, as the sample has its own window, from 2026-11-01. Hook labels still name only programs found on your machine.
+The sample holds synthetic Claude Code, Codex and pi sessions, with a Claude Code request log, and every section finds something in it. It reads none of your folders and writes no file. `--json`, `--csv`, `--markdown`, `--html`, `--limit`, `--agent` and the price options work with it; `--since` and the folder options do not, as the sample has its own window, from 2026-11-01. Hook labels still name only programs found on your machine.
 
 From a clone, this runs it on the synthetic test transcripts:
 
@@ -107,11 +107,11 @@ bigsister all --since 2026-11-01 --claude-root tests/fixtures/claude --codex-roo
 Part of its output on a machine without `rtk`, with the `startup`, `context`, `schemas`, `polls` and `rereads` sections left out (hook labels name only programs found on your machine):
 
 ```text
-bigsister 0.2.1: records since 2026-11-01 00:00 +11:00
+bigsister 0.3.0: records since 2026-11-01 00:00 +11:00
 claude: 3 files under tests/fixtures/claude (unreadable files or folders: 0, lines skipped: 1, compressed files skipped: 0)
 codex: 2 files under tests/fixtures/codex (unreadable files or folders: 0, lines skipped: 0, compressed files skipped: 0)
 
-== pipes: test runs piped into tail or head (Claude and OpenCode Bash, Codex commands, pi bash and powershell, Gemini and Qwen shell) ==
+== pipes: test runs piped into tail or head (Claude, OpenCode and Cline Bash, Codex commands, pi bash and powershell, Gemini and Qwen shell) ==
 test runs: 5
 piped into tail or head: 5
 over ssh not judged: 1
@@ -215,7 +215,7 @@ Exit codes: 0 success, 1 a runtime error such as a missing transcript folder, a 
 
 ### In GitHub Actions
 
-On a runner where a coding agent has worked, these steps put the report in the job summary, which needs no token permission, and fail the job when a section has more findings than you allow; the report reaches the summary whether or not the gate fails. **Unreleased:** it needs a release after v0.2.1 (`--markdown` and `--fail-on` are not in v0.2.1) and v0.3.0 is not published, so the download below does not work yet and the example is not runnable from the current release assets.
+On a runner where a coding agent has worked, these steps put the report in the job summary, which needs no token permission, and fail the job when a section has more findings than you allow; the report reaches the summary whether or not the gate fails.
 
 ```yaml
       - name: Install bigsister
