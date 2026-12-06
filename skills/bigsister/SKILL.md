@@ -40,8 +40,8 @@ The JSON holds `roots` (what was scanned, with lines skipped), `since` and `dete
 | Which day cost most? | `models --by-day` | The by-day table, latest first |
 | Which account costs most? | `models --by-folder --claude-root A --claude-root B` | The by-folder table, one row for each account's config folder |
 | Which tool results are largest or keep erroring? | `tools` | Per tool calls, result characters, errors, cascades and retry churn |
-| Is the agent polling or re-reading files? | `polls`, `rereads` | Repeated commands after failures or truncated outputs; compaction health (`post_pre_ratio`, thrashing, churn) and post-compaction re-reads |
-| Are tests failing behind a pipe? | `pipes` | Test runs piped into `tail` or `head` without `pipefail` |
+| Is the agent polling or re-reading files? | `polls`, `rereads` | Repeated commands (back-off sleeps aside) after failures or truncated outputs; compaction health (`post_pre_ratio`, thrashing, churn), post-compaction re-reads and `unchanged_rereads` |
+| Are failures being hidden? | `pipes` | Test, build and lint runs piped into a filter without `pipefail`; `exit_masked_showed_an_error`; `failed_then_neither_rerun_nor_mentioned` |
 | Are hooks slow? | `hooks` | Runs, cancellations, timeouts and median, p90 and max milliseconds by hook |
 | What did hooks, auto mode or rules block? | `permissions` | `summary.blocked` and the `blocked_by_*` counts, which sum to it; the 'By tool' table; `tool_results_without_decision` counts results from versions that recorded none |
 | How did 2 windows or folders compare? | `diff <before> <after>` | Side-by-side deltas for tokens, cache hit %, cost, turns, compactions and waste |

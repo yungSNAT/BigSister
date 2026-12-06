@@ -111,7 +111,7 @@ bigsister 0.3.0: records since 2026-11-01 00:00 +11:00
 claude: 3 files under tests/fixtures/claude (unreadable files or folders: 0, lines skipped: 1, compressed files skipped: 0)
 codex: 2 files under tests/fixtures/codex (unreadable files or folders: 0, lines skipped: 0, compressed files skipped: 0)
 
-== pipes: test runs piped into tail or head (Claude, OpenCode and Cline Bash, Codex commands, pi bash and powershell, Gemini and Qwen shell) ==
+== pipes: test, build and lint runs piped into a filter, exit masks and failures left unmentioned (Claude, OpenCode and Cline Bash, Codex commands, pi bash and powershell, Gemini and Qwen shell) ==
 test runs: 5
 piped into tail or head: 5
 over ssh not judged: 1
@@ -121,14 +121,20 @@ unguarded results found: 2
 unguarded reported success: 2
 showed a failure but reported success: 1
 showed no pass or fail line: 0
+piped into another filter: 0
+exit masked: 0
+exit masked showed an error: 0
+failed then neither rerun nor mentioned: 0
 codex outputs not paired: 0
 
 By agent
-  agent   test runs  piped into tail or head  over ssh not judged  guarded with pipefail or pipestatus  unguarded  unguarded results found  unguarded reported success  showed a failure but reported success  showed no pass or fail line
-  claude          5                        5                    1                                    1          3                        2                           2                                      1                            0
-Note: An unguarded pipe reports tail's or head's exit status, not the test runner's.
+  agent   test runs  piped into tail or head  over ssh not judged  guarded with pipefail or pipestatus  unguarded  unguarded results found  unguarded reported success  showed a failure but reported success  showed no pass or fail line  piped into another filter  exit masked  exit masked showed an error  failed then neither rerun nor mentioned
+  claude          5                        5                    1                                    1          3                        2                           2                                      1                            0                          0            0                            0                                        0
+Note: A run is a test, build or lint run; an unguarded pipe reports the exit status of the filter it pipes into (tail, head, grep, sed, awk and the like), not the runner's.
 Note: Fix: set -o pipefail before the pipe, or keep the runner's own exit status.
-Note: A Codex command's result is the CommandExecution record Codex wrote as it ended, tied to the command by its text; a command no record ties takes the result its exec cell printed in its place only when the cell printed one result per command and has one command, Codex wrote no such record whilst the cell ran, or it is the one command left untied and each tied command's result is printed whole in its own place. Codex outputs not paired counts the calls with an unguarded test run whose results could not all be paired: a function_call, whose output is not read, or an exec cell that had no call id, whose call id another exec cell in the session had, whose output never came or with a command neither tied nor paired. Codex may run PowerShell, where pipefail does not apply; a failure shown whilst the exit code was 0 is hidden there too.
+Note: An exit mask ends a command with || true, || :, ; true or || exit 0, so the command reports success whatever happened; exit masked showed an error counts those whose output still showed a failure or an error line.
+Note: Failed then neither rerun nor mentioned counts, for Claude-shaped transcripts only, the distinct commands in a session whose result was an error showing a failure or an error line, and that the session neither ran again exactly nor followed with a reply mentioning a failure or an error. A non-zero exit that reports a fact, such as grep finding nothing, shows no error line and is not counted.
+Note: A Codex command's result is the CommandExecution record Codex wrote as it ended, tied to the command by its text; a command no record ties takes the result its exec cell printed in its place only when the cell printed one result per command and has one command, Codex wrote no such record whilst the cell ran, or it is the one command left untied and each tied command's result is printed whole in its own place. Codex outputs not paired counts the calls with an unguarded run or an exit mask whose results could not all be paired: a function_call, whose output is not read, or an exec cell that had no call id, whose call id another exec cell in the session had, whose output never came or with a command neither tied nor paired. Codex may run PowerShell, where pipefail does not apply; a failure shown whilst the exit code was 0 is hidden there too.
 
 == hooks: hook runs, cancellations and durations (Claude) ==
 
