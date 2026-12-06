@@ -4946,10 +4946,13 @@ fn fail_on_rejects_a_missing_section_and_a_bad_value() {
 fn fail_on_does_not_apply_to_diff_or_completions() {
     let (code, _, stderr) = run(&["diff", "7d..now", "now..now", "--fail-on", "pipes=0"]);
     assert_eq!(code, 1);
-    assert!(stderr.contains("do not apply"), "{stderr}");
+    assert_eq!(
+        stderr,
+        "bigsister: --fail-on does not apply to diff or completions\n"
+    );
     let (code, _, stderr) = run(&["completions", "bash", "--fail-on", "pipes=0"]);
     assert_eq!(code, 1);
-    assert!(stderr.contains("do not apply"), "{stderr}");
+    assert!(stderr.contains("--fail-on does not apply"), "{stderr}");
 }
 
 /// The transcript files holding a record in the window, summed over the roots: the count
@@ -5027,7 +5030,11 @@ fn no_records_pass_fail_on_alone_and_fail_min_files() {
         "--fail-on",
         "pipes=0",
     ];
-    for (extra, want) in [(&[][..], 0), (&["--min-files", "1"][..], 4)] {
+    for (extra, want) in [
+        (&[][..], 0),
+        (&["--min-files", "0"][..], 0),
+        (&["--min-files", "1"][..], 4),
+    ] {
         let (code, stdout, stderr) = run(&[&base[..], extra].concat());
         assert_eq!(code, want, "{extra:?}: {stderr}");
         assert!(stdout.starts_with("# bigsister "), "{stdout}");
@@ -5042,17 +5049,103 @@ fn no_records_pass_fail_on_alone_and_fail_min_files() {
 
 #[test]
 fn min_files_rejects_a_bad_value_and_diff_or_completions() {
-    for bad in ["x", "-1", "1.5", ""] {
+    let too_big = "18446744073709551616";
+    for bad in ["x", "-1", "1.5", "", too_big] {
         let (code, _, stderr) = run(&fixture_args("pipes", &["--min-files", bad]));
         assert_eq!(code, 2, "{bad}: {stderr}");
+        assert!(
+            bad == "-1" || stderr.contains("invalid value"),
+            "{bad}: {stderr}"
+        );
     }
-    for args in [
-        &["diff", "7d..now", "now..now", "--min-files", "1"][..],
-        &["completions", "bash", "--min-files", "1"][..],
-    ] {
-        let (code, _, stderr) = run(args);
-        assert_eq!(code, 1, "{args:?}");
-        assert!(stderr.contains("do not apply"), "{stderr}");
+    let (code, _, stderr) = run(&fixture_args(
+        "pipes",
+        &["--min-files", "1", "--min-files", "2"],
+    ));
+    assert_eq!(code, 2, "{stderr}");
+    assert!(stderr.contains("cannot be used multiple times"), "{stderr}");
+    let gates = [
+        (&["--fail-on", "pipes=0"][..], "--fail-on does not apply"),
+        (&["--min-files", "1"][..], "--min-files does not apply"),
+        (
+            &["--fail-on", "pipes=0", "--min-files", "1"][..],
+            "--fail-on and --min-files do not apply",
+        ),
+    ];
+    for (gate, want) in gates {
+        for head in [
+            &["diff", "7d..now", "now..now"][..],
+            &["completions", "bash"][..],
+        ] {
+            let args = [head, gate].concat();
+            let (code, _, stderr) = run(&args);
+            assert_eq!(code, 1, "{args:?}");
+            assert_eq!(
+                stderr,
+                format!("bigsister: {want} to diff or completions\n")
+            );
+        }
+    }
+}
+
+/// `--min-files 0` and the largest value the type holds are accepted: 0 sets no minimum, and
+/// the largest value exceeds any count, so it exits 4.
+#[test]
+fn min_files_zero_sets_no_minimum_and_the_largest_value_fails() {
+    let (code, _, stderr) = run(&fixture_args("polls", &["--min-files", "0"]));
+    assert_eq!(code, 0, "{stderr}");
+    assert!(stderr.is_empty(), "{stderr}");
+    let max = u64::MAX.to_string();
+    let (code, _, stderr) = run(&fixture_args("polls", &["--min-files", &max]));
+    assert_eq!(code, 4, "{stderr}");
+    assert!(
+        stderr.contains(&format!("fewer than the {max} --min-files")),
+        "{stderr}"
+    );
+}
+
+/// The count spans every folder `all` reads: the total meets a minimum that no single folder
+/// meets, so one tool's records can satisfy the gate for every section.
+#[test]
+fn min_files_counts_across_every_root_the_command_scans() {
+    let doc = report("all", &[]);
+    let counts: Vec<u64> = doc["roots"]
+        .as_array()
+        .expect("roots")
+        .iter()
+        .map(|r| r["files_with_records"].as_u64().expect("count"))
+        .filter(|n| *n > 0)
+        .collect();
+    assert!(counts.len() > 1, "the fixture needs 2 roots with records");
+    let total = files_with_records(&doc);
+    assert!(total > *counts.iter().max().expect("a root"));
+    let gate = format!("polls={}", findings(&doc, "polls"));
+    let (code, _, stderr) = run(&fixture_args(
+        "all",
+        &["--min-files", &total.to_string(), "--fail-on", &gate],
+    ));
+    assert_eq!(code, 0, "{stderr}");
+    let above = (total + 1).to_string();
+    let (code, _, stderr) = run(&fixture_args("all", &["--min-files", &above]));
+    assert_eq!(code, 4, "{stderr}");
+}
+
+/// Exit 4 comes after the report, whatever its format.
+#[test]
+fn min_files_not_met_still_writes_the_json_csv_and_html_report() {
+    let above = (files_with_records(&report("polls", &[])) + 1).to_string();
+    for format in ["--json", "--csv", "--html"] {
+        let (code, stdout, stderr) = run(&fixture_args("polls", &["--min-files", &above, format]));
+        assert_eq!(code, 4, "{format}: {stderr}");
+        assert!(
+            stderr.contains("--min-files requires"),
+            "{format}: {stderr}"
+        );
+        match format {
+            "--json" => assert!(serde_json::from_str::<Value>(&stdout).is_ok(), "{stdout}"),
+            "--html" => assert!(stdout.starts_with("<!DOCTYPE html>\n"), "{stdout}"),
+            _ => assert!(stdout.contains(','), "{stdout}"),
+        }
     }
 }
 

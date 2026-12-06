@@ -91,11 +91,21 @@ fn verdict(cli: &Cli, stats: &[scan::RootStats], breaches: Vec<String>) -> (u8, 
 }
 
 fn reject_gate(cli: &Cli) -> Result<(), String> {
-    if cli.fail_on.is_empty() && cli.min_files.is_none() {
-        Ok(())
-    } else {
-        Err("--fail-on and --min-files do not apply to diff or completions".to_owned())
+    let given: Vec<&str> = [
+        ("--fail-on", !cli.fail_on.is_empty()),
+        ("--min-files", cli.min_files.is_some()),
+    ]
+    .into_iter()
+    .filter_map(|(name, present)| present.then_some(name))
+    .collect();
+    if given.is_empty() {
+        return Ok(());
     }
+    let verb = if given.len() == 1 { "does" } else { "do" };
+    Err(format!(
+        "{} {verb} not apply to diff or completions",
+        given.join(" and ")
+    ))
 }
 
 /// The `--fail-on` thresholds exceeded. A section's findings are its table rows, counting
