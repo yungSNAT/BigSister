@@ -15,7 +15,7 @@ use crate::prices::{self, Priced};
 use crate::programs::Programs;
 use crate::report::{Opts, Section, Table};
 use crate::scan::{Agent, Detector, Record, Session};
-use crate::shell::{Step, verb_class};
+use crate::shell::{Step, verb_class, without_waits};
 
 const CLAUDE_EDIT_TOOLS: [&str; 4] = ["Edit", "Write", "MultiEdit", "NotebookEdit"];
 
@@ -247,7 +247,7 @@ impl Detector for Polls {
         .collect();
         Section {
             name: "polls",
-            title: "commands repeated exactly within a session",
+            title: "commands repeated within a session, exactly but for sleep and timeout durations",
             summary,
             tables: vec![
                 self.totals_table(opts),
@@ -263,7 +263,7 @@ impl Detector for Polls {
 /// The section's notes.
 fn notes() -> Vec<String> {
     vec![
-        "A poll repeats a command with no file edit since its last run; a rerun follows an edit.".to_owned(),
+        "A poll repeats a command with no file edit since its last run; a rerun follows an edit. Commands are compared with each sleep and timeout duration written as N, so a loop whose waits grow is one command.".to_owned(),
         "Edits made through shell commands are not seen, so some polls may be reruns.".to_owned(),
         "Command results count every non-blank command in the window by verb class, polled or not: results are those read, and result chars their characters of text, for Codex only what the exec cell printed of them, which is what reached the model.".to_owned(),
         "Polls after failure repeat a command whose previous run's result was read before the repeat and marked as an error, which a hook's denial also is; poll chars are the characters of text in polls' results, for Codex only of what the exec cell printed of them. A Codex command's result is the CommandExecution record Codex wrote as it ended, tied to the command by its text; a command no record ties takes the result its exec cell printed in its place only when the cell printed one result per command and has one command, Codex wrote no such record whilst the cell ran, or it is the one command left untied and each tied command's result is printed whole in its own place; Codex marks a failure by a non-zero exit code. Codex outputs not paired counts the calls in the window whose results could not all be paired: a function_call, whose output is not read, or an exec cell that had no call id, whose call id another exec cell in the session had, whose output never came or with a command neither tied nor paired. Codex commands not paired counts those commands, whose results were not judged.".to_owned(),
@@ -394,7 +394,8 @@ impl Polls {
         in_window: bool,
         awaits: bool,
     ) -> Option<Awaited> {
-        let key = cmd.trim();
+        let key = without_waits(cmd.trim());
+        let key = key.as_ref();
         if in_window {
             self.totals
                 .entry((s.agent, s.scope()))

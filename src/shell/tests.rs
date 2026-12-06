@@ -201,6 +201,7 @@ fn pipe_checks() {
         PipeCheck {
             runner: true,
             piped: true,
+            filtered: false,
             remote: false,
             guarded: false
         }
@@ -502,4 +503,84 @@ fn labels_name_only_known_programs() {
 #[test]
 fn normalise_path_folds_case_and_slashes() {
     assert_eq!(normalise_path(r"'C:\Hub\A.md'"), "c:/hub/a.md");
+}
+
+#[test]
+fn build_and_lint_runs_and_other_filters() {
+    for run in [
+        "cargo clippy 2>&1 | tail -5",
+        "cargo build --release | head",
+        "go vet ./... | tail",
+        "npx tsc --noEmit | head -20",
+        "make check | tail",
+    ] {
+        assert!(pipe_check(run).piped, "{run}");
+    }
+    let filtered = pipe_check("go test ./... 2>&1 | grep -v '^ok'");
+    assert!(filtered.runner && filtered.filtered && !filtered.piped);
+    assert!(pipe_check("cargo test | sort | tail").filtered);
+    assert!(!pipe_check("git log | grep fix").runner);
+    let remote = pipe_check("ssh ll 'cargo build | grep error'");
+    assert!(remote.filtered && remote.remote && !remote.piped);
+    let local = pipe_check("ssh ll 'cargo build' | grep error");
+    assert!(local.filtered && !local.remote);
+}
+
+#[test]
+fn exit_masks_and_error_lines() {
+    for masked in [
+        "./scripts/migrate.sh || true",
+        "rm -f a.lock; true",
+        "npm run lint || :",
+        "make clean || exit 0 ",
+    ] {
+        assert!(masks_exit(masked), "{masked}");
+    }
+    assert!(!masks_exit("test -f a || touch a"));
+    assert!(!masks_exit("echo 'a || true'"));
+    for text in [
+        "error[E0308]: mismatched types",
+        "src/index.ts(4,7): error TS2322: bad",
+        "ERROR: relation \"ledger\" does not exist",
+        "--- FAIL: TestPost (0.00s)",
+    ] {
+        assert!(shows_error(text), "{text}");
+    }
+    assert!(!shows_error("test parse_error_messages ... ok\n0 errors"));
+    assert!(!shows_error("Exit code 1"));
+}
+
+#[test]
+fn waits_are_written_as_n() {
+    assert_eq!(without_waits("sleep 15; cat job.status"), "sleep N; cat job.status");
+    assert_eq!(
+        without_waits("timeout 1.5m gh run watch && sleep 30s"),
+        "timeout N gh run watch && sleep N"
+    );
+    assert_eq!(without_waits("tail --sleep-interval 5 log"), "tail --sleep-interval 5 log");
+}
+
+#[test]
+fn commands_that_may_write() {
+    for read_only in [
+        "ls src",
+        "wc -l src/a.rs && git log -1 --oneline",
+        "cd src; cat a.rs 2>&1",
+        "sed -n 1,20p a.rs",
+        "grep -rn TODO src 2>/dev/null",
+        "X=1 git status --short",
+        "",
+    ] {
+        assert!(!may_write(read_only), "{read_only}");
+    }
+    for writes in [
+        "sed -i 's/a/b/' a.rs",
+        "python3 tools/gen.py",
+        "cat a.md > b.md",
+        "echo x >>b.md",
+        "git checkout a.rs",
+        "git",
+    ] {
+        assert!(may_write(writes), "{writes}");
+    }
 }

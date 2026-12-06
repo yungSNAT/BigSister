@@ -164,11 +164,11 @@ pub enum Command {
     Context,
     /// Tool schemas loaded against tools called, and skills listed against skills used (Claude)
     Schemas,
-    /// Test runs whose exit status a pipe into tail or head hides (Claude, Codex, pi, OpenCode, Gemini, Qwen, Antigravity, Cline)
+    /// Test, build and lint runs a pipe into a filter hides, exit masks and failures left unmentioned (Claude, Codex, pi, OpenCode, Gemini, Qwen, Antigravity, Cline)
     Pipes,
     /// Commands repeated with no edit in between (Claude, Codex, pi, OpenCode, Gemini, Qwen, Antigravity, Cline)
     Polls,
-    /// Files read again after a context compaction (Claude, Codex, pi, OpenCode, Qwen)
+    /// Files read again after a context compaction, or unchanged (Claude, Codex, pi, OpenCode, Qwen)
     Rereads,
     /// Tool calls by tool: result sizes, errors, error cascades and retry churn (Claude, pi, OpenCode, Gemini, Qwen, Antigravity, Cline, OTLP)
     Tools,

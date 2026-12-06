@@ -1,4 +1,5 @@
-//! Files read again after a context compaction that were read before it.
+//! Files read again after a context compaction that were read before it, and files
+//! read again unchanged within a session.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -13,9 +14,9 @@ use super::{
 use crate::prices::{self, Priced};
 use crate::report::{Opts, Section, Table, display_path, median, ratio};
 use crate::scan::{Agent, Detector, Record, Session};
-use crate::shell::{normalise_path, read_targets};
+use crate::shell::{may_write, normalise_path, read_targets};
 
-const COLUMNS: [&str; 12] = [
+const COLUMNS: [&str; 13] = [
     "agent",
     "scope",
     "sessions_compacted",
@@ -28,6 +29,7 @@ const COLUMNS: [&str; 12] = [
     "unpriced_tokens_est",
     "rereads_per_compaction",
     "reread_share",
+    "unchanged_rereads",
 ];
 
 /// The columns of the table by compaction trigger.
@@ -69,6 +71,7 @@ struct Counts {
     reread_chars: u64,
     /// The part of `reread_chars` a priced model read.
     reread_priced: Priced,
+    unchanged_rereads: u64,
 }
 
 /// Re-reads per compaction.
@@ -76,6 +79,9 @@ struct Counts {
 pub struct Rereads {
     before: HashSet<String>,
     current: HashSet<String>,
+    /// By path, the ranges read since the session's last compaction and the last write
+    /// that may have changed the file.
+    seen: HashMap<String, HashSet<String>>,
     compacted_in_window: bool,
     /// Claude calls that re-read and whose result has not been read yet, by
     /// `tool_use` id.
@@ -153,6 +159,7 @@ impl Detector for Rereads {
     fn begin(&mut self, _s: &Session) {
         self.before.clear();
         self.current.clear();
+        self.seen.clear();
         self.compacted_in_window = false;
         self.claude.clear();
         self.unread.clear();
@@ -164,6 +171,7 @@ impl Detector for Rereads {
         // The session stays compacted if its left path was.
         self.before.clear();
         self.current.clear();
+        self.seen.clear();
         self.claude.clear();
         self.unread.clear();
         self.health.branch();
@@ -203,11 +211,15 @@ impl Detector for Rereads {
                     let id = b.get("id").and_then(Value::as_str);
                     let fresh = self.claude.note(id);
                     let mut reread = false;
-                    for path in claude_read_paths(b) {
-                        reread |= self.read(s, &path, r.in_window);
+                    for (path, range) in claude_reads(b) {
+                        reread |= self.read(s, &path, &range, r.in_window);
                     }
                     for path in compaction::claude_edit_paths(b) {
                         self.health.on_edit(s, &path, r.in_window);
+                        self.seen.remove(&normalise_path(&path));
+                    }
+                    if name_of(b) == "Bash" && may_write(input_str(b, "command").unwrap_or("")) {
+                        self.seen.clear();
                     }
                     if reread
                         && fresh
@@ -254,6 +266,7 @@ impl Detector for Rereads {
                 json!(c.reread_priced.unpriced_tokens(c.reread_chars)),
                 ratio(c.rereads, c.compactions),
                 ratio(c.rereads, c.reads),
+                json!(c.unchanged_rereads),
             ]);
         }
         table.truncate(opts.limit);
@@ -265,7 +278,7 @@ impl Detector for Rereads {
         tables.push(self.health.table(opts));
         Section {
             name: "rereads",
-            title: "files read again after a context compaction",
+            title: "files read again after a context compaction, or unchanged",
             summary: std::iter::once((
                 "codex_outputs_not_paired".to_owned(),
                 json!(self.codex.unpaired),
@@ -276,6 +289,7 @@ impl Detector for Rereads {
             notes: vec![
                 "A re-read is a file read after a compaction that was read before it and not yet since.".to_owned(),
                 "Reread share divides re-reads by every read in the window, in compacted sessions or not.".to_owned(),
+                "An unchanged re-read reads a path and range already read in the session, since its last compaction, with no write between that may have changed the file: an edit or write of that path, or a shell command other than a reader, ls, wc, grep, rg, pwd, stat, diff, echo, cd or git log, status, diff, show or blame, or one that redirects output to a file. A range is the offset and limit of a Read, or the whole command of a shell reader, so pages of a file are not re-reads.".to_owned(),
                 compaction::HEALTH_NOTE.to_owned(),
                 "By compaction trigger: the trigger is the compactMetadata trigger Claude Code records on each compaction, such as auto or manual, printed as tool names are ((other) for any other text); Codex, pi, OpenCode and Qwen record none. Pre-compaction tokens are the preTokens it records, measured, not estimated: the median (by nearest rank, so the lower of 2 middle values) and largest of the row's compactions that record them; a row none of whose compactions records them shows null. A re-read, with its result, counts toward the trigger of the latest compaction before its call in its session.".to_owned(),
                 "Reread chars are the characters of text in the results of calls that re-read, each call counted once; a result holds what the tool returned, which can be more or less than the file. A Codex call's result is all the text its exec cell printed; Codex outputs not paired counts the calls in the window that re-read but were a function_call, whose output is not read, or an exec cell that had no call id, shared it with another exec cell in the session or whose output never came.".to_owned(),
@@ -301,11 +315,19 @@ impl Rereads {
         if let Some(call) = codex_call(r) {
             for path in compaction::codex_patch_paths(r) {
                 self.health.on_edit(s, &path, r.in_window);
+                self.seen.remove(&normalise_path(&path));
             }
-            let from_commands = call.commands().flat_map(read_targets);
             let mut reread = false;
-            for path in from_commands.chain(call.reads.iter().cloned()) {
-                reread |= self.read(s, &path, r.in_window);
+            for cmd in call.commands() {
+                for path in read_targets(cmd) {
+                    reread |= self.read(s, &path, cmd, r.in_window);
+                }
+                if may_write(cmd) {
+                    self.seen.clear();
+                }
+            }
+            for path in &call.reads {
+                reread |= self.read(s, path, "", r.in_window);
             }
             self.codex.call(r, &call, reread.then(Vec::new));
         } else if !self.codex.record(r)
@@ -341,6 +363,7 @@ impl Rereads {
         }
         let current = std::mem::take(&mut self.current);
         self.before.extend(current);
+        self.seen.clear();
     }
 
     /// Adds the size of the result of a call that re-read under `trigger`, the trigger of
@@ -358,17 +381,24 @@ impl Rereads {
             .push((s.agent, s.scope(), trigger.to_owned(), size));
     }
 
-    /// Notes one read and says whether it is a re-read counted in the window.
-    fn read(&mut self, s: &Session, raw: &str, in_window: bool) -> bool {
+    /// Notes one read of `range` of a file and says whether it is a re-read counted in
+    /// the window.
+    fn read(&mut self, s: &Session, raw: &str, range: &str, in_window: bool) -> bool {
         let path = normalise_path(raw);
         if path.is_empty() {
             return false;
         }
         self.health.on_read(s, &path, in_window);
+        let unchanged = !self
+            .seen
+            .entry(path.clone())
+            .or_default()
+            .insert(range.trim().to_owned());
         let mut reread = false;
         if in_window {
             let c = self.totals.entry((s.agent, s.scope())).or_default();
             c.reads += 1;
+            c.unchanged_rereads += u64::from(unchanged);
             if !self.current.contains(&path) && self.before.contains(&path) {
                 c.rereads += 1;
                 *self.paths.entry(path.clone()).or_default() += 1;
@@ -441,14 +471,24 @@ impl Rereads {
     }
 }
 
-/// The paths one Claude `tool_use` block reads.
-fn claude_read_paths(b: &Value) -> Vec<String> {
+/// The paths one Claude `tool_use` block reads, each with its range: a `Read`'s offset
+/// and limit, or a shell reader's command.
+fn claude_reads(b: &Value) -> Vec<(String, String)> {
     match name_of(b) {
         "Read" => input_str(b, "file_path")
-            .map(str::to_owned)
+            .map(|p| {
+                let at = |k| b.pointer(&format!("/input/{k}")).unwrap_or(&Value::Null);
+                (p.to_owned(), format!("{} {}", at("offset"), at("limit")))
+            })
             .into_iter()
             .collect(),
-        "Bash" => read_targets(input_str(b, "command").unwrap_or("")),
+        "Bash" => {
+            let cmd = input_str(b, "command").unwrap_or("");
+            read_targets(cmd)
+                .into_iter()
+                .map(|p| (p, cmd.to_owned()))
+                .collect()
+        }
         _ => Vec::new(),
     }
 }
