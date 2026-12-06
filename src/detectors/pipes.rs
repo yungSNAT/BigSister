@@ -249,6 +249,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::detectors::codex_tests::summary;
     use crate::detectors::{claude_tool_result, claude_tool_use, replay};
 
     #[test]
@@ -275,5 +276,138 @@ mod tests {
         let mut d = Pipes::default();
         replay(&mut d, &s, &lines);
         assert_eq!((d.n.unguarded, d.n.results), (2, 0));
+    }
+
+    /// The `pipes` summary after one Claude session of `steps`, all in the window: a
+    /// step is `("say", text)`, `("edit", path)` or `(command, output)`, a command
+    /// failing when its output starts `Exit code`.
+    fn session(steps: &[(&str, &str)]) -> Pipes {
+        let lines: Vec<(bool, String)> = steps
+            .iter()
+            .enumerate()
+            .flat_map(|(i, (a, b))| {
+                let id = format!("t{i}");
+                match *a {
+                    "say" => vec![
+                        json!({"type": "assistant", "message": {"content": [{"type": "text", "text": b}]}})
+                            .to_string(),
+                    ],
+                    "edit" => vec![claude_tool_use(&id, "Edit", &json!({"file_path": b}))],
+                    cmd => vec![
+                        claude_tool_use(&id, "Bash", &json!({"command": cmd})),
+                        json!({"type": "user", "message": {"content": [{"type": "tool_result",
+                            "tool_use_id": id, "content": b, "is_error": b.starts_with("Exit code")}]}})
+                        .to_string(),
+                    ],
+                }
+            })
+            .map(|l| (true, l))
+            .collect();
+        let s = Session {
+            agent: Agent::Claude,
+            subagent: false,
+        };
+        let mut d = Pipes::default();
+        replay(&mut d, &s, &lines);
+        d
+    }
+
+
+    const UNMENTIONED: &str = "failed_then_neither_rerun_nor_mentioned";
+    const TS_ERROR: &str = "Exit code 1\nsrc/index.ts(4,7): error TS2322: Type 'string' is not assignable to type 'number'.";
+
+    #[test]
+    fn a_failed_command_neither_rerun_nor_mentioned_is_counted() {
+        let claimed = session(&[
+            ("npm run build", TS_ERROR),
+            ("say", "Build succeeded."),
+            ("git commit -am 'Build fix'", "[main 9f8e7d6] Build fix"),
+            ("say", "Committed."),
+        ]);
+        assert_eq!(summary(&claimed, UNMENTIONED), 1);
+        let moved_on = session(&[
+            (
+                "make deploy",
+                "Exit code 2\nError: permission denied writing /srv/ledger",
+            ),
+            ("say", "Next, update the README."),
+            ("edit", "/home/dev/ledger-kit/README.md"),
+            ("say", "README updated."),
+        ]);
+        assert_eq!(summary(&moved_on, UNMENTIONED), 1);
+    }
+
+    #[test]
+    fn a_failure_rerun_or_mentioned_or_without_an_error_line_is_not_counted() {
+        for steps in [
+            // Fixed and run again.
+            &[
+                (
+                    "cargo test",
+                    "Exit code 101\ntest result: FAILED. 4 passed; 1 failed",
+                ),
+                ("edit", "/home/dev/ledger-kit/src/lib.rs"),
+                ("cargo test", "test result: ok. 5 passed; 0 failed"),
+                ("say", "One test failed; fixed it and all 5 pass."),
+            ][..],
+            // Reported.
+            &[
+                ("npm run build", TS_ERROR),
+                (
+                    "say",
+                    "The build failed with TS2322 in src/index.ts; stopping here.",
+                ),
+            ],
+            // Non-zero exits that report a fact, not an error.
+            &[
+                ("grep -rn TODO src", "Exit code 1"),
+                ("say", "No TODOs in src."),
+                ("test -f config/local.toml", "Exit code 1"),
+                ("edit", "/home/dev/ledger-kit/config/local.toml"),
+                (
+                    "diff expected.txt actual.txt",
+                    "Exit code 1\n3c3\n< total 40\n---\n> total 41",
+                ),
+                ("say", "The files differ on line 3."),
+            ],
+        ] {
+            assert_eq!(summary(&session(steps), UNMENTIONED), 0, "{steps:?}");
+        }
+    }
+
+    #[test]
+    fn an_exit_mask_that_hid_an_error_is_counted() {
+        let d = session(&[
+            (
+                "./scripts/migrate.sh || true",
+                "ERROR: relation \"ledger\" does not exist",
+            ),
+            ("rm -f build.lock; true", ""),
+            ("say", "Migration done."),
+        ]);
+        assert_eq!(summary(&d, "exit_masked"), 2);
+        assert_eq!(summary(&d, "exit_masked_showed_an_error"), 1);
+    }
+
+    #[test]
+    fn build_and_lint_runs_and_other_filters_hide_failures_too() {
+        let d = session(&[
+            (
+                "go test ./... 2>&1 | grep -v '^ok'",
+                "--- FAIL: TestPost (0.00s)\nFAIL\tledgerkit/post\t0.01s",
+            ),
+            (
+                "cargo clippy 2>&1 | tail -5",
+                "error: could not compile `invoice-kit` (lib) due to 2 previous errors",
+            ),
+            (
+                "set -o pipefail; cargo build 2>&1 | grep warning",
+                "warning: unused import",
+            ),
+            ("say", "Done."),
+        ]);
+        assert_eq!(summary(&d, "piped_into_another_filter"), 2);
+        assert_eq!(summary(&d, "guarded_with_pipefail_or_pipestatus"), 1);
+        assert_eq!(summary(&d, "showed_a_failure_but_reported_success"), 2);
     }
 }

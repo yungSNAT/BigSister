@@ -112,3 +112,26 @@ fn command_results_count_every_run_in_the_window_by_verb_class() {
     assert_eq!(r("ls"), Some((1, 0, 0)));
     assert_eq!(r("cargo"), None);
 }
+
+#[test]
+fn sleep_and_timeout_durations_do_not_split_a_polling_loop() {
+    let bash = |id: &str, cmd: &str| {
+        crate::detectors::claude_tool_use(id, "Bash", &json!({"command": cmd}))
+    };
+    let c = claude_totals(&[
+        bash("toolu_a", "sleep 10; cat job.status"),
+        bash("toolu_b", "sleep 15; cat job.status"),
+        bash("toolu_c", "sleep 20; cat job.status"),
+        bash("toolu_d", "timeout 30 gh run watch 4242"),
+        bash("toolu_e", "timeout 1.5m gh run watch 4242"),
+    ]);
+    assert_eq!(c.polls, 3);
+    // A sleep before a different check, and different files, are not repeats.
+    let c = claude_totals(&[
+        bash("toolu_a", "sleep 2"),
+        bash("toolu_b", "curl -s localhost:8080/health"),
+        bash("toolu_c", "sleep 5; cat a.status"),
+        bash("toolu_d", "sleep 5; cat b.status"),
+    ]);
+    assert_eq!(c.polls, 0);
+}
