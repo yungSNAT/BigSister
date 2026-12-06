@@ -3,7 +3,7 @@
 //! neither run again nor mentioned (Claude and OpenCode Bash, Codex commands, pi bash and powershell calls, and Gemini
 //! CLI and Qwen Code `run_shell_command` calls).
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -40,6 +40,7 @@ struct Counts {
     masked: u64,
     masked_error_shown: u64,
     unmentioned: u64,
+    problem_runs: u64,
 }
 
 impl Counts {
@@ -85,8 +86,8 @@ pub struct Pipes {
     /// been read, with what to judge in each command's result.
     codex: CodexCalls<Watch>,
     /// Commands of this Claude session that failed with an error line, not yet run again
-    /// or followed by a reply that mentions a failure.
-    failed: HashSet<String>,
+    /// or followed by a reply that mentions a failure, with whether already counted as a problem run.
+    failed: HashMap<String, bool>,
     n: Counts,
     by_agent: BTreeMap<Agent, Counts>,
 }
@@ -131,6 +132,10 @@ impl Detector for Pipes {
         true
     }
 
+    fn gate_findings(&self) -> Option<usize> {
+        Some(usize::try_from(self.n.problem_runs).unwrap_or(usize::MAX))
+    }
+
     fn prefilter(&self) -> Option<crate::scan::Prefilter> {
         Some(crate::scan::Prefilter::Superset(pipes_prefilter))
     }
@@ -144,7 +149,11 @@ impl Detector for Pipes {
         self.codex.end();
         let n = self.failed.len() as u64;
         if n > 0 {
-            self.add(s.agent, |c| c.unmentioned += n);
+            let uncounted = self.failed.values().filter(|&&counted| !counted).count() as u64;
+            self.add(s.agent, |c| {
+                c.unmentioned += n;
+                c.problem_runs += uncounted;
+            });
         }
     }
 
@@ -248,7 +257,11 @@ impl Pipes {
                 && shows_error(&text)
                 && !(text.lines().next() == Some("Exit code 1") && failure_expected(&cmd, 1))
             {
-                self.failed.insert(cmd);
+                let counted = watch != Watch::Nothing;
+                self.failed
+                    .entry(cmd)
+                    .and_modify(|prev| *prev |= counted)
+                    .or_insert(counted);
             }
             self.judge(s.agent, watch, &text, success);
         }
@@ -262,13 +275,19 @@ impl Pipes {
 
     /// Judges one command and says what to judge in its result.
     fn command(&mut self, agent: Agent, cmd: &str) -> Watch {
-        let check = pipe_check(cmd);
-        let otherwise = if masks_exit(cmd) {
+        let masked = masks_exit(cmd);
+        let otherwise = if masked {
             self.add(agent, |c| c.masked += 1);
             Watch::Masked
         } else {
             Watch::Nothing
         };
+        let check = pipe_check(cmd);
+        let unguarded_pipe =
+            check.runner && (check.piped || check.filtered) && !check.remote && !check.guarded;
+        if masked || unguarded_pipe {
+            self.add(agent, |c| c.problem_runs += 1);
+        }
         if !check.runner {
             return otherwise;
         }

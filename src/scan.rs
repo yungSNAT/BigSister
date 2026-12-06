@@ -143,6 +143,10 @@ pub trait Detector {
     /// million tokens, or `None` when it has no price or no model did. `in_window` is
     /// whether the reading reply itself falls inside the scan window.
     fn read_by(&mut self, _s: &Session, _usd_per_mtok: Option<f64>, _in_window: bool) {}
+    /// Count for `--fail-on`, when distinct from rendered table rows.
+    fn gate_findings(&self) -> Option<usize> {
+        None
+    }
     /// Whether the detector reads Claude Code's request blobs, lines that can be large and
     /// that every other detector is spared.
     fn reads_request_blobs(&self) -> bool {

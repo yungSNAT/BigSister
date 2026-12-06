@@ -59,7 +59,7 @@ pub fn run(cli: &Cli) -> Result<(String, u8, Vec<String>), String> {
         usd_per_mtok: cli.usd_per_mtok,
         prices_source: prices.source(),
     };
-    let mut sections = build_sections(cli, &prices, &dets, &stats, &opts);
+    let (mut sections, gate) = build_sections(cli, &prices, &dets, &stats, &opts);
     if cli.command == cli::Command::All {
         sections.insert(0, ranked_section(cli, &prices, &dets, &opts));
     }
@@ -70,7 +70,7 @@ pub fn run(cli: &Cli) -> Result<(String, u8, Vec<String>), String> {
         home: home.as_deref(),
         records_scanned: stats.iter().any(|r| r.files_with_records > 0),
     };
-    let (code, lines) = verdict(cli, &stats, breaches(cli, &sections)?);
+    let (code, lines) = verdict(cli, &stats, breaches(cli, &sections, &gate)?);
     Ok((render_report(cli, &meta, &sections), code, lines))
 }
 
@@ -108,16 +108,20 @@ fn reject_gate(cli: &Cli) -> Result<(), String> {
     ))
 }
 
-/// The `--fail-on` thresholds exceeded. Problem runs count for `pipes`; other sections count
-/// table rows, including those `--limit` leaves out.
-fn breaches(cli: &Cli, sections: &[report::Section]) -> Result<Vec<String>, String> {
+/// The `--fail-on` thresholds exceeded. Detectors may supply a deduplicated gate count (e.g.
+/// unique problem runs in `pipes`); otherwise sections count table rows, including `--limit` omitted.
+fn breaches(
+    cli: &Cli,
+    sections: &[report::Section],
+    gate: &[(&'static str, usize)],
+) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
     for (name, max) in &cli.fail_on {
         let section = sections
             .iter()
             .find(|s| s.name == name)
             .ok_or_else(|| format!("--fail-on: no section named {name} in this report"))?;
-        let found = section_findings(section);
+        let found = section_findings(section, gate);
         if found > *max {
             out.push(format!("{name} has {found} findings, more than {max}"));
         }
@@ -125,22 +129,11 @@ fn breaches(cli: &Cli, sections: &[report::Section]) -> Result<Vec<String>, Stri
     Ok(out)
 }
 
-/// How `--fail-on` counts `section`: `pipes` counts problem runs (`unguarded`, `exit_masked` and
-/// `failed_then_neither_rerun_nor_mentioned`); other sections count table rows including omitted.
-fn section_findings(section: &report::Section) -> usize {
-    if section.name == "pipes" {
-        let problems: u64 = section
-            .summary
-            .iter()
-            .filter(|(k, _)| {
-                matches!(
-                    k.as_str(),
-                    "unguarded" | "exit_masked" | "failed_then_neither_rerun_nor_mentioned"
-                )
-            })
-            .map(|(_, v)| v.as_u64().unwrap_or(0))
-            .sum();
-        return usize::try_from(problems).unwrap_or(usize::MAX);
+/// How `--fail-on` counts `section`: `pipes` counts deduplicated problem runs supplied via
+/// `gate`; other sections count table rows including omitted.
+fn section_findings(section: &report::Section, gate: &[(&'static str, usize)]) -> usize {
+    if let Some((_, count)) = gate.iter().find(|(name, _)| *name == section.name) {
+        return *count;
     }
     section
         .tables
@@ -155,11 +148,16 @@ fn build_sections(
     dets: &[Box<dyn scan::Detector>],
     stats: &[scan::RootStats],
     opts: &Opts,
-) -> Vec<report::Section> {
+) -> (Vec<report::Section>, Vec<(&'static str, usize)>) {
     let scanned: Vec<Agent> = stats.iter().map(|s| s.agent).collect();
-    dets.iter()
+    let mut gate = Vec::new();
+    let sections = dets
+        .iter()
         .map(|d| {
             let mut s = d.section(opts);
+            if let Some(count) = d.gate_findings() {
+                gate.push((s.name, count));
+            }
             price(cli, prices, &mut s);
             if !d.agents().iter().any(|a| scanned.contains(a)) {
                 let names: Vec<&str> = d.agents().iter().map(|a| a.name()).collect();
@@ -173,7 +171,8 @@ fn build_sections(
             }
             s
         })
-        .collect()
+        .collect();
+    (sections, gate)
 }
 
 /// The ranked figures, which sum every row of their sections, not the rows --limit keeps.
