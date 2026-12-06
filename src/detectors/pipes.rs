@@ -372,9 +372,11 @@ mod tests {
             .flat_map(|(i, (a, b))| {
                 let id = format!("t{i}");
                 match *a {
+                    // Written with a space after each key, as some writers do.
                     "say" => vec![
                         json!({"type": "assistant", "message": {"content": [{"type": "text", "text": b}]}})
-                            .to_string(),
+                            .to_string()
+                            .replace("\":", "\": "),
                     ],
                     "edit" => vec![claude_tool_use(&id, "Edit", &json!({"file_path": b}))],
                     cmd => vec![
