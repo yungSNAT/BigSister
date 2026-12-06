@@ -1,3 +1,11 @@
+# v0.5.0
+
+BigSister v0.5.0 fixes `--fail-on pipes` counting so a clean run with zero pipe problems passes `--fail-on pipes=0`.
+
+## Fixes since v0.4.0
+
+- `--fail-on pipes`: counts unique runs that had a problem (a known test, build or lint runner piped into a filter, an exit mask, or a failed Claude Code command showing an error neither rerun nor mentioned), so a run where those counts are all zero reports 0 problem runs rather than counting clean rows in the table. Table rows and `--json` fields stay unchanged.
+
 # v0.4.0
 
 BigSister v0.4.0 adds `--min-files`, so a CI gate fails on a scan with too little evidence, and widens 3 sections: `pipes` judges build and lint runs, other filters, exit masks and unmentioned failures; `polls` treats back-off checks as one command; `rereads` counts files read again with no change seen. `--fail-on pipes` and `--fail-on polls` can therefore fail runs that passed with v0.3.0.
