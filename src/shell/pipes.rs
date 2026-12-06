@@ -19,21 +19,30 @@ static RUNNER: LazyLock<Regex> = LazyLock::new(|| {
 // runners' wording shows as "no pass or fail line". Extend the patterns per runner.
 static FAIL: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"test result: FAILED|\bFAILED\b|\bFAIL\b|\b[1-9]\d* failed|# fail [1-9]|\bnot ok \d|panicked at|error: test failed|error: could not compile",
+        r"(?m)test result: FAILED|\bFAILED\b|^\s*(?:--- )?FAIL\b|\b[1-9]\d* failed|# fail [1-9]|\bnot ok \d|panicked at|error: test failed|error: could not compile",
     )
     .expect("valid regex")
 });
-/// An error line, such as `error[E0308]:`, `error TS2322` or `ERROR: relation`.
-static ERROR: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)\berror(?:\[\w+\])?[: ]").expect("valid regex"));
+/// An error line, such as `error[E0308]:`, `error TS2322` or `ERROR: relation`, on a
+/// line not starting `#`, as a summary such as automake's `# ERROR: 0` does.
+static ERROR: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?im)^(?:[^#\n].*?)?\berror(?:\[\w+\])?[: ]").expect("valid regex")
+});
 /// A command that ends by discarding its exit status: `|| true`, `|| :`, `; true` or
 /// `|| exit 0`.
 static MASK: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?:\|\||;)\s*(?:true|:|exit 0)\s*$").expect("valid regex"));
-/// A `sleep` or `timeout` duration.
+/// A `sleep` or `timeout` duration, not an option's value such as `--timeout 30`.
 static WAIT: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\b(sleep|timeout)\s+\d+(?:\.\d+)?[smhd]?\b").expect("valid regex")
+    Regex::new(r"(^|[\s;&|(])(sleep|timeout)\s+\d+(?:\.\d+)?[smhd]?\b").expect("valid regex")
 });
+/// Programs whose failure is expected or reports a fact: clean-ups, which fail when
+/// there is nothing to clean, and searches and comparisons, which exit 1 when nothing
+/// matches or the inputs differ.
+const EXPECTED_FAILURES: [&str; 12] = [
+    "rm", "rmdir", "kill", "pkill", "killall", "taskkill", "mkdir", "grep", "rg", "diff", "cmp",
+    "test",
+];
 /// Programs that filter what they read, as `tail` and `head` do, hiding the exit status
 /// of the command piped into them.
 const FILTERS: [&str; 10] = [
@@ -183,15 +192,35 @@ pub fn shows_error(text: &str) -> bool {
     shows_failure(text) || ERROR.is_match(text)
 }
 
-/// Whether a command discards its exit status at its end, as `|| true` does.
+/// Whether a command discards its exit status at its end, as `|| true` does, unless
+/// what it masks is a failure `failure_expected` allows.
 #[must_use]
 pub fn masks_exit(cmd: &str) -> bool {
-    MASK.is_match(cmd)
+    MASK.is_match(cmd) && !failure_expected(cmd, 2)
+}
+
+/// Whether the simple command `from_end` places from the end of `cmd` (1 for the last)
+/// is one whose failure is expected or reports a fact: a program in
+/// `EXPECTED_FAILURES`, or `docker rm`, `rmi`, `stop` or `kill`.
+#[must_use]
+pub fn failure_expected(cmd: &str, from_end: usize) -> bool {
+    let segs = split(cmd);
+    let Some(seg) = segs.len().checked_sub(from_end).and_then(|i| segs.get(i)) else {
+        return false;
+    };
+    let words = command_words(&seg.words);
+    match words.first().map(|w| program(w)).as_deref() {
+        Some("docker") => words
+            .get(1)
+            .is_some_and(|w| matches!(*w, "rm" | "rmi" | "stop" | "kill")),
+        Some(p) => EXPECTED_FAILURES.contains(&p),
+        None => false,
+    }
 }
 
 /// A command with each `sleep` and `timeout` duration written as `N`, so the checks of a
 /// polling loop whose waits grow compare equal.
 #[must_use]
 pub fn without_waits(cmd: &str) -> std::borrow::Cow<'_, str> {
-    WAIT.replace_all(cmd, "$1 N")
+    WAIT.replace_all(cmd, "${1}${2} N")
 }

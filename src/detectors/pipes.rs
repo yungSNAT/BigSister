@@ -1,6 +1,6 @@
-//! Test, build and lint runs whose exit status a pipe into a filter hides, commands
-//! whose exit status is discarded, and failed commands neither run again nor mentioned
-//! (Claude and OpenCode Bash, Codex commands, pi bash and powershell calls, and Gemini
+//! Known test, build and lint runs whose exit status a pipe into a filter hides,
+//! commands whose exit status is discarded, and (Claude Code only) failed commands
+//! neither run again nor mentioned (Claude and OpenCode Bash, Codex commands, pi bash and powershell calls, and Gemini
 //! CLI and Qwen Code `run_shell_command` calls).
 
 use std::collections::{BTreeMap, HashSet};
@@ -15,7 +15,9 @@ use super::{
 };
 use crate::report::{Opts, Section, Table};
 use crate::scan::{Agent, Detector, Record, Session};
-use crate::shell::{masks_exit, pipe_check, shows_error, shows_failure, shows_pass};
+use crate::shell::{
+    failure_expected, masks_exit, pipe_check, shows_error, shows_failure, shows_pass,
+};
 
 /// Words with which a reply mentions a failure.
 static MENTIONS_FAILURE: LazyLock<Regex> = LazyLock::new(|| {
@@ -183,7 +185,17 @@ impl Detector for Pipes {
                     if let Some((cmd, watch)) = self.claude.take(id) {
                         let text = text_of(b.get("content").unwrap_or(&Value::Null));
                         let success = b.get("is_error").and_then(Value::as_bool) != Some(true);
-                        if !success && shows_error(&text) {
+                        if !success && text.starts_with("PreToolUse:") {
+                            // A hook denied the command, so it never ran.
+                            continue;
+                        }
+                        // Only Claude Code's transcripts carry the replies that clear it.
+                        if !success
+                            && s.agent == Agent::Claude
+                            && shows_error(&text)
+                            && !(text.lines().next() == Some("Exit code 1")
+                                && failure_expected(&cmd, 1))
+                        {
                             self.failed.insert(cmd);
                         }
                         self.judge(s.agent, watch, &text, success);
@@ -210,7 +222,7 @@ impl Detector for Pipes {
         table.truncate(opts.limit);
         Section {
             name: "pipes",
-            title: "test, build and lint runs piped into a filter, exit masks and failures left unmentioned (Claude, OpenCode and Cline Bash, Codex commands, pi bash and powershell, Gemini and Qwen shell)",
+            title: "known test, build and lint runners piped into a filter, and exit masks (Claude, OpenCode and Cline Bash, Codex commands, pi bash and powershell, Gemini and Qwen shell); failures showing an error neither rerun nor mentioned (Claude Code)",
             summary: fields
                 .iter()
                 .map(|(k, v)| ((*k).to_owned(), json!(v)))
@@ -221,13 +233,13 @@ impl Detector for Pipes {
                 .collect(),
             tables: vec![table],
             notes: vec![
-                "A run is a test, build or lint run; an unguarded pipe reports the exit status of the filter it pipes into (tail, head, grep, sed, awk and the like), not the runner's."
+                "A run is one of these runners, directly or behind a package runner: cargo test, nextest, build, check or clippy, pytest, vitest, jest, node --test, npm test, go test or vet, dotnet test, tsc or make. An unguarded pipe reports the exit status of the filter it pipes into (tail, head, grep, rg, sed, awk, cut, sort, uniq, tr, tee or wc), not the runner's."
                     .to_owned(),
                 "Fix: set -o pipefail before the pipe, or keep the runner's own exit status."
                     .to_owned(),
-                "An exit mask ends a command with || true, || :, ; true or || exit 0, so the command reports success whatever happened; exit masked showed an error counts those whose output still showed a failure or an error line."
+                "An exit mask ends a command with || true, || :, ; true, ; :, || exit 0 or ; exit 0, so the command reports success whatever happened. A mask after a clean-up (rm, rmdir, kill, pkill, killall, taskkill, mkdir, or docker rm, rmi, stop or kill) or a search or comparison (grep, rg, diff, cmp or test) is not counted; a mask inside quotes or mid-command is not seen. Exit masked showed an error counts those whose output still showed a failure or an error line."
                     .to_owned(),
-                "Failed then neither rerun nor mentioned counts, for Claude-shaped transcripts only, the distinct commands in a session whose result was an error showing a failure or an error line, and that the session neither ran again exactly nor followed with a reply mentioning a failure or an error. A non-zero exit that reports a fact, such as grep finding nothing, shows no error line and is not counted."
+                "Failed then neither rerun nor mentioned counts, for Claude Code transcripts only (the other agents' converted logs keep no reply text), the distinct commands in a session whose result was an error showing a failure or an error line, and that the session neither ran again exactly nor followed with a reply containing fail, error, could not, cannot, can't, unable, denied or broke. An error line holds the word error on a line not starting #, so ValueError and fatal: are not error lines. A command a hook denied never ran and is not counted, nor is grep, rg, diff, cmp or test exiting 1, which reports a fact."
                     .to_owned(),
                 "A Codex command's result is the CommandExecution record Codex wrote as it ended, tied to the command by its text; a command no record ties takes the result its exec cell printed in its place only when the cell printed one result per command and has one command, Codex wrote no such record whilst the cell ran, or it is the one command left untied and each tied command's result is printed whole in its own place. Codex outputs not paired counts the calls with an unguarded run or an exit mask whose results could not all be paired: a function_call, whose output is not read, or an exec cell that had no call id, whose call id another exec cell in the session had, whose output never came or with a command neither tied nor paired. Codex may run PowerShell, where pipefail does not apply; a failure shown whilst the exit code was 0 is hidden there too."
                     .to_owned(),

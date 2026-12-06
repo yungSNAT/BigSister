@@ -11,7 +11,7 @@ use std::str::Chars;
 
 pub use codex::{Step, codex_edit_targets, codex_read_calls, codex_steps, js_unescape};
 pub use pipes::{
-    PipeCheck, masks_exit, pipe_check, shows_error, shows_failure, shows_pass, without_waits,
+    PipeCheck, failure_expected, masks_exit, pipe_check, shows_error, shows_failure, shows_pass, without_waits,
 };
 
 /// One simple command, and whether a `|` sends its output to the next one.

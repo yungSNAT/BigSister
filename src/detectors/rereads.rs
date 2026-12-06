@@ -272,7 +272,7 @@ impl Detector for Rereads {
         tables.push(self.health.table(opts));
         Section {
             name: "rereads",
-            title: "files read again after a context compaction, or unchanged",
+            title: "files read again after a context compaction, or with no change seen since the last read",
             summary: std::iter::once((
                 "codex_outputs_not_paired".to_owned(),
                 json!(self.codex.unpaired),
@@ -283,7 +283,7 @@ impl Detector for Rereads {
             notes: vec![
                 "A re-read is a file read after a compaction that was read before it and not yet since.".to_owned(),
                 "Reread share divides re-reads by every read in the window, in compacted sessions or not.".to_owned(),
-                "An unchanged re-read reads a path and range already read in the session, since its last compaction, with no write between that may have changed the file: an edit or write of that path, or a shell command other than a reader, ls, wc, grep, rg, pwd, stat, diff, echo, cd or git log, status, diff, show or blame, or one that redirects output to a file. A range is the offset and limit of a Read, or the whole command of a shell reader, so pages of a file are not re-reads.".to_owned(),
+                "An unchanged re-read reads a path and range already read in the session, since its last compaction, with no call between that may have changed the file: an edit or write of that path; a Bash or PowerShell command other than a reader, ls, wc, grep, rg, pwd, stat, diff, echo, cd or git log, status, diff, show or blame, or one that redirects output to a file; or any other tool call not known only to read, such as a subagent or an MCP tool. A range is the offset, limit and pages of a Read, or the whole command of a shell reader, so pages of a file are not re-reads. A change made by the user or a background process between 2 reads cannot be seen, so such a read still counts.".to_owned(),
                 compaction::HEALTH_NOTE.to_owned(),
                 "By compaction trigger: the trigger is the compactMetadata trigger Claude Code records on each compaction, such as auto or manual, printed as tool names are ((other) for any other text); Codex, pi, OpenCode and Qwen record none. Pre-compaction tokens are the preTokens it records, measured, not estimated: the median (by nearest rank, so the lower of 2 middle values) and largest of the row's compactions that record them; a row none of whose compactions records them shows null. A re-read, with its result, counts toward the trigger of the latest compaction before its call in its session.".to_owned(),
                 "Reread chars are the characters of text in the results of calls that re-read, each call counted once; a result holds what the tool returned, which can be more or less than the file. A Codex call's result is all the text its exec cell printed; Codex outputs not paired counts the calls in the window that re-read but were a function_call, whose output is not read, or an exec cell that had no call id, shared it with another exec cell in the session or whose output never came.".to_owned(),
@@ -310,7 +310,12 @@ impl Rereads {
             self.health.on_edit(s, &path, in_window);
             self.seen.remove(&normalise_path(&path));
         }
-        if name_of(b) == "Bash" && may_write(input_str(b, "command").unwrap_or("")) {
+        let name = name_of(b);
+        let clears = match name {
+            "Bash" | "PowerShell" => may_write(input_str(b, "command").unwrap_or("")),
+            _ => !compaction::CLAUDE_EDIT_TOOLS.contains(&name) && !reads_only(name),
+        };
+        if clears {
             self.seen.clear();
         }
     }
@@ -336,6 +341,15 @@ impl Rereads {
                 reread |= self.read(s, path, "", r.in_window);
             }
             self.codex.call(r, &call, reread.then(Vec::new));
+        } else if let Some(p) = r.value.get("payload")
+            && matches!(
+                p.get("type").and_then(Value::as_str),
+                Some("function_call" | "custom_tool_call")
+            )
+        {
+            if !reads_only(name_of(p)) {
+                self.seen.clear();
+            }
         } else if !self.codex.record(r)
             && let Some(out) = codex_output(r)
             && self.codex.take(&out)
@@ -477,6 +491,26 @@ impl Rereads {
     }
 }
 
+/// Tools known to change no file, by name whatever the case: any other tool call, such
+/// as a subagent or an MCP tool, may change any file.
+const READ_ONLY_TOOLS: [&str; 11] = [
+    "Read",
+    "Grep",
+    "Glob",
+    "LS",
+    "find",
+    "WebFetch",
+    "WebSearch",
+    "TodoWrite",
+    "BashOutput",
+    "update_plan",
+    "view_image",
+];
+
+fn reads_only(name: &str) -> bool {
+    READ_ONLY_TOOLS.iter().any(|t| t.eq_ignore_ascii_case(name))
+}
+
 /// The paths one Claude `tool_use` block reads, each with its range: a `Read`'s offset
 /// and limit, or a shell reader's command.
 fn claude_reads(b: &Value) -> Vec<(String, String)> {
@@ -484,7 +518,8 @@ fn claude_reads(b: &Value) -> Vec<(String, String)> {
         "Read" => input_str(b, "file_path")
             .map(|p| {
                 let at = |k| b.pointer(&format!("/input/{k}")).unwrap_or(&Value::Null);
-                (p.to_owned(), format!("{} {}", at("offset"), at("limit")))
+                let range = format!("{} {} {}", at("offset"), at("limit"), at("pages"));
+                (p.to_owned(), range)
             })
             .into_iter()
             .collect(),
