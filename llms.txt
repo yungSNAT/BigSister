@@ -6,7 +6,7 @@
 > agents. It prints names, paths, counts, sizes and times, never message text, tool inputs or
 > tool outputs, and makes no network call unless you pass `--prices-update`.
 
-Latest release v0.4.0. Apache-2.0. Each release carries 6 prebuilt executables for Linux (x86_64
+Latest release v0.5.0. Apache-2.0. Each release carries 6 prebuilt executables for Linux (x86_64
 and aarch64), macOS (x86_64 and aarch64) and Windows (x86_64 and aarch64), with `SHA256SUMS`,
 SPDX SBOMs and signed build provenance. To build instead, use Rust 1.99 or later. Start with
 `bigsister all`.
