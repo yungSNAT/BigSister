@@ -90,8 +90,7 @@ pub struct Pipes {
 }
 
 fn pipes_prefilter(s: &Session, line: &str) -> bool {
-    super::tool_prefilter(s, line)
-        || (s.agent != Agent::Codex && line.contains("\"type\":\"assistant\""))
+    super::tool_prefilter(s, line) || (s.agent != Agent::Codex && line.contains("\"assistant\""))
 }
 
 impl Detector for Pipes {
@@ -120,7 +119,7 @@ impl Detector for Pipes {
             | Agent::Otlp => {
                 line.contains("\"tool_use\"")
                     || self.claude.wants(line)
-                    || (!self.failed.is_empty() && line.contains("\"type\":\"assistant\""))
+                    || (!self.failed.is_empty() && line.contains("\"assistant\""))
             }
             Agent::Codex => codex_call_line(line) || self.codex.wants(line),
         }
