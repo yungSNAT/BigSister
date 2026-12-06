@@ -4959,6 +4959,138 @@ fn fail_on_does_not_apply_to_diff_or_completions() {
     assert!(stderr.contains("--fail-on does not apply"), "{stderr}");
 }
 
+/// `--fail-on pipes=COUNT` counts problem runs (`unguarded`, `exit_masked` and
+/// `failed_then_neither_rerun_nor_mentioned`), so clean or `pipefail`-guarded test runs pass
+/// `--fail-on pipes=0` while any problem run triggers exit 3 regardless of `--limit`.
+fn write_pipes_fixture(path: &Path, body: &str) {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).expect("fixture folder");
+    }
+    std::fs::write(path, body).expect("write fixture");
+}
+
+const PIPES_PROBLEMS_JSONL: &str = concat!(
+    "{\"type\":\"assistant\",\"timestamp\":\"2026-11-10T01:00:00Z\",\"message\":{\"content\":[",
+    "{\"type\":\"tool_use\",\"id\":\"p1\",\"name\":\"Bash\",\"input\":{\"command\":\"cargo test | tail -n 5\"}},",
+    "{\"type\":\"tool_use\",\"id\":\"p2\",\"name\":\"Bash\",\"input\":{\"command\":\"cargo check || true\"}},",
+    "{\"type\":\"tool_use\",\"id\":\"p3\",\"name\":\"Bash\",\"input\":{\"command\":\"pytest -q\"}},",
+    "{\"type\":\"tool_use\",\"id\":\"p4\",\"name\":\"Bash\",\"input\":{\"command\":\"set -o pipefail; cargo nextest run | tail -n 5\"}},",
+    "{\"type\":\"tool_use\",\"id\":\"p5\",\"name\":\"Bash\",\"input\":{\"command\":\"npm test | head -n 5\"}},",
+    "{\"type\":\"tool_use\",\"id\":\"p6\",\"name\":\"Bash\",\"input\":{\"command\":\"go test ./... | grep FAIL || true\"}}",
+    "]}}\n{\"type\":\"user\",\"timestamp\":\"2026-11-10T01:00:01Z\",\"message\":{\"content\":[",
+    "{\"type\":\"tool_result\",\"tool_use_id\":\"p1\",\"content\":\"test result: ok. 1 passed\",\"is_error\":false},",
+    "{\"type\":\"tool_result\",\"tool_use_id\":\"p2\",\"content\":\"error: failed\",\"is_error\":false},",
+    "{\"type\":\"tool_result\",\"tool_use_id\":\"p3\",\"content\":\"FAILED test_x - AssertionError\\nerror: suite failed\",\"is_error\":true},",
+    "{\"type\":\"tool_result\",\"tool_use_id\":\"p4\",\"content\":\"error: nextest failed\",\"is_error\":true},",
+    "{\"type\":\"tool_result\",\"tool_use_id\":\"p5\",\"content\":\"error: npm test failed\",\"is_error\":true},",
+    "{\"type\":\"tool_result\",\"tool_use_id\":\"p6\",\"content\":\"ok\",\"is_error\":false}",
+    "]}}\n",
+);
+
+#[test]
+fn fail_on_pipes_counts_problem_runs_only() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("pipes-problem-runs");
+    let _ = std::fs::remove_dir_all(&dir);
+    let root = dir.to_str().expect("UTF-8 path");
+    write_pipes_fixture(
+        &dir.join("proj/clean.jsonl"),
+        concat!(
+            "{\"type\":\"assistant\",\"timestamp\":\"2026-11-10T00:00:00Z\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"Bash\",\"input\":{\"command\":\"cargo test\"}}]}}\n",
+            "{\"type\":\"user\",\"timestamp\":\"2026-11-10T00:00:01Z\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"t1\",\"content\":\"test result: ok. 1 passed\",\"is_error\":false}]}}\n",
+            "{\"type\":\"assistant\",\"timestamp\":\"2026-11-10T00:00:02Z\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"t2\",\"name\":\"Bash\",\"input\":{\"command\":\"set -o pipefail; cargo test | tail -n 5\"}}]}}\n",
+            "{\"type\":\"user\",\"timestamp\":\"2026-11-10T00:00:03Z\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"t2\",\"content\":\"test result: ok. 1 passed\",\"is_error\":false}]}}\n",
+        ),
+    );
+    let args = [
+        "pipes",
+        "--claude-root",
+        root,
+        "--agent",
+        "claude",
+        "--since",
+        SINCE,
+    ];
+    let (code, stdout, stderr) = run(&[&args[..], &["--json"]].concat());
+    assert_eq!(code, 0, "stderr: {stderr}");
+    let doc: Value = serde_json::from_str(&stdout).expect("valid JSON");
+    assert_eq!(doc["detectors"]["pipes"]["summary"]["test_runs"], json!(2));
+    assert_eq!(findings(&doc, "pipes"), 1);
+    let (code, _, stderr) = run(&[&args[..], &["--fail-on", "pipes=0"]].concat());
+    assert_eq!(
+        code, 0,
+        "clean runs must pass --fail-on pipes=0; stderr: {stderr}"
+    );
+}
+
+#[test]
+fn fail_on_pipes_catches_guarded_unmentioned_failures() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("pipes-guarded-fail");
+    let _ = std::fs::remove_dir_all(&dir);
+    write_pipes_fixture(
+        &dir.join("proj/guarded-fail.jsonl"),
+        concat!(
+            "{\"type\":\"assistant\",\"timestamp\":\"2026-11-10T02:00:00Z\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"g1\",\"name\":\"Bash\",\"input\":{\"command\":\"set -o pipefail; cargo test | tail -n 5\"}}]}}\n",
+            "{\"type\":\"user\",\"timestamp\":\"2026-11-10T02:00:01Z\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"g1\",\"content\":\"error: failed\",\"is_error\":true}]}}\n",
+        ),
+    );
+    let root = dir.to_str().expect("UTF-8 path");
+    let args = [
+        "pipes",
+        "--claude-root",
+        root,
+        "--agent",
+        "claude",
+        "--since",
+        SINCE,
+        "--fail-on",
+        "pipes=0",
+    ];
+    let (code, _, stderr) = run(&args);
+    assert_eq!(code, 3, "stderr: {stderr}");
+    assert!(
+        stderr.contains("pipes has 1 findings, more than 0"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn fail_on_pipes_deduplicates_problem_runs_past_limit() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("pipes-problem-runs-dedup");
+    let _ = std::fs::remove_dir_all(&dir);
+    let root = dir.to_str().expect("UTF-8 path");
+    let codex_home = dir.join("codex-home");
+    write_pipes_fixture(
+        &codex_home.join("2026/11/10/rollout-clean.jsonl"),
+        concat!(
+            "{\"timestamp\":\"2026-11-10T01:30:00Z\",\"type\":\"session_meta\",\"payload\":{\"id\":\"c1\"}}\n",
+            "{\"timestamp\":\"2026-11-10T01:30:01Z\",\"type\":\"response_item\",\"payload\":{\"type\":\"function_call\",\"name\":\"shell_command\",\"call_id\":\"c_ok\",\"arguments\":\"{\\\"command\\\":\\\"set -o pipefail; cargo test | tail -n 5\\\"}\"}}\n",
+            "{\"timestamp\":\"2026-11-10T01:30:02Z\",\"type\":\"response_item\",\"payload\":{\"type\":\"function_call_output\",\"call_id\":\"c_ok\",\"output\":\"Exit code: 0\"}}\n",
+        ),
+    );
+    write_pipes_fixture(&dir.join("proj/problems.jsonl"), PIPES_PROBLEMS_JSONL);
+    let both = [
+        "pipes",
+        "--claude-root",
+        root,
+        "--codex-root",
+        codex_home.to_str().expect("UTF-8 path"),
+        "--since",
+        SINCE,
+    ];
+    let (code, stdout, stderr) = run(&[&both[..], &["--json", "--limit", "1"]].concat());
+    assert_eq!(code, 0, "stderr: {stderr}");
+    let doc: Value = serde_json::from_str(&stdout).expect("valid JSON");
+    assert_eq!(doc["detectors"]["pipes"]["tables"][0]["omitted"], json!(1));
+    let (code, _, stderr) = run(&[&both[..], &["--fail-on", "pipes=5", "--limit", "1"]].concat());
+    assert_eq!(code, 3, "stderr: {stderr}");
+    assert!(
+        stderr.contains("pipes has 6 findings, more than 5"),
+        "{stderr}"
+    );
+    let (code, _, stderr) = run(&[&both[..], &["--fail-on", "pipes=6", "--limit", "1"]].concat());
+    assert_eq!(code, 0, "stderr: {stderr}");
+}
+
 /// The transcript files holding a record in the window, summed over the roots: the count
 /// `--min-files` compares.
 fn files_with_records(doc: &Value) -> u64 {
