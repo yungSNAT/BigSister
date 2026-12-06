@@ -73,10 +73,10 @@ fn verb_classes() {
         "cargo"
     );
     assert_eq!(
-        vc("ssh -o BatchMode=yes l@ll 'agent-heavy status'"),
+        vc("ssh -o BatchMode=yes me@build-box 'agent-heavy status'"),
         "ssh agent-heavy"
     );
-    assert_eq!(vc("ssh ll"), "ssh");
+    assert_eq!(vc("ssh build-box"), "ssh");
     // A wrapper with no command after it runs nothing.
     assert_eq!(vc("sudo -u me"), "(empty)");
     assert_eq!(vc("rtk bypass"), "(empty)");
@@ -113,9 +113,9 @@ fn odd_first_words_and_hosts_are_other() {
     assert_eq!(vc("https://example.test/sentinel"), "(other)");
     assert_eq!(vc("ssh 'me@sentinel host' ls"), "ssh ls");
     assert_eq!(vc("ssh $HOST ls"), "ssh ls");
-    assert_eq!(vc("ssh ll -- cargo test"), "ssh cargo");
+    assert_eq!(vc("ssh build-box -- cargo test"), "ssh cargo");
     // A flag that takes no value is passed over alone, one that takes one with it.
-    assert_eq!(vc("ssh -t -p 22 ll git status"), "ssh git");
+    assert_eq!(vc("ssh -t -p 22 build-box git status"), "ssh git");
     assert_eq!(vc(r#"RUST_LOG="a b" cargo test"#), "cargo");
 }
 
@@ -236,11 +236,11 @@ fn pipe_checks_ignore_quoted_text() {
 
 #[test]
 fn pipe_checks_over_ssh() {
-    let remote = pipe_check("ssh ll 'cargo test | tail'");
+    let remote = pipe_check("ssh build-box 'cargo test | tail'");
     assert!(remote.runner && remote.piped && remote.remote);
-    let local = pipe_check("ssh ll 'cargo test' | tail -3");
+    let local = pipe_check("ssh build-box 'cargo test' | tail -3");
     assert!(local.runner && local.piped && !local.remote);
-    let unpiped = pipe_check("ssh -p 22 ll cargo test");
+    let unpiped = pipe_check("ssh -p 22 build-box cargo test");
     assert!(unpiped.runner && !unpiped.piped);
 }
 
@@ -481,7 +481,7 @@ fn labels_name_only_known_programs() {
         "whoami"
     );
     assert_eq!(
-        verb_class("ssh ll 'ARR=(\n sentinel\n)'", &mut known),
+        verb_class("ssh build-box 'ARR=(\n sentinel\n)'", &mut known),
         "ssh (other)"
     );
     assert_eq!(verb_class("git status", &mut known), "git");
