@@ -538,6 +538,9 @@ fn exit_masks_and_error_lines() {
     }
     assert!(!masks_exit("test -f a || touch a"));
     assert!(!masks_exit("rm -f a.lock; true"));
+    // No command, or one of assignments only, has no program to expect a failure of.
+    assert!(!failure_expected("", 1));
+    assert!(!failure_expected("CI=1", 1));
     assert!(!masks_exit("echo 'a || true'"));
     for text in [
         "error[E0308]: mismatched types",
