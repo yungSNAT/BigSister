@@ -96,6 +96,10 @@ pub struct Cli {
     #[arg(long, global = true, value_name = "SECTION=COUNT", value_parser = parse_fail_on)]
     pub fail_on: Vec<(String, usize)>,
 
+    /// Exit with 4 when fewer than N transcript files (an OpenCode session counting as one) hold a record in the window, as files_with_records counts them, summed over every transcript folder the command scans, so one tool's records can meet it for all; 0 sets no minimum; this outranks --fail-on, whose counts mean nothing on too little evidence
+    #[arg(long, global = true, value_name = "N")]
+    pub min_files: Option<u64>,
+
     /// Most rows to print in each table
     #[arg(long, global = true, default_value_t = 20, value_name = "N")]
     pub limit: usize,

@@ -53,6 +53,7 @@ fn diff_cli(before: String, after: String, json: bool, csv: bool) -> Cli {
         markdown: false,
         html: false,
         fail_on: Vec::new(),
+        min_files: None,
         limit: 20,
         paths: false,
         by_branch: false,

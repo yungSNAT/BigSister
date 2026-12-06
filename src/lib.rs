@@ -24,20 +24,21 @@ use cli::{AgentChoice, Cli};
 use report::{Meta, Opts};
 use scan::Agent;
 
-/// Runs the chosen detectors and returns the rendered report with the `--fail-on` thresholds
-/// each section exceeds, one message apiece.
+/// Runs the chosen detectors and returns the rendered report, the exit code and a message for
+/// each reason the gate failed: 4 when `--min-files` is not met, which outranks the `--fail-on`
+/// thresholds, else 3 when a section exceeds its threshold, else 0.
 ///
 /// # Errors
 /// Returns a message when `--since` is invalid, no transcript folder can be read, or `--fail-on`
-/// names a section the report lacks or goes with `diff` or `completions`.
-pub fn run(cli: &Cli) -> Result<(String, Vec<String>), String> {
+/// names a section the report lacks, or it or `--min-files` goes with `diff` or `completions`.
+pub fn run(cli: &Cli) -> Result<(String, u8, Vec<String>), String> {
     if let cli::Command::Completions { shell } = cli.command {
         reject_gate(cli)?;
-        return Ok((completions(shell), Vec::new()));
+        return Ok((completions(shell), 0, Vec::new()));
     }
     if let cli::Command::Diff { before, after } = &cli.command {
         reject_gate(cli)?;
-        return diff::run(cli, before, after).map(|out| (out, Vec::new()));
+        return diff::run(cli, before, after).map(|out| (out, 0, Vec::new()));
     }
     let since = window_start(cli)?;
     let home = std::env::home_dir().map(|h| report::display_path(&h.display().to_string(), None));
@@ -69,16 +70,42 @@ pub fn run(cli: &Cli) -> Result<(String, Vec<String>), String> {
         home: home.as_deref(),
         records_scanned: stats.iter().any(|r| r.files_with_records > 0),
     };
-    let breaches = breaches(cli, &sections)?;
-    Ok((render_report(cli, &meta, &sections), breaches))
+    let (code, lines) = verdict(cli, &stats, breaches(cli, &sections)?);
+    Ok((render_report(cli, &meta, &sections), code, lines))
+}
+
+/// The exit code and its messages: 4 when fewer files than `--min-files` hold a record in the
+/// window, since a count over too little evidence means nothing, else 3 on any breach, else 0.
+fn verdict(cli: &Cli, stats: &[scan::RootStats], breaches: Vec<String>) -> (u8, Vec<String>) {
+    let files: u64 = stats.iter().map(|r| r.files_with_records).sum();
+    match cli.min_files {
+        Some(min) if files < min => (
+            4,
+            vec![format!(
+                "too few transcript files hold a record in the window: {files}, fewer than the {min} --min-files requires"
+            )],
+        ),
+        _ if !breaches.is_empty() => (3, breaches),
+        _ => (0, Vec::new()),
+    }
 }
 
 fn reject_gate(cli: &Cli) -> Result<(), String> {
-    if cli.fail_on.is_empty() {
-        Ok(())
-    } else {
-        Err("--fail-on does not apply to diff or completions".to_owned())
+    let given: Vec<&str> = [
+        ("--fail-on", !cli.fail_on.is_empty()),
+        ("--min-files", cli.min_files.is_some()),
+    ]
+    .into_iter()
+    .filter_map(|(name, present)| present.then_some(name))
+    .collect();
+    if given.is_empty() {
+        return Ok(());
     }
+    let verb = if given.len() == 1 { "does" } else { "do" };
+    Err(format!(
+        "{} {verb} not apply to diff or completions",
+        given.join(" and ")
+    ))
 }
 
 /// The `--fail-on` thresholds exceeded. A section's findings are its table rows, counting
