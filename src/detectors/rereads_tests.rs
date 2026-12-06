@@ -176,3 +176,158 @@ fn reads_with_no_path_are_not_reads() {
     let counts = d.totals.get(&(Agent::Claude, "main"));
     assert_eq!(counts.map_or((0, 0), |c| (c.reads, c.rereads)), (0, 0));
 }
+
+/// `rereads` and `unchanged_rereads` after one Claude session of `steps`, all in the
+/// window: a step is `read <path>`, `page <path> <offset>`, `pdf <path> <pages>`,
+/// `edit <path>`, `write <path>`, `tool <name> <command>`, `compact` or a shell
+/// command.
+fn unchanged(steps: &[&str]) -> Value {
+    let lines: Vec<(bool, String)> = steps
+        .iter()
+        .enumerate()
+        .map(|(i, step)| {
+            let id = format!("t{i}");
+            let words: Vec<&str> = step.split(' ').collect();
+            let line = match words[..] {
+                ["read", path] => claude_tool_use(&id, "Read", &json!({"file_path": path})),
+                ["page", path, offset] => claude_tool_use(
+                    &id,
+                    "Read",
+                    &json!({"file_path": path, "offset": offset.parse::<u64>().expect("a number"), "limit": 50}),
+                ),
+                ["pdf", path, pages] => {
+                    claude_tool_use(&id, "Read", &json!({"file_path": path, "pages": pages}))
+                }
+                ["tool", name, ref command @ ..] => {
+                    claude_tool_use(&id, name, &json!({"command": command.join(" ")}))
+                }
+                ["edit", path] => claude_tool_use(&id, "Edit", &json!({"file_path": path})),
+                ["write", path] => claude_tool_use(&id, "Write", &json!({"file_path": path})),
+                ["compact"] => json!({"type": "system", "subtype": "compact_boundary"}).to_string(),
+                _ => claude_tool_use(&id, "Bash", &json!({"command": step})),
+            };
+            (true, line)
+        })
+        .collect();
+    let s = Session {
+        agent: Agent::Claude,
+        subagent: false,
+    };
+    let mut d = Rereads::default();
+    replay(&mut d, &s, &lines);
+    table_cells(&d, "By agent and scope", &["rereads", "unchanged_rereads"])
+}
+
+#[test]
+fn a_path_and_range_read_again_with_no_write_between_is_an_unchanged_reread() {
+    let a = "read /home/dev/ledger-kit/src/ledger.rs";
+    // Read 3 times in a row.
+    assert_eq!(unchanged(&[a, a, a]), json!([[0, 2]]));
+    // Commands that change no file, and an edit to another file, come between.
+    assert_eq!(
+        unchanged(&[
+            a,
+            "ls src",
+            a,
+            "wc -l src/ledger.rs && git log -1 --oneline",
+            a,
+            "edit /home/dev/ledger-kit/src/b.rs",
+            a,
+        ]),
+        json!([[0, 3]])
+    );
+    // The same page twice, and a file printed twice by a shell reader.
+    let page = "page /home/dev/ledger-kit/src/big.rs 100";
+    assert_eq!(unchanged(&[page, "git status", page]), json!([[0, 1]]));
+    let cat = "cat src/notes.md";
+    assert_eq!(unchanged(&[cat, cat]), json!([[0, 1]]));
+}
+
+#[test]
+fn a_read_after_a_write_or_of_another_range_or_file_is_not_an_unchanged_reread() {
+    let a = "read /home/dev/ledger-kit/src/names.rs";
+    for between in [
+        "edit /home/dev/ledger-kit/src/names.rs",
+        "write /home/dev/ledger-kit/src/names.rs",
+        "sed -i 's/old_name/new_name/g' src/names.rs",
+        "python3 tools/gen_names.py",
+        "cat src/a.md > src/names.rs",
+    ] {
+        assert_eq!(unchanged(&[a, between, a]), json!([[0, 0]]), "{between}");
+    }
+    assert_eq!(
+        unchanged(&[
+            "page /home/dev/ledger-kit/src/big.rs 1",
+            "page /home/dev/ledger-kit/src/big.rs 51",
+            "sed -n 1,50p src/big.rs",
+            "sed -n 51,100p src/big.rs",
+            "read /home/dev/ledger-kit/src/alpha/mod.rs",
+            "read /home/dev/ledger-kit/src/beta/mod.rs",
+        ]),
+        json!([[0, 0]])
+    );
+}
+
+#[test]
+fn a_read_after_a_compaction_counts_as_a_reread_and_later_ones_as_unchanged() {
+    let a = "read /home/dev/ledger-kit/config/app.toml";
+    assert_eq!(unchanged(&[a, a, "compact", a, a]), json!([[1, 2]]));
+}
+
+#[test]
+fn pages_of_a_pdf_are_different_ranges() {
+    assert_eq!(
+        unchanged(&[
+            "pdf /home/dev/ledger-kit/docs/spec.pdf 1-5",
+            "pdf /home/dev/ledger-kit/docs/spec.pdf 6-10",
+            "pdf /home/dev/ledger-kit/docs/spec.pdf 1-5",
+        ]),
+        json!([[0, 1]])
+    );
+}
+
+#[test]
+fn a_read_after_a_tool_that_may_write_is_not_an_unchanged_reread() {
+    let a = "read /home/dev/ledger-kit/src/names.rs";
+    for between in [
+        "tool PowerShell cargo fmt",
+        "tool Task rename old_name across src",
+        "tool Agent rename old_name across src",
+        "tool mcp__files__write_file src/names.rs",
+    ] {
+        assert_eq!(unchanged(&[a, between, a]), json!([[0, 0]]), "{between}");
+    }
+    // Tools that only read, and a PowerShell command that only reads, change nothing.
+    assert_eq!(
+        unchanged(&[
+            a,
+            "tool Grep old_name",
+            "tool Glob src/**/*.rs",
+            a,
+            "tool PowerShell git status",
+            a,
+        ]),
+        json!([[0, 2]])
+    );
+}
+
+#[test]
+fn a_codex_read_after_another_tool_call_is_not_an_unchanged_reread() {
+    use crate::detectors::codex_tests::{function_call, in_window, replay};
+    let other = json!({"type": "response_item", "payload": {"type": "function_call",
+        "name": "mcp__files__write_file", "arguments": "{}", "call_id": "m"}})
+    .to_string();
+    let plan = json!({"type": "response_item", "payload": {"type": "function_call",
+        "name": "update_plan", "arguments": "{}", "call_id": "p"}})
+    .to_string();
+    let cat = |id| function_call(id, "cat src/names.rs");
+    for (between, n) in [(&other, 0), (&plan, 1)] {
+        let mut d = Rereads::default();
+        replay(&mut d, &in_window(&[cat("a"), between.clone(), cat("b")]));
+        assert_eq!(
+            table_cells(&d, "By agent and scope", &["unchanged_rereads"]),
+            json!([[n]]),
+            "{between}"
+        );
+    }
+}

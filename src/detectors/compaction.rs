@@ -16,7 +16,7 @@ use crate::shell::normalise_path;
 /// a previously edited file counts as post-compaction churn or revert activity.
 const POST_COMPACT_WINDOW: u64 = 5;
 
-const CLAUDE_EDIT_TOOLS: [&str; 4] = ["Edit", "Write", "MultiEdit", "NotebookEdit"];
+pub(super) const CLAUDE_EDIT_TOOLS: [&str; 4] = ["Edit", "Write", "MultiEdit", "NotebookEdit"];
 
 const HEALTH_COLUMNS: [&str; 11] = [
     "agent",

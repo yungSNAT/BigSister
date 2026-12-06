@@ -1,9 +1,12 @@
-//! Test runs whose exit status a pipe into `tail` or `head` hides (Claude and OpenCode
-//! Bash, Codex commands, pi bash and powershell calls, and Gemini CLI and Qwen Code
-//! `run_shell_command` calls).
+//! Known test, build and lint runs whose exit status a pipe into a filter hides,
+//! commands whose exit status is discarded, and (Claude Code only) failed commands
+//! neither run again nor mentioned (Claude and OpenCode Bash, Codex commands, pi bash and powershell calls, and Gemini
+//! CLI and Qwen Code `run_shell_command` calls).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
+use std::sync::LazyLock;
 
+use regex::Regex;
 use serde_json::{Value, json};
 
 use super::{
@@ -12,12 +15,21 @@ use super::{
 };
 use crate::report::{Opts, Section, Table};
 use crate::scan::{Agent, Detector, Record, Session};
-use crate::shell::{pipe_check, shows_failure, shows_pass};
+use crate::shell::{
+    failure_expected, masks_exit, pipe_check, shows_error, shows_failure, shows_pass,
+};
+
+/// Words with which a reply mentions a failure.
+static MENTIONS_FAILURE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(?:fail|error|could ?n[o']t|cannot|can't|unable|denied|broke)")
+        .expect("valid regex")
+});
 
 #[derive(Default, Debug, Clone, Copy)]
 struct Counts {
     test_runs: u64,
     piped: u64,
+    filtered: u64,
     remote: u64,
     guarded: u64,
     unguarded: u64,
@@ -25,10 +37,13 @@ struct Counts {
     reported_success: u64,
     failure_shown_success_reported: u64,
     no_pass_or_fail_shown: u64,
+    masked: u64,
+    masked_error_shown: u64,
+    unmentioned: u64,
 }
 
 impl Counts {
-    fn fields(&self) -> [(&'static str, u64); 9] {
+    fn fields(&self) -> [(&'static str, u64); 13] {
         [
             ("test_runs", self.test_runs),
             ("piped_into_tail_or_head", self.piped),
@@ -42,20 +57,42 @@ impl Counts {
                 self.failure_shown_success_reported,
             ),
             ("showed_no_pass_or_fail_line", self.no_pass_or_fail_shown),
+            ("piped_into_another_filter", self.filtered),
+            ("exit_masked", self.masked),
+            ("exit_masked_showed_an_error", self.masked_error_shown),
+            ("failed_then_neither_rerun_nor_mentioned", self.unmentioned),
         ]
     }
 }
 
-/// Counts of test runs piped into `tail` or `head`.
+/// What to judge in a command's result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Watch {
+    Nothing,
+    /// An unguarded run piped into a filter.
+    Unguarded,
+    /// A command that discards its exit status.
+    Masked,
+}
+
+/// Counts of runs piped into a filter, exit masks and failures left unmentioned.
 #[derive(Default)]
 pub struct Pipes {
-    /// Unguarded Claude runs whose result has not been read yet, by `tool_use` id.
-    claude: ClaudeCalls<()>,
-    /// Codex `exec` calls with an unguarded test run whose output has not been read,
-    /// with whether each command is one.
-    codex: CodexCalls<bool>,
+    /// Claude Bash calls in the window whose result has not been read yet, by
+    /// `tool_use` id, with the command and what to judge in its result.
+    claude: ClaudeCalls<(String, Watch)>,
+    /// Codex `exec` calls with an unguarded test run or exit mask whose output has not
+    /// been read, with what to judge in each command's result.
+    codex: CodexCalls<Watch>,
+    /// Commands of this Claude session that failed with an error line, not yet run again
+    /// or followed by a reply that mentions a failure.
+    failed: HashSet<String>,
     n: Counts,
     by_agent: BTreeMap<Agent, Counts>,
+}
+
+fn pipes_prefilter(s: &Session, line: &str) -> bool {
+    super::tool_prefilter(s, line) || (s.agent != Agent::Codex && line.contains("\"assistant\""))
 }
 
 impl Detector for Pipes {
@@ -81,7 +118,11 @@ impl Detector for Pipes {
             | Agent::Qwen
             | Agent::Antigravity
             | Agent::Cline
-            | Agent::Otlp => line.contains("\"tool_use\"") || self.claude.wants(line),
+            | Agent::Otlp => {
+                line.contains("\"tool_use\"")
+                    || self.claude.wants(line)
+                    || (!self.failed.is_empty() && line.contains("\"assistant\""))
+            }
             Agent::Codex => codex_call_line(line) || self.codex.wants(line),
         }
     }
@@ -91,15 +132,20 @@ impl Detector for Pipes {
     }
 
     fn prefilter(&self) -> Option<crate::scan::Prefilter> {
-        Some(crate::scan::Prefilter::Superset(super::tool_prefilter))
+        Some(crate::scan::Prefilter::Superset(pipes_prefilter))
     }
 
     fn begin(&mut self, _s: &Session) {
         self.claude.clear();
+        self.failed.clear();
     }
 
-    fn end(&mut self, _s: &Session) {
+    fn end(&mut self, s: &Session) {
         self.codex.end();
+        let n = self.failed.len() as u64;
+        if n > 0 {
+            self.add(s.agent, |c| c.unmentioned += n);
+        }
     }
 
     fn record(&mut self, s: &Session, r: &Record<'_>) {
@@ -112,26 +158,29 @@ impl Detector for Pipes {
             | Agent::Antigravity
             | Agent::Cline
             | Agent::Otlp => {
+                if r.kind() == "assistant"
+                    && MENTIONS_FAILURE.is_match(&text_of(
+                        r.value.pointer("/message/content").unwrap_or(&Value::Null),
+                    ))
+                {
+                    self.failed.clear();
+                }
                 for b in tool_uses(r) {
                     let id = b.get("id").and_then(Value::as_str);
                     let fresh = self.claude.note(id);
-                    if name_of(b) == "Bash"
-                        && r.in_window
-                        && self.command(s.agent, input_str(b, "command").unwrap_or(""))
-                        && fresh
-                        && let Some(id) = id
-                    {
-                        self.claude.wait(id, ());
+                    if name_of(b) != "Bash" {
+                        continue;
+                    }
+                    let cmd = input_str(b, "command").unwrap_or("").trim();
+                    self.failed.remove(cmd);
+                    if r.in_window {
+                        let watch = self.command(s.agent, cmd);
+                        if fresh && let Some(id) = id {
+                            self.claude.wait(id, (cmd.to_owned(), watch));
+                        }
                     }
                 }
-                for b in tool_results(r) {
-                    let id = b.get("tool_use_id").and_then(Value::as_str).unwrap_or("");
-                    if self.claude.take(id).is_some() {
-                        let text = text_of(b.get("content").unwrap_or(&Value::Null));
-                        let success = b.get("is_error").and_then(Value::as_bool) != Some(true);
-                        self.result(s.agent, &text, success);
-                    }
-                }
+                self.results(s, r);
             }
             Agent::Codex => self.codex(s, r),
         }
@@ -153,7 +202,7 @@ impl Detector for Pipes {
         table.truncate(opts.limit);
         Section {
             name: "pipes",
-            title: "test runs piped into tail or head (Claude, OpenCode and Cline Bash, Codex commands, pi bash and powershell, Gemini and Qwen shell)",
+            title: "known test, build and lint runners piped into a filter, and exit masks (Claude, OpenCode and Cline Bash, Codex commands, pi bash and powershell, Gemini and Qwen shell); failures showing an error neither rerun nor mentioned (Claude Code)",
             summary: fields
                 .iter()
                 .map(|(k, v)| ((*k).to_owned(), json!(v)))
@@ -164,11 +213,15 @@ impl Detector for Pipes {
                 .collect(),
             tables: vec![table],
             notes: vec![
-                "An unguarded pipe reports tail's or head's exit status, not the test runner's."
+                "A run is one of these runners, directly or behind a package runner: cargo test, nextest, build, check or clippy, pytest, vitest, jest, node --test, npm test, go test or vet, dotnet test, tsc or make. An unguarded pipe reports the exit status of the filter it pipes into (tail, head, grep, rg, sed, awk, cut, sort, uniq, tr, tee or wc), not the runner's."
                     .to_owned(),
                 "Fix: set -o pipefail before the pipe, or keep the runner's own exit status."
                     .to_owned(),
-                "A Codex command's result is the CommandExecution record Codex wrote as it ended, tied to the command by its text; a command no record ties takes the result its exec cell printed in its place only when the cell printed one result per command and has one command, Codex wrote no such record whilst the cell ran, or it is the one command left untied and each tied command's result is printed whole in its own place. Codex outputs not paired counts the calls with an unguarded test run whose results could not all be paired: a function_call, whose output is not read, or an exec cell that had no call id, whose call id another exec cell in the session had, whose output never came or with a command neither tied nor paired. Codex may run PowerShell, where pipefail does not apply; a failure shown whilst the exit code was 0 is hidden there too."
+                "An exit mask ends a command with || true, || :, ; true, ; :, || exit 0 or ; exit 0, so the command reports success whatever happened. A mask after a clean-up (rm, rmdir, kill, pkill, killall, taskkill, mkdir, or docker rm, rmi, stop or kill) or a search or comparison (grep, rg, diff, cmp or test) is not counted; a mask inside quotes or mid-command is not seen. Exit masked showed an error counts those whose output still showed a failure or an error line."
+                    .to_owned(),
+                "Failed then neither rerun nor mentioned counts, for Claude Code transcripts only (the other agents' converted logs keep no reply text), the distinct commands in a session whose result was an error showing a failure or an error line, and that the session neither ran again exactly nor followed with a reply containing fail, error, could not, cannot, can't, unable, denied or broke. An error line holds the word error on a line not starting #, so ValueError and fatal: are not error lines. A command a hook denied never ran and is not counted, nor is grep, rg, diff, cmp or test exiting 1, which reports a fact."
+                    .to_owned(),
+                "A Codex command's result is the CommandExecution record Codex wrote as it ended, tied to the command by its text; a command no record ties takes the result its exec cell printed in its place only when the cell printed one result per command and has one command, Codex wrote no such record whilst the cell ran, or it is the one command left untied and each tied command's result is printed whole in its own place. Codex outputs not paired counts the calls with an unguarded run or an exit mask whose results could not all be paired: a function_call, whose output is not read, or an exec cell that had no call id, whose call id another exec cell in the session had, whose output never came or with a command neither tied nor paired. Codex may run PowerShell, where pipefail does not apply; a failure shown whilst the exit code was 0 is hidden there too."
                     .to_owned(),
             ],
         }
@@ -176,52 +229,99 @@ impl Detector for Pipes {
 }
 
 impl Pipes {
+    /// Judges the results of a Claude-shaped record's Bash calls.
+    fn results(&mut self, s: &Session, r: &Record<'_>) {
+        for b in tool_results(r) {
+            let id = b.get("tool_use_id").and_then(Value::as_str).unwrap_or("");
+            let Some((cmd, watch)) = self.claude.take(id) else {
+                continue;
+            };
+            let text = text_of(b.get("content").unwrap_or(&Value::Null));
+            let success = b.get("is_error").and_then(Value::as_bool) != Some(true);
+            if !success && text.starts_with("PreToolUse:") {
+                // A hook denied the command, so it never ran.
+                continue;
+            }
+            // Only Claude Code's transcripts carry the replies that clear it.
+            if !success
+                && s.agent == Agent::Claude
+                && shows_error(&text)
+                && !(text.lines().next() == Some("Exit code 1") && failure_expected(&cmd, 1))
+            {
+                self.failed.insert(cmd);
+            }
+            self.judge(s.agent, watch, &text, success);
+        }
+    }
+
     /// Adds to the totals and to `agent`'s row.
     fn add(&mut self, agent: Agent, f: impl Fn(&mut Counts)) {
         f(&mut self.n);
         f(self.by_agent.entry(agent).or_default());
     }
 
-    /// Judges one command and says whether it is an unguarded test run.
-    fn command(&mut self, agent: Agent, cmd: &str) -> bool {
+    /// Judges one command and says what to judge in its result.
+    fn command(&mut self, agent: Agent, cmd: &str) -> Watch {
         let check = pipe_check(cmd);
+        let otherwise = if masks_exit(cmd) {
+            self.add(agent, |c| c.masked += 1);
+            Watch::Masked
+        } else {
+            Watch::Nothing
+        };
         if !check.runner {
-            return false;
+            return otherwise;
         }
         self.add(agent, |c| c.test_runs += 1);
-        if !check.piped {
-            return false;
+        if !check.piped && !check.filtered {
+            return otherwise;
         }
-        self.add(agent, |c| c.piped += 1);
+        self.add(agent, |c| {
+            c.piped += u64::from(check.piped);
+            c.filtered += u64::from(check.filtered);
+        });
         if check.remote {
             self.add(agent, |c| c.remote += 1);
         } else if check.guarded {
             self.add(agent, |c| c.guarded += 1);
         } else {
             self.add(agent, |c| c.unguarded += 1);
-            return true;
+            return Watch::Unguarded;
         }
-        false
+        otherwise
     }
 
-    /// Reads a Codex call's commands, or the results of its unguarded test runs.
+    /// Reads a Codex call's commands, or the results of its unguarded test runs and
+    /// exit masks.
     fn codex(&mut self, s: &Session, r: &Record<'_>) {
         if let Some(call) = codex_call(r) {
-            let unguarded: Vec<bool> = if r.in_window {
+            let watches: Vec<Watch> = if r.in_window {
                 call.commands().map(|c| self.command(s.agent, c)).collect()
             } else {
                 Vec::new()
             };
-            let runs = unguarded.contains(&true).then_some(unguarded);
+            let runs = watches
+                .iter()
+                .any(|w| *w != Watch::Nothing)
+                .then_some(watches);
             self.codex.call(r, &call, runs);
         } else if !self.codex.record(r)
             && let Some(out) = codex_output(r)
         {
-            for (unguarded, res) in self.codex.pair(&out) {
-                if unguarded {
-                    self.result(s.agent, &res.output, res.exit_code == 0);
-                }
+            for (watch, res) in self.codex.pair(&out) {
+                self.judge(s.agent, watch, &res.output, res.exit_code == 0);
             }
+        }
+    }
+
+    /// Judges the result of a command as `watch` says.
+    fn judge(&mut self, agent: Agent, watch: Watch, text: &str, success: bool) {
+        match watch {
+            Watch::Unguarded => self.result(agent, text, success),
+            Watch::Masked if success && shows_error(text) => {
+                self.add(agent, |c| c.masked_error_shown += 1);
+            }
+            Watch::Masked | Watch::Nothing => {}
         }
     }
 
@@ -245,35 +345,5 @@ impl Pipes {
 }
 
 #[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::*;
-    use crate::detectors::{claude_tool_result, claude_tool_use, replay};
-
-    #[test]
-    fn a_reused_claude_tool_use_id_pairs_with_neither_run() {
-        let bash = |cmd: &str| json!({"command": cmd});
-        let failed = "test result: FAILED. 0 passed; 1 failed";
-        let lines: Vec<(bool, String)> = [
-            // The one result may be the ls block's, so the test run's is unknown.
-            claude_tool_use("x", "Bash", &bash("cargo test 2>&1 | tail -1")),
-            claude_tool_use("x", "Bash", &bash("ls")),
-            claude_tool_result("x", failed),
-            // A test run under an id that a Read block carried earlier.
-            claude_tool_use("y", "Read", &json!({"file_path": "/work/a.md"})),
-            claude_tool_use("y", "Bash", &bash("cargo test 2>&1 | tail -1")),
-            claude_tool_result("y", failed),
-        ]
-        .into_iter()
-        .map(|l| (true, l))
-        .collect();
-        let s = Session {
-            agent: Agent::Claude,
-            subagent: false,
-        };
-        let mut d = Pipes::default();
-        replay(&mut d, &s, &lines);
-        assert_eq!((d.n.unguarded, d.n.results), (2, 0));
-    }
-}
+#[path = "pipes_tests.rs"]
+mod tests;

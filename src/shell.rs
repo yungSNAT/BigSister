@@ -10,7 +10,10 @@ use std::iter::Peekable;
 use std::str::Chars;
 
 pub use codex::{Step, codex_edit_targets, codex_read_calls, codex_steps, js_unescape};
-pub use pipes::{PipeCheck, pipe_check, shows_failure, shows_pass};
+pub use pipes::{
+    PipeCheck, failure_expected, masks_exit, pipe_check, shows_error, shows_failure, shows_pass,
+    without_waits,
+};
 
 /// One simple command, and whether a `|` sends its output to the next one.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -397,6 +400,37 @@ pub fn read_targets(cmd: &str) -> Vec<String> {
         out.extend(reader_args(&verb, &words[1..]));
     }
     out
+}
+
+/// Programs other than the readers that change no file.
+const READ_ONLY: [&str; 9] = [
+    "ls", "wc", "grep", "rg", "pwd", "stat", "diff", "echo", "cd",
+];
+/// `git` subcommands that change no file.
+const GIT_READS: [&str; 5] = ["log", "status", "diff", "show", "blame"];
+
+/// Whether a command may change a file: a segment runs a program other than a reader
+/// (not `sed -i`), a program in `READ_ONLY` or a `git` subcommand in `GIT_READS`, or
+/// redirects output to a file other than `/dev/null`.
+#[must_use]
+pub fn may_write(cmd: &str) -> bool {
+    segments(cmd).iter().any(|seg| {
+        let words = after_assignments(seg);
+        let Some(first) = words.first() else {
+            return false;
+        };
+        let reads = match program(first).as_str() {
+            "git" => words.get(1).is_some_and(|w| GIT_READS.contains(w)),
+            "sed" => !words
+                .iter()
+                .any(|w| w.starts_with("-i") || w.starts_with("--in-place")),
+            p => READERS.contains(&p) || READ_ONLY.contains(&p),
+        };
+        !reads
+            || words
+                .iter()
+                .any(|w| w.contains('>') && !w.contains(">&") && !w.ends_with("/dev/null"))
+    })
 }
 
 fn reader_args(verb: &str, args: &[&str]) -> Vec<String> {
