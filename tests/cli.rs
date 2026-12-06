@@ -4994,7 +4994,10 @@ fn min_files_not_met_exits_4_and_outranks_fail_on() {
         let args = [&["--min-files", above.as_str()][..], gate].concat();
         let (code, stdout, stderr) = run(&fixture_args("polls", &args));
         assert_eq!(code, 4, "{args:?}: {stderr}");
-        assert!(stdout.contains("== polls"), "the report still prints: {stdout}");
+        assert!(
+            stdout.contains("== polls"),
+            "the report still prints: {stdout}"
+        );
         assert_eq!(
             stderr,
             format!(
@@ -5029,7 +5032,11 @@ fn no_records_pass_fail_on_alone_and_fail_min_files() {
         assert_eq!(code, want, "{extra:?}: {stderr}");
         assert!(stdout.starts_with("# bigsister "), "{stdout}");
         assert!(stdout.contains("> Nothing scanned"), "{stdout}");
-        assert_eq!(stderr.contains(": 0, fewer than the 1 --min-files"), want == 4, "{stderr}");
+        assert_eq!(
+            stderr.contains(": 0, fewer than the 1 --min-files"),
+            want == 4,
+            "{stderr}"
+        );
     }
 }
 

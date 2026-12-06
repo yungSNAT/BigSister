@@ -70,9 +70,15 @@ pub fn run(cli: &Cli) -> Result<(String, u8, Vec<String>), String> {
         home: home.as_deref(),
         records_scanned: stats.iter().any(|r| r.files_with_records > 0),
     };
-    let breaches = breaches(cli, &sections)?;
+    let (code, lines) = verdict(cli, &stats, breaches(cli, &sections)?);
+    Ok((render_report(cli, &meta, &sections), code, lines))
+}
+
+/// The exit code and its messages: 4 when fewer files than `--min-files` hold a record in the
+/// window, since a count over too little evidence means nothing, else 3 on any breach, else 0.
+fn verdict(cli: &Cli, stats: &[scan::RootStats], breaches: Vec<String>) -> (u8, Vec<String>) {
     let files: u64 = stats.iter().map(|r| r.files_with_records).sum();
-    let (code, lines) = match cli.min_files {
+    match cli.min_files {
         Some(min) if files < min => (
             4,
             vec![format!(
@@ -81,8 +87,7 @@ pub fn run(cli: &Cli) -> Result<(String, u8, Vec<String>), String> {
         ),
         _ if !breaches.is_empty() => (3, breaches),
         _ => (0, Vec::new()),
-    };
-    Ok((render_report(cli, &meta, &sections), code, lines))
+    }
 }
 
 fn reject_gate(cli: &Cli) -> Result<(), String> {
