@@ -1,3 +1,22 @@
+# v0.4.0
+
+BigSister v0.4.0 adds `--min-files`, so a CI gate fails on a scan with too little evidence, and widens 3 sections: `pipes` judges build and lint runs, other filters, exit masks and unmentioned failures; `polls` treats back-off checks as one command; `rereads` counts files read again with no change seen. `--fail-on pipes` and `--fail-on polls` can therefore fail runs that passed with v0.3.0.
+
+## New since v0.3.0
+
+- `--min-files N`: after the report prints, exit 4 when fewer than N transcript files hold a record in the window, and say on standard error how many did against how many it needs. It outranks `--fail-on`. Without it an empty scan exits 0, as before.
+- `pipes` judges known build and lint runners (`cargo build`, `cargo check`, `cargo clippy`, `go vet`, `tsc` and `make`) as well as test runners, and counts runs piped into another filter (`grep`, `rg`, `sed`, `awk`, `cut`, `sort`, `uniq`, `tr`, `tee` or `wc`) as well as into `tail` or `head`.
+- `pipes` counts exit masks, commands ending `|| true`, `|| :`, `; true`, `; :`, `|| exit 0` or `; exit 0` (after a clean-up or a search, whose failure is expected or reports a fact, they are not counted), and how many of them still showed a failure or an error line.
+- `pipes` counts failed commands showing an error line that the session neither ran again exactly nor mentioned in a later reply. Only Claude Code sessions are judged for this: the other agents' logs keep no reply text that could clear a failure, so their failures are not judged. A command a hook denied, and exit 1 from `grep`, `rg`, `diff`, `cmp` or `test`, are not failures.
+- `rereads` counts unchanged re-reads: a path and range read again since the session's last compaction with no write seen between. A change made by the user or a background process is not seen.
+- New JSON fields: `pipes` adds `piped_into_another_filter`, `exit_masked`, `exit_masked_showed_an_error` and `failed_then_neither_rerun_nor_mentioned`; `rereads` adds `unchanged_rereads`.
+
+## Changes since v0.3.0
+
+- 3 section titles change. `pipes`: 'known test, build and lint runners piped into a filter, and exit masks (...); failures showing an error neither rerun nor mentioned (Claude Code)', was 'test runs piped into tail or head (...)'. `polls`: 'commands repeated within a session, exactly but for sleep and timeout durations', was 'commands repeated exactly within a session'. `rereads`: 'files read again after a context compaction, or with no change seen since the last read', was 'files read again after a context compaction'. A script that matches a title needs updating.
+- `polls` compares commands with each `sleep` or `timeout` duration written as `N`, so `sleep 10; cat job.status` and `sleep 20; cat job.status` are one command, and a check whose waits grow now counts as polls.
+- `--fail-on pipes` can find more rows: an agent whose only finding is a build or lint run piped into a filter, a run piped into a filter other than `tail` or `head`, an exit mask or an unmentioned failure now has a row. A session whose only finding is a build or lint run now counts, so a gate of `--fail-on pipes=0` can fail where it passed before. `--fail-on polls` can find more rows too, as back-off checks are now polls. Check a gate's counts against v0.4.0 before relying on it.
+
 # v0.3.0
 
 BigSister v0.3.0 adds a CI gate, Markdown and HTML reports, Cline's transcripts as a source, current prices fetched on request and cost by transcript folder.

@@ -167,8 +167,6 @@ bigsister context --sample
 | `permissions` | Claude | The permission decisions Claude Code 2.1.299 and later records on tool results: allowed and blocked, each by one cause (you, answering a prompt; a hook; the safety check; auto mode; a permission rule; the permission mode), by the recorded fields, by tool, and auto mode's blocks by category; tool results with no decision recorded are counted apart |
 | `diff` | Claude, Codex, pi, OpenCode, Gemini, Qwen, Antigravity, Cline | Side-by-side comparison (`bigsister diff <before> <after>`) of turns, tokens, cache hit %, cost, sub-TTL cache busts, compactions and waste across 2 session folders or `START..END` time windows |
 
-**Unreleased:** since v0.3.0, `pipes`, `polls` and `rereads` have new section titles; `pipes` adds the fields `piped_into_another_filter`, `exit_masked`, `exit_masked_showed_an_error` and `failed_then_neither_rerun_nor_mentioned`, and `rereads` the column `unchanged_rereads`. `--fail-on pipes` can find more rows (an agent with only an exit mask or an unmentioned failure now has one), and so can `--fail-on polls` (checks whose `sleep` or `timeout` waits grow are now one command).
-
 | Option | Default | Meaning |
 |---|---|---|
 | `--since` | `7d` | Start of the window: `Nd`, `Nh`, a date (local midnight) or an RFC 3339 time |
