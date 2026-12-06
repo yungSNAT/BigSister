@@ -209,9 +209,11 @@ A model missing from the file is unpriced, as is one priced by prompt size whose
 
 `--csv` prints a header, `section,kind,table,row,column,value`, then a record for each value `--json` prints under `detectors`: a section's title (`section_title`), summary pairs (`summary`, with the key as `column`) and notes (`note`), and each table's title (`table_title`), `omitted` count and cells (`cell`, with the column name). Tables and rows are numbered from 0. Each `value` is written as JSON, so text keeps its double quotes and a spreadsheet never reads it as a formula, and a JSON parser gives back the `--json` value. Fields follow RFC 4180, with CRLF line ends. The run header (version, window and folders) is left out.
 
-`--fail-on SECTION=COUNT` gates a CI job: after the report prints, `bigsister` exits 3 and names each section whose findings exceed its count on standard error. Repeat it for several sections, for example `bigsister all --since 24h --fail-on pipes=0 --fail-on hooks=5`. A section's findings are the rows of its tables, counting rows `--limit` leaves out. It names a section the run reports (`ranked` too, with `all`); one it does not report, a count that is not a whole number, or use with `diff` or `completions` is an error. It does not read `Nothing scanned` as clean: with no records in the window every count is 0 and the gate passes.
+`--fail-on SECTION=COUNT` gates a CI job: after the report prints, `bigsister` exits 3 and names each section whose findings exceed its count on standard error. Repeat it for several sections, for example `bigsister all --since 24h --fail-on pipes=0 --fail-on hooks=5`. A section's findings are the rows of its tables, counting rows `--limit` leaves out. It names a section the run reports (`ranked` too, with `all`); one it does not report, a count that is not a whole number, or use with `diff` or `completions` is an error. Alone it cannot tell `Nothing scanned` from clean: with no records in the window every count is 0 and the gate passes, so a job pointed at the wrong folder, or run before any session exists, goes green.
 
-Exit codes: 0 success, 1 a runtime error such as a missing transcript folder, a bad `--since` or a `--fail-on` section the run lacks, 2 a usage error, 3 a `--fail-on` count exceeded.
+`--min-files N` sets the evidence the gate needs: after the report prints, `bigsister` exits 4 when fewer than N transcript files hold a record in the window, and says on standard error how many did against how many it needs. It counts files as `--json` counts each root's `files_with_records`, summed over the roots: a transcript file, or an OpenCode session, with at least one record in the window. It outranks `--fail-on`: when both fail, the exit code is 4 and no section's count is named, since a count over too little evidence means nothing. Without it an empty scan exits 0, as before. N must be a whole number; use with `diff` or `completions` is an error. **Unreleased:** `--min-files` is not in v0.3.0, the latest release.
+
+Exit codes: 0 success, 1 a runtime error such as a missing transcript folder, a bad `--since` or a `--fail-on` section the run lacks, 2 a usage error, 3 a `--fail-on` count exceeded, 4 fewer files than `--min-files` (not in v0.3.0).
 
 ### In GitHub Actions
 
@@ -234,6 +236,12 @@ On a runner where a coding agent has worked, these steps put the report in the j
 ```
 
 This repository's CI runs the second step on the sample, with `--sample` in place of `--since 24h`: the gate fails there, and CI checks that the exit code is 3 and the report reached the summary.
+
+With v0.3.0 this job passes when no record falls in the window. To enforce the gate, also require evidence, so that an empty scan fails with exit 4 instead; this is the recommended form once a release has `--min-files` (**Unreleased:** v0.3.0 does not, so with the download above this line exits 2):
+
+```sh
+~/.local/bin/bigsister all --since 24h --markdown --min-files 1 --fail-on pipes=0 > bigsister.md || status=$?
+```
 
 ## Privacy
 

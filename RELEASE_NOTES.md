@@ -1,3 +1,9 @@
+# Unreleased
+
+## New since v0.3.0
+
+- `--min-files N`: after the report prints, exit 4 when fewer than N transcript files (an OpenCode session counting as one) hold a record in the window, so a CI gate fails on a scan with too little evidence instead of passing it as clean; it outranks `--fail-on`. Without it an empty scan still exits 0.
+
 # v0.3.0
 
 BigSister v0.3.0 adds a CI gate, Markdown and HTML reports, Cline's transcripts as a source, current prices fetched on request and cost by transcript folder.

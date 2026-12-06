@@ -4946,10 +4946,107 @@ fn fail_on_rejects_a_missing_section_and_a_bad_value() {
 fn fail_on_does_not_apply_to_diff_or_completions() {
     let (code, _, stderr) = run(&["diff", "7d..now", "now..now", "--fail-on", "pipes=0"]);
     assert_eq!(code, 1);
-    assert!(stderr.contains("does not apply"), "{stderr}");
+    assert!(stderr.contains("do not apply"), "{stderr}");
     let (code, _, stderr) = run(&["completions", "bash", "--fail-on", "pipes=0"]);
     assert_eq!(code, 1);
-    assert!(stderr.contains("does not apply"), "{stderr}");
+    assert!(stderr.contains("do not apply"), "{stderr}");
+}
+
+/// The transcript files holding a record in the window, summed over the roots: the count
+/// `--min-files` compares.
+fn files_with_records(doc: &Value) -> u64 {
+    doc["roots"]
+        .as_array()
+        .expect("roots")
+        .iter()
+        .map(|r| r["files_with_records"].as_u64().expect("count"))
+        .sum()
+}
+
+/// Populated and clear, and populated and over a threshold, exit as before with or without
+/// `--min-files` when the files meet it.
+#[test]
+fn min_files_met_leaves_the_fail_on_verdict_alone() {
+    let doc = report("polls", &[]);
+    let files = files_with_records(&doc);
+    assert!(files > 0, "the fixture needs records in the window");
+    let n = findings(&doc, "polls");
+    let (clear, over) = (format!("polls={n}"), format!("polls={}", n - 1));
+    let min = files.to_string();
+    for (gate, want) in [(&clear, 0), (&over, 3)] {
+        for extra in [&[][..], &["--min-files", &min][..]] {
+            let args = [&["--fail-on", gate.as_str()][..], extra].concat();
+            let (code, stdout, stderr) = run(&fixture_args("polls", &args));
+            assert_eq!(code, want, "{args:?}: {stderr}");
+            assert!(stdout.contains("== polls"), "{stdout}");
+            assert!(!stderr.contains("--min-files"), "{stderr}");
+        }
+    }
+}
+
+/// With records present but fewer files than `--min-files`, the run exits 4 after the report,
+/// and the evidence line outranks an exceeded `--fail-on` count, which is not named.
+#[test]
+fn min_files_not_met_exits_4_and_outranks_fail_on() {
+    let files = files_with_records(&report("polls", &[]));
+    let above = (files + 1).to_string();
+    for gate in [&[][..], &["--fail-on", "polls=0"][..]] {
+        let args = [&["--min-files", above.as_str()][..], gate].concat();
+        let (code, stdout, stderr) = run(&fixture_args("polls", &args));
+        assert_eq!(code, 4, "{args:?}: {stderr}");
+        assert!(stdout.contains("== polls"), "the report still prints: {stdout}");
+        assert_eq!(
+            stderr,
+            format!(
+                "bigsister: too few transcript files hold a record in the window: {files}, fewer than the {above} --min-files requires\n"
+            )
+        );
+    }
+}
+
+/// A scan with no record in the window passes `--fail-on` alone, as before, and fails
+/// `--min-files`; either way the Markdown report, saying nothing was scanned, prints first.
+#[test]
+fn no_records_pass_fail_on_alone_and_fail_min_files() {
+    let empty = Path::new(env!("CARGO_TARGET_TMPDIR")).join("min-files-empty");
+    let _ = std::fs::remove_dir_all(&empty);
+    std::fs::create_dir_all(&empty).expect("folder");
+    let dir = empty.to_str().expect("UTF-8 path");
+    let base = [
+        "all",
+        "--claude-root",
+        dir,
+        "--agent",
+        "claude",
+        "--since",
+        SINCE,
+        "--markdown",
+        "--fail-on",
+        "pipes=0",
+    ];
+    for (extra, want) in [(&[][..], 0), (&["--min-files", "1"][..], 4)] {
+        let (code, stdout, stderr) = run(&[&base[..], extra].concat());
+        assert_eq!(code, want, "{extra:?}: {stderr}");
+        assert!(stdout.starts_with("# bigsister "), "{stdout}");
+        assert!(stdout.contains("> Nothing scanned"), "{stdout}");
+        assert_eq!(stderr.contains(": 0, fewer than the 1 --min-files"), want == 4, "{stderr}");
+    }
+}
+
+#[test]
+fn min_files_rejects_a_bad_value_and_diff_or_completions() {
+    for bad in ["x", "-1", "1.5", ""] {
+        let (code, _, stderr) = run(&fixture_args("pipes", &["--min-files", bad]));
+        assert_eq!(code, 2, "{bad}: {stderr}");
+    }
+    for args in [
+        &["diff", "7d..now", "now..now", "--min-files", "1"][..],
+        &["completions", "bash", "--min-files", "1"][..],
+    ] {
+        let (code, _, stderr) = run(args);
+        assert_eq!(code, 1, "{args:?}");
+        assert!(stderr.contains("do not apply"), "{stderr}");
+    }
 }
 
 fn sample_cline_legacy_json() -> String {
