@@ -108,8 +108,8 @@ fn reject_gate(cli: &Cli) -> Result<(), String> {
     ))
 }
 
-/// The `--fail-on` thresholds exceeded. A section's findings are its table rows, counting
-/// those `--limit` leaves out.
+/// The `--fail-on` thresholds exceeded. Problem runs count for `pipes`; other sections count
+/// table rows, including those `--limit` leaves out.
 fn breaches(cli: &Cli, sections: &[report::Section]) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
     for (name, max) in &cli.fail_on {
@@ -117,16 +117,36 @@ fn breaches(cli: &Cli, sections: &[report::Section]) -> Result<Vec<String>, Stri
             .iter()
             .find(|s| s.name == name)
             .ok_or_else(|| format!("--fail-on: no section named {name} in this report"))?;
-        let found: usize = section
-            .tables
-            .iter()
-            .map(|t| t.rows.len() + t.omitted)
-            .sum();
+        let found = section_findings(section);
         if found > *max {
             out.push(format!("{name} has {found} findings, more than {max}"));
         }
     }
     Ok(out)
+}
+
+/// How `--fail-on` counts `section`: `pipes` counts problem runs (`unguarded`, `exit_masked` and
+/// `failed_then_neither_rerun_nor_mentioned`); other sections count table rows including omitted.
+fn section_findings(section: &report::Section) -> usize {
+    if section.name == "pipes" {
+        let problems: u64 = section
+            .summary
+            .iter()
+            .filter(|(k, _)| {
+                matches!(
+                    k.as_str(),
+                    "unguarded" | "exit_masked" | "failed_then_neither_rerun_nor_mentioned"
+                )
+            })
+            .map(|(_, v)| v.as_u64().unwrap_or(0))
+            .sum();
+        return usize::try_from(problems).unwrap_or(usize::MAX);
+    }
+    section
+        .tables
+        .iter()
+        .map(|t| t.rows.len() + t.omitted)
+        .sum()
 }
 
 fn build_sections(

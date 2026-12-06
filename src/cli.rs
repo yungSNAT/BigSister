@@ -92,7 +92,7 @@ pub struct Cli {
     #[arg(long, global = true, conflicts_with_all = ["json", "csv", "markdown"])]
     pub html: bool,
 
-    /// Exit with 3 when a report section has more than COUNT findings (its table rows, whether or not --limit prints them); SECTION=COUNT, repeatable
+    /// Exit with 3 when a report section has more than COUNT findings (`pipes` counts unguarded, exit-masked and unmentioned problem runs; other sections count their table rows, whether or not --limit prints them); SECTION=COUNT, repeatable
     #[arg(long, global = true, value_name = "SECTION=COUNT", value_parser = parse_fail_on)]
     pub fail_on: Vec<(String, usize)>,
 
