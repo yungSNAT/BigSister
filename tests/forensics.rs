@@ -7,6 +7,7 @@ mod forensics {
     mod diff_edges;
     mod truncation;
 
+    use std::borrow::Borrow;
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::process::Command;
@@ -83,11 +84,16 @@ mod forensics {
         input: u64,
         write: u64,
         read: u64,
-        content: &Value,
+        content: impl Borrow<Value>,
     ) -> String {
+        let content = content.borrow();
         format!(
             r#"{{"type":"assistant","uuid":"u-{id}","timestamp":"{ts}","message":{{"model":"{model}","id":"{id}","role":"assistant","content":{content},"usage":{{"input_tokens":{input},"cache_creation_input_tokens":{write},"cache_read_input_tokens":{read},"cache_creation":{{"ephemeral_5m_input_tokens":{write},"ephemeral_1h_input_tokens":0}}}}}}}}"#
         )
+    }
+
+    pub(super) fn read_use(id: &str, path: &str) -> Value {
+        serde_json::json!([{"type": "tool_use", "id": id, "name": "Read", "input": {"file_path": path}}])
     }
 
     pub(super) fn codex_agent_msg(ts: &str, id: Option<&str>) -> String {

@@ -220,19 +220,8 @@ pub fn scan(
     prices: &Prices,
     dets: &mut [Box<dyn Detector>],
 ) -> Vec<RootStats> {
-    scan_range(roots, since, None, prices, dets)
-}
-
-/// Scans every transcript under each root for records in `[since, until)`.
-pub fn scan_range(
-    roots: &[(Agent, PathBuf)],
-    since: Option<Timestamp>,
-    until: Option<Timestamp>,
-    prices: &Prices,
-    dets: &mut [Box<dyn Detector>],
-) -> Vec<RootStats> {
     let mut refs: Vec<&mut (dyn Detector + 'static)> = dets.iter_mut().map(Box::as_mut).collect();
-    scan_range_dyn(roots, since, until, prices, &mut refs)
+    scan_range_dyn(roots, since, None, prices, &mut refs)
 }
 
 /// Scans every transcript under each root for records in `[since, until)` using borrowed detectors.
@@ -360,20 +349,8 @@ pub fn scan_memory(
     prices: &Prices,
     dets: &mut [Box<dyn Detector>],
 ) -> Vec<RootStats> {
-    scan_memory_range(files, root, since, None, prices, dets)
-}
-
-/// Scans in-memory transcripts for records in `[since, until)`.
-pub fn scan_memory_range(
-    files: &[Memory],
-    root: &str,
-    since: Option<Timestamp>,
-    until: Option<Timestamp>,
-    prices: &Prices,
-    dets: &mut [Box<dyn Detector>],
-) -> Vec<RootStats> {
     let mut refs: Vec<&mut (dyn Detector + 'static)> = dets.iter_mut().map(Box::as_mut).collect();
-    scan_memory_range_dyn(files, root, since, until, prices, &mut refs)
+    scan_memory_range_dyn(files, root, since, None, prices, &mut refs)
 }
 
 /// Scans in-memory transcripts for records in `[since, until)` using borrowed detectors.

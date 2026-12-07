@@ -301,6 +301,20 @@ fn claude_tool_result(id: &str, text: &str) -> String {
     .to_string()
 }
 
+/// `record` with the field at `path` removed (`None`) or set to `value`.
+#[cfg(test)]
+fn with(record: &Value, path: &[&str], value: Option<&Value>) -> Value {
+    let mut record = record.clone();
+    let (key, parents) = path.split_last().expect("a path");
+    let parent = parents.iter().fold(&mut record, |v, k| &mut v[*k]);
+    let parent = parent.as_object_mut().expect("an object");
+    match value {
+        Some(v) => parent.insert((*key).to_owned(), v.clone()),
+        None => parent.remove(*key),
+    };
+    record
+}
+
 #[cfg(test)]
 mod tests {
     use super::codex::function_command;

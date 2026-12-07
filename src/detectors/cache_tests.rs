@@ -1,4 +1,5 @@
 use super::*;
+use crate::detectors::with;
 
 /// A reply on model `m` whose usage is `usage` over zero counts and a zero split; a
 /// `usage` that is not an object replaces it whole.
@@ -170,19 +171,6 @@ fn fields() -> Vec<(&'static [&'static str], Vec<Value>)> {
         ),
         (&["timestamp"], vec![json!("yesterday"), json!(7)]),
     ]
-}
-
-/// `record` with the field at `path` removed (`None`) or set to `value`.
-fn with(record: &Value, path: &[&str], value: Option<&Value>) -> Value {
-    let mut record = record.clone();
-    let (key, parents) = path.split_last().expect("a path");
-    let parent = parents.iter().fold(&mut record, |v, k| &mut v[*k]);
-    let parent = parent.as_object_mut().expect("an object");
-    match value {
-        Some(v) => parent.insert((*key).to_owned(), v.clone()),
-        None => parent.remove(*key),
-    };
-    record
 }
 
 #[test]

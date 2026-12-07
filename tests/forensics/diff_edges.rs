@@ -202,7 +202,7 @@ fn poll_session_lines(tag: &str, count: usize) -> Vec<String> {
             10,
             0,
             0,
-            &json!([{"type": "tool_use", "id": format!("{tag}-0"), "name": "Bash", "input": {"command": "git status"}}]),
+            json!([{"type": "tool_use", "id": format!("{tag}-0"), "name": "Bash", "input": {"command": "git status"}}]),
         ),
         json!({"type": "user", "timestamp": "2026-11-08T01:00:01Z", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": format!("{tag}-0"), "content": "ok"}]}}).to_string(),
     ];
@@ -215,7 +215,7 @@ fn poll_session_lines(tag: &str, count: usize) -> Vec<String> {
             10,
             0,
             0,
-            &json!([{"type": "tool_use", "id": id, "name": "Bash", "input": {"command": "git status"}}]),
+            json!([{"type": "tool_use", "id": id, "name": "Bash", "input": {"command": "git status"}}]),
         ));
         lines.push(json!({"type": "user", "timestamp": "2026-11-08T01:00:11Z", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": id, "content": payload}]}}).to_string());
     }

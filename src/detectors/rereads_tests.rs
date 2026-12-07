@@ -32,13 +32,7 @@ fn a_reused_claude_tool_use_id_pairs_with_neither_read() {
 fn table_cells(d: &Rereads, title: &str, keys: &[&str]) -> Value {
     let opts = Opts {
         limit: 100,
-        paths: false,
-        by_branch: false,
-        by_day: false,
-        by_folder: false,
-        home: None,
-        usd_per_mtok: None,
-        prices_source: None,
+        ..Opts::default()
     };
     let section = d.section(&opts);
     let table = section

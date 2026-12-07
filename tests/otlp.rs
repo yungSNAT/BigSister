@@ -360,13 +360,7 @@ fn assert_mixed_memory_replies(files: &[Memory], since: &str, expected: u64) {
     let prices = Rc::new(Prices::bundled());
     let opts = Opts {
         limit: 10,
-        paths: false,
-        by_branch: false,
-        by_day: false,
-        by_folder: false,
-        home: None,
-        usd_per_mtok: None,
-        prices_source: None,
+        ..Opts::default()
     };
     let mut detectors: Vec<Box<dyn Detector>> = vec![
         Box::new(Models::new(Rc::clone(&prices))),
