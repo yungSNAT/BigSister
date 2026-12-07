@@ -30,21 +30,21 @@ With the [GitHub CLI](https://cli.github.com/) installed, the installer from [re
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/ryanduguid/release-policy/ffbeffd5ff595b9b2fcaa885395ffb21108aaa2b/scripts/install.sh |
-  sh -s -- --modify-path yungSNAT/BigSister v0.4.0
+  sh -s -- --modify-path yungSNAT/BigSister v0.5.0
 ```
 
 On Windows, in PowerShell:
 
 ```powershell
 $url = 'https://raw.githubusercontent.com/ryanduguid/release-policy/ffbeffd5ff595b9b2fcaa885395ffb21108aaa2b/scripts/install.ps1'
-& ([scriptblock]::Create((Invoke-RestMethod $url))) yungSNAT/BigSister v0.4.0 -ModifyPath
+& ([scriptblock]::Create((Invoke-RestMethod $url))) yungSNAT/BigSister v0.5.0 -ModifyPath
 ```
 
-Without the GitHub CLI, check the checksum yourself. On Linux and macOS, this downloads v0.4.0 (swap `x86_64-unknown-linux-musl` for `aarch64-unknown-linux-musl`, `x86_64-apple-darwin` or `aarch64-apple-darwin` as needed, and use `shasum -a 256 --check` on macOS), stops if the file does not match `SHA256SUMS`, and installs to `~/.local/bin`, which must be on your `PATH`:
+Without the GitHub CLI, check the checksum yourself. On Linux and macOS, this downloads v0.5.0 (swap `x86_64-unknown-linux-musl` for `aarch64-unknown-linux-musl`, `x86_64-apple-darwin` or `aarch64-apple-darwin` as needed, and use `shasum -a 256 --check` on macOS), stops if the file does not match `SHA256SUMS`, and installs to `~/.local/bin`, which must be on your `PATH`:
 
 ```bash
-base=https://github.com/yungSNAT/BigSister/releases/download/v0.4.0
-asset=bigsister-0.4.0-x86_64-unknown-linux-musl.tar.gz
+base=https://github.com/yungSNAT/BigSister/releases/download/v0.5.0
+asset=bigsister-0.5.0-x86_64-unknown-linux-musl.tar.gz
 curl -fsSLO "$base/$asset" && curl -fsSLO "$base/SHA256SUMS" &&
   awk -v f="$asset" '$2 == f' SHA256SUMS | sha256sum --check &&
   mkdir -p ~/.local/bin && tar -xzf "$asset" -C ~/.local/bin bigsister &&
@@ -54,8 +54,8 @@ curl -fsSLO "$base/$asset" && curl -fsSLO "$base/SHA256SUMS" &&
 On Windows, in PowerShell (swap `x86_64-pc-windows-msvc` for `aarch64-pc-windows-msvc` on arm64):
 
 ```powershell
-$base = 'https://github.com/yungSNAT/BigSister/releases/download/v0.4.0'
-$asset = 'bigsister-0.4.0-x86_64-pc-windows-msvc.zip'
+$base = 'https://github.com/yungSNAT/BigSister/releases/download/v0.5.0'
+$asset = 'bigsister-0.5.0-x86_64-pc-windows-msvc.zip'
 Invoke-WebRequest "$base/$asset" -OutFile $asset
 Invoke-WebRequest "$base/SHA256SUMS" -OutFile SHA256SUMS
 $sum = (Select-String -Path SHA256SUMS -SimpleMatch $asset).Line.Split(' ')[0]
@@ -64,7 +64,7 @@ Expand-Archive $asset "$env:LOCALAPPDATA\Programs\bigsister" -Force
 & "$env:LOCALAPPDATA\Programs\bigsister\bigsister.exe" --version
 ```
 
-A matching checksum shows the download is intact, not who built it. To check that too, run `gh attestation verify <file> --repo yungSNAT/BigSister --signer-workflow ryanduguid/release-policy/.github/workflows/release-binary.yml --source-ref refs/tags/v0.4.0` with the [GitHub CLI](https://cli.github.com/) (for v0.1.0, use `--repo yungSNAT/ShaphansAudit --source-ref refs/tags/v0.1.0`); [Verify a release](https://github.com/ryanduguid/release-policy/blob/main/docs/verify-a-release.md) explains what it proves.
+A matching checksum shows the download is intact, not who built it. To check that too, run `gh attestation verify <file> --repo yungSNAT/BigSister --signer-workflow ryanduguid/release-policy/.github/workflows/release-binary.yml --source-ref refs/tags/v0.5.0` with the [GitHub CLI](https://cli.github.com/) (for v0.1.0, use `--repo yungSNAT/ShaphansAudit --source-ref refs/tags/v0.1.0`); [Verify a release](https://github.com/ryanduguid/release-policy/blob/main/docs/verify-a-release.md) explains what it proves.
 
 ### From source
 
@@ -107,7 +107,7 @@ bigsister all --since 2026-11-01 --claude-root tests/fixtures/claude --codex-roo
 Part of its output on a machine without `rtk`, with the `startup`, `context`, `schemas`, `polls` and `rereads` sections left out (hook labels name only programs found on your machine):
 
 ```text
-bigsister 0.4.0: records since 2026-11-01 00:00 +11:00
+bigsister 0.5.0: records since 2026-11-01 00:00 +11:00
 claude: 3 files under tests/fixtures/claude (unreadable files or folders: 0, lines skipped: 1, compressed files skipped: 0)
 codex: 2 files under tests/fixtures/codex (unreadable files or folders: 0, lines skipped: 0, compressed files skipped: 0)
 
@@ -228,8 +228,8 @@ On a runner where a coding agent has worked, these steps put the report in the j
 ```yaml
       - name: Install bigsister
         run: |
-          base=https://github.com/yungSNAT/BigSister/releases/download/v0.4.0
-          asset=bigsister-0.4.0-x86_64-unknown-linux-musl.tar.gz
+          base=https://github.com/yungSNAT/BigSister/releases/download/v0.5.0
+          asset=bigsister-0.5.0-x86_64-unknown-linux-musl.tar.gz
           curl -fsSLO "$base/$asset" && curl -fsSLO "$base/SHA256SUMS"
           awk -v f="$asset" '$2 == f' SHA256SUMS | sha256sum --check
           mkdir -p ~/.local/bin && tar -xzf "$asset" -C ~/.local/bin bigsister
