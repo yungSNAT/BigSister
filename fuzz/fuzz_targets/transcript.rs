@@ -110,9 +110,7 @@ fuzz_target!(|data: &[u8]| {
         by_branch: true,
         by_day: true,
         by_folder: true,
-        home: None,
-        usd_per_mtok: None,
-        prices_source: None,
+        ..Opts::default()
     };
     let sections: Vec<_> = dets.iter().map(|d| d.section(&opts)).collect();
     let meta = Meta {

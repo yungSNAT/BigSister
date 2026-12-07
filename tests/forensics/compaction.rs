@@ -2,17 +2,7 @@
 
 use serde_json::{Value, json};
 
-fn reply(
-    ts: &str,
-    id: &str,
-    model: &str,
-    input: u64,
-    write: u64,
-    read: u64,
-    content: Value,
-) -> String {
-    super::reply(ts, id, model, input, write, read, &content)
-}
+use super::{read_use, reply};
 
 fn boundary(ts: &str, trigger: &str, pre: u64, post: Option<u64>) -> String {
     let mut meta = json!({"trigger": trigger, "preTokens": pre});
@@ -24,10 +14,6 @@ fn boundary(ts: &str, trigger: &str, pre: u64, post: Option<u64>) -> String {
 
 fn edit_use(id: &str, path: &str) -> Value {
     json!([{"type": "tool_use", "id": id, "name": "Edit", "input": {"file_path": path}}])
-}
-
-fn read_use(id: &str, path: &str) -> Value {
-    json!([{"type": "tool_use", "id": id, "name": "Read", "input": {"file_path": path}}])
 }
 
 fn claude_compaction_lines() -> Vec<String> {

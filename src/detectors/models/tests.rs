@@ -1,4 +1,5 @@
 use super::*;
+use crate::detectors::with;
 
 #[test]
 fn days_list_latest_first_and_the_limit_keeps_the_latest() {
@@ -8,13 +9,8 @@ fn days_list_latest_first_and_the_limit_keeps_the_latest() {
     }
     let opts = Opts {
         limit: 2,
-        paths: false,
-        by_branch: false,
         by_day: true,
-        by_folder: false,
-        home: None,
-        usd_per_mtok: None,
-        prices_source: None,
+        ..Opts::default()
     };
     let t = m.day_table(&opts);
     let days: Vec<&Value> = t.rows.iter().map(|r| &r[0]).collect();
@@ -89,19 +85,6 @@ fn fields() -> Vec<(&'static [&'static str], Vec<Value>)> {
         ),
         (&["sessionId"], vec![json!(7)]),
     ]
-}
-
-/// `record` with the field at `path` removed (`None`) or set to `value`.
-fn with(record: &Value, path: &[&str], value: Option<&Value>) -> Value {
-    let mut record = record.clone();
-    let (key, parents) = path.split_last().expect("a path");
-    let parent = parents.iter().fold(&mut record, |v, k| &mut v[*k]);
-    let parent = parent.as_object_mut().expect("an object");
-    match value {
-        Some(v) => parent.insert((*key).to_owned(), v.clone()),
-        None => parent.remove(*key),
-    };
-    record
 }
 
 /// Replies skipped and replies counted.

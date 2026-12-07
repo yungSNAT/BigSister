@@ -41,17 +41,7 @@ impl Detector for Count {
 
 /// The records `Count`, the first of `dets`, reports.
 fn counted(dets: &[Box<dyn Detector>]) -> Value {
-    let opts = Opts {
-        limit: 0,
-        paths: false,
-        by_branch: false,
-        by_day: false,
-        by_folder: false,
-        home: None,
-        usd_per_mtok: None,
-        prices_source: None,
-    };
-    dets[0].section(&opts).summary.swap_remove(0).1
+    dets[0].section(&Opts::default()).summary.swap_remove(0).1
 }
 
 #[test]

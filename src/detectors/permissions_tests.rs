@@ -17,13 +17,7 @@ fn run(lines: &[(bool, String)]) -> Section {
     replay(&mut d, &s, lines);
     d.section(&Opts {
         limit: 100,
-        paths: false,
-        by_branch: false,
-        by_day: false,
-        by_folder: false,
-        home: None,
-        usd_per_mtok: None,
-        prices_source: None,
+        ..Opts::default()
     })
 }
 

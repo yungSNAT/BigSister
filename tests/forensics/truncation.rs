@@ -2,21 +2,7 @@
 
 use serde_json::{Value, json};
 
-fn reply(
-    ts: &str,
-    id: &str,
-    model: &str,
-    input: u64,
-    write: u64,
-    read: u64,
-    content: Value,
-) -> String {
-    super::reply(ts, id, model, input, write, read, &content)
-}
-
-fn read_use(id: &str, path: &str) -> Value {
-    json!([{"type": "tool_use", "id": id, "name": "Read", "input": {"file_path": path}}])
-}
+use super::{read_use, reply};
 
 fn bash_use(id: &str, cmd: &str) -> Value {
     json!([{"type": "tool_use", "id": id, "name": "Bash", "input": {"command": cmd}}])

@@ -42,18 +42,8 @@ impl Detector for DynamicBlob {
 }
 
 fn assert_dynamic_blob(dets: &[Box<dyn Detector>]) {
-    let opts = Opts {
-        limit: 0,
-        paths: false,
-        by_branch: false,
-        by_day: false,
-        by_folder: false,
-        home: None,
-        usd_per_mtok: None,
-        prices_source: None,
-    };
     assert_eq!(
-        dets[0].section(&opts).summary,
+        dets[0].section(&Opts::default()).summary,
         vec![
             ("seen".to_owned(), 1u64.into()),
             ("in_window".to_owned(), 0u64.into()),
@@ -221,18 +211,8 @@ fn parallel_scan_preserves_cross_file_order_and_deduplication_trace() {
         &prices,
         &mut dets,
     );
-    let opts = Opts {
-        limit: 0,
-        paths: false,
-        by_branch: false,
-        by_day: false,
-        by_folder: false,
-        home: None,
-        usd_per_mtok: None,
-        prices_source: None,
-    };
     assert_eq!(
-        dets[0].section(&opts).summary,
+        dets[0].section(&Opts::default()).summary,
         vec![
             ("u1".to_owned(), true.into()),
             ("u1".to_owned(), false.into()),
@@ -300,18 +280,8 @@ fn non_claude_agents_do_not_collide_on_short_per_session_ids() {
         &prices,
         &mut dets,
     );
-    let opts = Opts {
-        limit: 0,
-        paths: false,
-        by_branch: false,
-        by_day: false,
-        by_folder: false,
-        home: None,
-        usd_per_mtok: None,
-        prices_source: None,
-    };
     assert_eq!(
-        dets[0].section(&opts).summary,
+        dets[0].section(&Opts::default()).summary,
         vec![
             ("claude".to_owned(), 1u64.into()),
             ("gemini".to_owned(), 2u64.into()),
