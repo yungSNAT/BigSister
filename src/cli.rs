@@ -66,7 +66,7 @@ pub struct Cli {
     #[arg(long, global = true, value_name = "DIR")]
     pub qwen_root: Vec<PathBuf>,
 
-    /// Antigravity conversation folder, repeatable [default: ~/.gemini/antigravity/brain]
+    /// Antigravity desktop conversation folder (excludes CLI and pricing), repeatable [default: ~/.gemini/antigravity/brain]
     #[arg(long, global = true, value_name = "DIR")]
     pub antigravity_root: Vec<PathBuf>,
     /// Cline transcript folder, repeatable [default: ~/.cline/data/sessions, ~/.cline/data/tasks, VS Code tasks]
