@@ -130,12 +130,14 @@ fn call_turn_saturation_taints_turn_bucket_and_fails_closed() {
     assert_eq!(tomb_skipped, 2, "tombstoned turn bucket must fail closed");
     assert_eq!(sum_input(&tomb_out, "s"), 10);
 
-    // Rejected per-call update after `call_turn` saturation must increment skipped.
+    // Rejected per-call update after `call_turn` saturation must increment skipped even if a
+    // subsequent untagged update for the same call is accepted and advances `rec.last_line`.
     let mut rej = CopilotCli::with_max_keys(1);
     let rej_lines = [
         r#"{"sessionId":"s","callId":"c1","usage":{"inputTokens":10}}"#,
         r#"{"sessionId":"s","callId":"c2","turnId":"t0","totalUsage":{"inputTokens":10}}"#,
         r#"{"sessionId":"s","callId":"c1","turnId":"t1","usage":{"inputTokens":20}}"#,
+        r#"{"sessionId":"s","callId":"c1","usage":{"inputTokens":30}}"#,
     ];
     for l in rej_lines {
         rej.index(l);
@@ -146,5 +148,5 @@ fn call_turn_saturation_taints_turn_bucket_and_fails_closed() {
         rej_skipped, 1,
         "rejected per-call update must be counted as skipped"
     );
-    assert_eq!(sum_input(&rej_out, "s"), 20);
+    assert_eq!(sum_input(&rej_out, "s"), 40);
 }

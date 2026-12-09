@@ -284,10 +284,18 @@ impl CopilotCli {
             return 1;
         };
         let session = extract_session(&v);
+        let explicit_id = extract_call_id(&v);
+        if let (Some(cid), Some(_)) = (explicit_id, extract_turn(&v))
+            && !self
+                .call_turn
+                .contains_key(&(session.to_owned(), cid.to_owned()))
+        {
+            return 1;
+        }
         if extract_usage_snapshot(&v).is_some_and(|(_, is_cum)| is_cum) {
             return self.emit_cumulative(&v, n, session, out);
         }
-        let call_key = extract_call_id(&v)
+        let call_key = explicit_id
             .map(|s| CallKey::Explicit(s.to_owned()))
             .unwrap_or(CallKey::Line(n));
         let key = (session.to_owned(), call_key.clone());
@@ -295,10 +303,6 @@ impl CopilotCli {
             // Unindexed due to `max_keys` cap: fail closed as skipped rather than double-count.
             return 1;
         };
-        if n > rec.last_line {
-            // Update was rejected during `index()` due to `call_turn` saturation: fail closed.
-            return 1;
-        }
         if rec.last_line == n {
             let mut cloned = MergedRecord::default();
             cloned.update(
