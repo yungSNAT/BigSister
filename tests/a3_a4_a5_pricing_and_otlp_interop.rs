@@ -12,16 +12,15 @@ const SINCE: &str = "2026-12-01T00:00:00Z";
 fn run_bigsister(args: &[&str]) -> (i32, String, String) {
     let home = Path::new(env!("CARGO_TARGET_TMPDIR")).join("home-a3-a5");
     std::fs::create_dir_all(&home).expect("home folder");
-    let out = Command::new(env!("CARGO_BIN_EXE_bigsister"))
-        .args(args)
-        .env("HOME", &home)
-        .env("USERPROFILE", &home)
-        .env("LOCALAPPDATA", &home)
-        .env_remove("APPDATA")
-        .env_remove("XDG_CONFIG_HOME")
-        .env_remove("XDG_CACHE_HOME")
-        .output()
-        .expect("run bigsister");
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_bigsister"));
+    cmd.args(args);
+    for k in ["HOME", "USERPROFILE", "LOCALAPPDATA"] {
+        cmd.env(k, &home);
+    }
+    for k in ["APPDATA", "XDG_CONFIG_HOME", "XDG_CACHE_HOME"] {
+        cmd.env_remove(k);
+    }
+    let out = cmd.output().expect("run bigsister");
     (
         out.status.code().unwrap_or(-1),
         String::from_utf8_lossy(&out.stdout).into_owned(),
