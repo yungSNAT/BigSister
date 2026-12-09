@@ -171,11 +171,12 @@ impl VscodeState {
 /// reconciling each file incrementally into bounded shared state.
 pub fn read_root(root: &Path) -> Vec<Result<VscodeSession, String>> {
     let mut files = Vec::new();
-    let in_chat = root.components().any(|c| {
+    let effective = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let in_chat = effective.components().any(|c| {
         c.as_os_str()
             .to_str()
             .is_some_and(|n| n.eq_ignore_ascii_case("chatSessions"))
-    }) || !is_workspace_storage_root(root);
+    }) || !is_workspace_storage_root(&effective);
     collect_json_files(root, 0, in_chat, &mut files);
     files.sort();
     let mut state = VscodeState::default();

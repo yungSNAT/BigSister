@@ -256,9 +256,9 @@ fn vscode_rejects_oversized_ids_and_enforces_retained_budget_on_updates() {
         }),
     ];
     let mut state = VscodeState::default();
-    state.fold_docs(&docs, "def", 16, 150);
-    // Same-size update at exact capacity succeeds (zero net retained growth),
-    // while a timestamp growth update exceeding 150 bytes is rejected.
+    state.fold_docs(&docs, "def", 16, 146);
+    // Same-size update at exact 146-byte capacity succeeds (zero net retained growth),
+    // while a timestamp growth update exceeding 146 bytes is rejected.
     let updates = vec![json!({
         "sessionId": "s1",
         "requests": [
@@ -266,7 +266,7 @@ fn vscode_rejects_oversized_ids_and_enforces_retained_budget_on_updates() {
             {"requestId": "ok-1", "modelId": "gpt-4o", "timestamp": "2026-12-10T00:00:00Z", "usage": {"inputTokens": 99}}
         ]
     })];
-    state.fold_docs(&updates, "def", 16, 150);
+    state.fold_docs(&updates, "def", 16, 146);
     let res = state.finish();
     assert_eq!(res.lines.len(), 1);
     assert!(res.lines[0].contains("\"input_tokens\":45"));
@@ -294,7 +294,8 @@ fn vscode_restricts_workspace_storage_from_parent_and_workspace_roots() {
     )
     .expect("write real");
     let chat_dir = ws.join("chatSessions");
-    for root in [&tmp, &ws, &chat_dir] {
+    let dotdot_root = chat_dir.join("..");
+    for root in [&tmp, &ws, &chat_dir, &dotdot_root] {
         let res = read_root(root).into_iter().next().unwrap().expect("ok");
         assert_eq!(res.lines.len(), 1);
         assert!(res.lines[0].contains("\"input_tokens\":42"));
