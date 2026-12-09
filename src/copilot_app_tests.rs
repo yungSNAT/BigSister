@@ -253,3 +253,33 @@ fn copilot_app_reconciles_complementary_counters_independent_of_filename_order()
     assert_eq!(v["message"]["usage"]["output_tokens"], 40);
     assert_eq!(v["message"]["usage"]["cache_read_input_tokens"], 15);
 }
+
+#[test]
+fn copilot_app_undated_snapshot_never_overwrites_timestamped_counter() {
+    for (dated_name, undated_name) in [
+        ("0_dated.db", "9_undated.db"),
+        ("9_dated.db", "0_undated.db"),
+    ] {
+        let tmp = temp_dir(&format!("dated-{dated_name}"));
+        Connection::open(tmp.join(dated_name))
+            .expect("open")
+            .execute_batch(
+                "CREATE TABLE chat_turns (session_id TEXT, turn_id TEXT, created_at INTEGER, data TEXT);
+                 INSERT INTO chat_turns VALUES ('s1', 't1', 1765000200, '{\"model\":\"gpt-4o\",\"usage\":{\"inputTokens\":777}}');",
+            )
+            .expect("seed dated");
+        Connection::open(tmp.join(undated_name))
+            .expect("open")
+            .execute_batch(
+                "CREATE TABLE chat_turns (session_id TEXT, turn_id TEXT, created_at INTEGER, data TEXT);
+                 INSERT INTO chat_turns VALUES ('s1', 't1', NULL, '{\"model\":\"gpt-4o\",\"usage\":{\"inputTokens\":111,\"outputTokens\":22}}');",
+            )
+            .expect("seed undated");
+        let sess = read_root(&tmp).into_iter().next().unwrap().expect("ok");
+        let _ = std::fs::remove_dir_all(&tmp);
+        assert_eq!(sess.lines.len(), 1);
+        let v: Value = serde_json::from_str(&sess.lines[0]).expect("json");
+        assert_eq!(v["message"]["usage"]["input_tokens"], 777);
+        assert_eq!(v["message"]["usage"]["output_tokens"], 22);
+    }
+}

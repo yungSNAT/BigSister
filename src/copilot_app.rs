@@ -321,8 +321,9 @@ fn merge_counter(
     let Some(v) = val else {
         return;
     };
-    let older = matches!((*slot_ts, ts), (Some(p), Some(n)) if n < p);
-    if slot.is_none() || !older {
+    let stale = matches!((*slot_ts, ts), (Some(p), Some(n)) if n < p)
+        || (slot_ts.is_some() && ts.is_none());
+    if slot.is_none() || !stale {
         *slot = Some(v);
         if ts.is_some() {
             *slot_ts = ts;

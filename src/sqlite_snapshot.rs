@@ -115,7 +115,7 @@ pub(crate) fn open_snapshot_with(
     if let Some(versions) = copy.get_mut(18..20) {
         versions.fill(1);
     }
-    deserialize_and_harden(&copy, allowed_tables)
+    deserialize_and_harden(&copy, allowed_tables, max_bytes.is_some())
 }
 
 fn require_regular(ft: std::fs::FileType) -> Result<(), String> {
@@ -173,6 +173,7 @@ fn read_bounded(db: &Path, product: &str, max_bytes: Option<u64>) -> Result<Vec<
 fn deserialize_and_harden(
     copy: &[u8],
     allowed_tables: &'static [&'static str],
+    bounded: bool,
 ) -> Result<Connection, String> {
     let mut conn = Connection::open_in_memory().map_err(|e| e.to_string())?;
     conn.deserialize_read_exact(MAIN_DB, copy, copy.len(), true)
@@ -181,16 +182,18 @@ fn deserialize_and_harden(
         "PRAGMA trusted_schema = OFF; PRAGMA temp_store = MEMORY; PRAGMA query_only = ON;",
     )
     .map_err(|e| e.to_string())?;
-    conn.set_limit(Limit::SQLITE_LIMIT_LENGTH, SQLITE_MAX_VALUE_BYTES)
+    if bounded {
+        conn.set_limit(Limit::SQLITE_LIMIT_LENGTH, SQLITE_MAX_VALUE_BYTES)
+            .map_err(|e| e.to_string())?;
+        conn.set_limit(Limit::SQLITE_LIMIT_EXPR_DEPTH, SQLITE_MAX_EXPR_DEPTH)
+            .map_err(|e| e.to_string())?;
+        let ticks = AtomicU32::new(0);
+        conn.progress_handler(
+            100,
+            Some(move || ticks.fetch_add(1, Ordering::Relaxed) >= SQLITE_MAX_VM_TICKS),
+        )
         .map_err(|e| e.to_string())?;
-    conn.set_limit(Limit::SQLITE_LIMIT_EXPR_DEPTH, SQLITE_MAX_EXPR_DEPTH)
-        .map_err(|e| e.to_string())?;
-    let ticks = AtomicU32::new(0);
-    conn.progress_handler(
-        100,
-        Some(move || ticks.fetch_add(1, Ordering::Relaxed) >= SQLITE_MAX_VM_TICKS),
-    )
-    .map_err(|e| e.to_string())?;
+    }
     let check: String = conn
         .query_row("PRAGMA quick_check(1)", [], |r| r.get(0))
         .map_err(|e| e.to_string())?;
@@ -326,6 +329,28 @@ mod tests {
         let err = open_snapshot(&db, &["t"], "Test", Some(MAX_SQLITE_BYTES))
             .expect_err("oversized CHECK allocation must be rejected");
         assert!(!err.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unbounded_opencode_snapshot_reads_record_over_one_mib() {
+        let dir = std::env::temp_dir().join(format!("bs-snap-oc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let db = dir.join("opencode.db");
+        let big = "a".repeat(1_200_000);
+        let c = Connection::open(&db).expect("open");
+        c.execute_batch("CREATE TABLE part (data TEXT);")
+            .expect("schema");
+        c.execute("INSERT INTO part VALUES (?1)", [&big])
+            .expect("insert");
+        drop(c);
+
+        let snap = open_snapshot(&db, &["part"], "OpenCode", None).expect("unbounded open");
+        let read_back: String = snap
+            .query_row("SELECT data FROM part", [], |r| r.get(0))
+            .expect("read >1 MiB text");
+        assert_eq!(read_back.len(), big.len());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

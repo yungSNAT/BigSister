@@ -184,21 +184,28 @@ fn vscode_keeps_unidentified_requests_and_sessionless_files_separate() {
 
 #[test]
 fn vscode_bounds_ids_memory_and_ignores_unrelated_workspace_json() {
-    // Oversized UTF-8 sessionId bounded cleanly (landing inside multi-byte char) and aggregate memory budget enforced.
+    // Oversized UTF-8 sessionId rejected without truncation collision; tight aggregate memory budget enforced.
     let big_sid = format!("a{}", "é".repeat(200));
-    let bounded = bound_id(&big_sid);
-    assert!(bounded.len() <= MAX_ID_BYTES);
     assert!(!is_copilot_session_doc(&json!(123)));
-    let docs = vec![json!({
-        "sessionId": big_sid,
-        "requests": [
-            {"requestId": "r1", "usage": {"inputTokens": 10}},
-            {"requestId": "r2", "usage": {"inputTokens": 20}}
-        ]
-    })];
-    let tight = reconcile_requests_bounded(&docs, 100, 500);
+    let docs = vec![
+        json!({
+            "sessionId": big_sid,
+            "requests": [
+                {"requestId": "r1", "usage": {"inputTokens": 10}},
+                {"requestId": "r2", "usage": {"inputTokens": 20}}
+            ]
+        }),
+        json!({
+            "sessionId": "ok-s",
+            "requests": [
+                {"requestId": "r1", "usage": {"inputTokens": 10}},
+                {"requestId": "r2", "usage": {"inputTokens": 20}}
+            ]
+        }),
+    ];
+    let tight = reconcile_requests_bounded(&docs, 100, 200);
     assert!(tight.lines.len() <= 1);
-    assert!(tight.skipped >= 1);
+    assert!(tight.skipped >= 3);
 
     // Unrelated JSON in workspaceStorage outside chatSessions is ignored; generic doc without Copilot markers skipped.
     let tmp = temp_dir("ws-filter");
@@ -229,4 +236,58 @@ fn vscode_bounds_ids_memory_and_ignores_unrelated_workspace_json() {
     assert!(res.lines[0].contains("\"input_tokens\":55"));
     assert!(!res.lines[0].contains("99999"));
     assert!(!res.lines[0].contains("77777"));
+}
+
+#[test]
+fn vscode_rejects_oversized_ids_and_enforces_retained_budget_on_updates() {
+    let prefix = "p".repeat(MAX_ID_BYTES);
+    let docs = vec![
+        json!({
+            "sessionId": format!("{prefix}-session"),
+            "requests": [{"requestId": "r1", "modelId": "gpt-4o", "usage": {"inputTokens": 10}}]
+        }),
+        json!({
+            "sessionId": "s1",
+            "requests": [
+                {"requestId": format!("{prefix}-a"), "modelId": "gpt-4o", "usage": {"inputTokens": 10}},
+                {"requestId": format!("{prefix}-b"), "modelId": "gpt-4o", "usage": {"inputTokens": 20}},
+                {"requestId": "ok-1", "modelId": "gpt-4o", "usage": {"inputTokens": 30}},
+                {"requestId": "ok-1", "modelId": "m".repeat(500), "usage": {"inputTokens": 99}}
+            ]
+        }),
+    ];
+    let mut state = VscodeState::default();
+    state.fold_docs(&docs, "def", 16, 256);
+    let res = state.finish();
+    assert_eq!(res.lines.len(), 1);
+    assert!(res.lines[0].contains("\"input_tokens\":30"));
+    assert_eq!(res.skipped, 4);
+}
+
+#[test]
+fn vscode_restricts_workspace_storage_from_parent_and_workspace_roots() {
+    let tmp = temp_dir("ws-parent");
+    let ws = tmp.join("workspaceStorage").join("hash-1");
+    std::fs::create_dir_all(ws.join("chatSessions")).expect("mkdir");
+    std::fs::write(
+        ws.join("workspace.json"),
+        r#"{"sessionId":"fake","folder":"x"}"#,
+    )
+    .expect("write ws");
+    std::fs::write(
+        ws.join("chatSessions").join("generic.json"),
+        r#"{"sessionId":"not-copilot","other":123}"#,
+    )
+    .expect("write generic");
+    std::fs::write(
+        ws.join("chatSessions").join("real.json"),
+        r#"{"sessionId":"s-ok","requests":[{"requestId":"r1","modelId":"gpt-4o","usage":{"inputTokens":42}}]}"#,
+    )
+    .expect("write real");
+    for root in [&tmp, &ws] {
+        let res = read_root(root).into_iter().next().unwrap().expect("ok");
+        assert_eq!(res.lines.len(), 1);
+        assert!(res.lines[0].contains("\"input_tokens\":42"));
+    }
+    let _ = std::fs::remove_dir_all(&tmp);
 }

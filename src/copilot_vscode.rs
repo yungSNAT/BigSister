@@ -58,19 +58,25 @@ impl VscodeState {
                 self.skipped += 1;
                 continue;
             }
-            let session_id = bound_id(
-                first_non_empty_str(doc, &["sessionId", "session_id", "id"])
-                    .unwrap_or(default_session),
-            );
+            let raw_session = first_non_empty_str(doc, &["sessionId", "session_id", "id"])
+                .unwrap_or(default_session);
+            if raw_session.len() > MAX_ID_BYTES {
+                let count = doc
+                    .get("requests")
+                    .and_then(Value::as_array)
+                    .map_or(1, |r| r.len().max(1) as u64);
+                self.skipped += count;
+                continue;
+            }
             let fallback_ts = doc_timestamp(doc);
             let Some(reqs) = doc.get("requests").and_then(Value::as_array) else {
                 self.skipped +=
-                    self.observe_request(&session_id, doc, &fallback_ts, max_keys, max_retained);
+                    self.observe_request(raw_session, doc, &fallback_ts, max_keys, max_retained);
                 continue;
             };
             for req in reqs {
                 self.skipped +=
-                    self.observe_request(&session_id, req, &fallback_ts, max_keys, max_retained);
+                    self.observe_request(raw_session, req, &fallback_ts, max_keys, max_retained);
             }
         }
     }
@@ -95,26 +101,62 @@ impl VscodeState {
         } else {
             own_ts.clone()
         };
-        let req_id = bound_id(&stable_request_id(req, &own_ts, model, n));
-        let key = (session.to_owned(), req_id);
-        if !self.merged.contains_key(&key) {
-            let cost = (key.0.len() + key.1.len())
-                .saturating_mul(2)
-                .saturating_add(128);
-            if self.merged.len() >= max_keys
-                || self.retained_bytes.saturating_add(cost) > max_retained
-            {
-                return 1;
-            }
-            self.retained_bytes = self.retained_bytes.saturating_add(cost);
-            self.order.push(key.clone());
-            self.merged
-                .insert(key.clone(), (n, MergedRecord::default()));
+        let req_id = stable_request_id(req, &own_ts, model, n);
+        if req_id.len() > MAX_ID_BYTES {
+            return 1;
         }
         let usage = extract_vscode_usage(req);
         let tools = extract_vscode_tools(req, n);
-        let entry = self.merged.get_mut(&key).expect("inserted");
+        let incoming = incoming_value_bytes(model, &ts, &tools);
+        let key = (session.to_owned(), req_id);
+        if !self.merged.contains_key(&key) {
+            return self.insert_new_record(
+                key,
+                (n, model, ts, usage, tools),
+                incoming,
+                max_keys,
+                max_retained,
+            );
+        }
+        if self.retained_bytes.saturating_add(incoming) > max_retained {
+            return 1;
+        }
+        let entry = self.merged.get_mut(&key).expect("existing");
+        let before = record_bytes(&entry.1);
         entry.1.update(n, model, ts, usage, tools);
+        let after = record_bytes(&entry.1);
+        self.retained_bytes = self
+            .retained_bytes
+            .saturating_add(after.saturating_sub(before));
+        0
+    }
+
+    fn insert_new_record(
+        &mut self,
+        key: (String, String),
+        fields: (usize, &str, Value, Option<TokenCounts>, Vec<Value>),
+        incoming: usize,
+        max_keys: usize,
+        max_retained: usize,
+    ) -> u64 {
+        let key_cost = (key.0.len() + key.1.len())
+            .saturating_mul(2)
+            .saturating_add(128);
+        if self.merged.len() >= max_keys
+            || self
+                .retained_bytes
+                .saturating_add(key_cost.saturating_add(incoming))
+                > max_retained
+        {
+            return 1;
+        }
+        let (n, model, ts, usage, tools) = fields;
+        let mut rec = MergedRecord::default();
+        rec.update(n, model, ts, usage, tools);
+        let actual = key_cost.saturating_add(record_bytes(&rec));
+        self.retained_bytes = self.retained_bytes.saturating_add(actual);
+        self.order.push(key.clone());
+        self.merged.insert(key, (n, rec));
         0
     }
 
@@ -165,9 +207,12 @@ pub fn read_root(root: &Path) -> Vec<Result<VscodeSession, String>> {
 }
 
 fn is_workspace_storage_root(root: &Path) -> bool {
-    root.file_name()
-        .and_then(|n| n.to_str())
-        .is_some_and(|n| n.eq_ignore_ascii_case("workspaceStorage"))
+    root.components().any(|c| {
+        c.as_os_str()
+            .to_str()
+            .is_some_and(|n| n.eq_ignore_ascii_case("workspaceStorage"))
+    }) || root.join("chatSessions").is_dir()
+        || root.join("workspace.json").is_file()
 }
 
 fn collect_json_files(
@@ -191,11 +236,14 @@ fn collect_json_files(
             continue;
         };
         if meta.is_dir() {
-            let next_in_chat = in_chat_dir
-                || path
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(|n| n.eq_ignore_ascii_case("chatSessions"));
+            let name = path.file_name().and_then(|n| n.to_str());
+            let next_in_chat = if name.is_some_and(|n| n.eq_ignore_ascii_case("chatSessions")) {
+                true
+            } else if name.is_some_and(|n| n.eq_ignore_ascii_case("workspaceStorage")) {
+                false
+            } else {
+                in_chat_dir
+            };
             collect_json_files(&path, depth + 1, next_in_chat, out);
         } else if in_chat_dir && meta.is_file() && is_session_json(&path) {
             out.push(path);
@@ -203,26 +251,40 @@ fn collect_json_files(
     }
 }
 
-fn bound_id(raw: &str) -> String {
-    if raw.len() <= MAX_ID_BYTES {
-        return raw.to_owned();
-    }
-    let mut end = MAX_ID_BYTES;
-    while !raw.is_char_boundary(end) {
-        end -= 1;
-    }
-    raw[..end].to_owned()
+fn incoming_value_bytes(model: &str, ts: &Value, tools: &[Value]) -> usize {
+    let ts_len = ts.as_str().map_or(0, str::len);
+    let tools_len: usize = tools.iter().map(|v| v.to_string().len()).sum();
+    model.len().saturating_add(ts_len).saturating_add(tools_len)
+}
+
+fn record_bytes(rec: &MergedRecord) -> usize {
+    incoming_value_bytes(&rec.model, &rec.timestamp, &rec.tool_uses)
 }
 
 fn is_copilot_session_doc(doc: &Value) -> bool {
     let Some(obj) = doc.as_object() else {
         return false;
     };
-    obj.get("requests").is_some_and(Value::is_array)
-        || obj.contains_key("sessionId")
-        || obj.contains_key("requestId")
-        || obj.contains_key("responderUsername")
-        || obj.contains_key("requesterUsername")
+    if obj.get("requests").is_some_and(Value::is_array) {
+        return true;
+    }
+    let has_str_id = ["sessionId", "requestId"].iter().any(|k| {
+        obj.get(*k)
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.is_empty())
+    });
+    let has_copilot_field = [
+        "responderUsername",
+        "requesterUsername",
+        "result",
+        "response",
+        "usage",
+        "tokenUsage",
+        "modelId",
+    ]
+    .iter()
+    .any(|k| obj.contains_key(*k));
+    has_str_id && has_copilot_field
 }
 
 fn is_session_json(path: &Path) -> bool {
