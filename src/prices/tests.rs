@@ -41,6 +41,23 @@ fn only_listed_model_ids_have_a_price() {
     assert_eq!(p.usd_per_mtok("gpt-5.6-sol", || Some(272_000)), Some(5.0));
     assert_eq!(p.usd_per_mtok("gpt-5.6-sol", || Some(272_001)), Some(10.0));
     assert_eq!(flat(&p, "gpt-5.3-codex"), Some(1.75));
+    // Gemini 3/4 and Grok 4 models verified from official provider pricing pages.
+    assert_eq!(flat(&p, "gemini-4-carbon"), Some(4.0));
+    assert_eq!(flat(&p, "gemini-4-neon"), Some(3.0));
+    assert_eq!(flat(&p, "gemini-4-hydrogen"), Some(1.5));
+    assert_eq!(flat(&p, "gemini-3.8-flash"), Some(0.75));
+    assert_eq!(
+        p.usd_per_mtok("gemini-3.1-pro-preview", || Some(200_000)),
+        Some(2.0)
+    );
+    assert_eq!(
+        p.usd_per_mtok("gemini-3.1-pro-preview", || Some(200_001)),
+        Some(4.0)
+    );
+    assert_eq!(p.usd_per_mtok("grok-4.7", || Some(200_000)), Some(2.0));
+    assert_eq!(p.usd_per_mtok("grok-4.7", || Some(200_001)), Some(4.0));
+    assert_eq!(p.usd_per_mtok("grok-4.3", || Some(200_000)), Some(1.25));
+    assert_eq!(p.usd_per_mtok("grok-4.3", || Some(200_001)), Some(2.5));
     for unpriced in [
         "claude-opus-4-5",
         "claude-opus-4-1-20250805",
@@ -57,7 +74,7 @@ fn only_listed_model_ids_have_a_price() {
 #[test]
 fn the_bundled_file_prices_every_listed_model() {
     let p = Prices::bundled();
-    assert_eq!(p.models.len(), 29);
+    assert_eq!(p.models.len(), 46);
     let mut tiered: Vec<&str> = p
         .models
         .iter()
@@ -69,6 +86,8 @@ fn the_bundled_file_prices_every_listed_model() {
         tiered,
         [
             "claude-haiku-5-5",
+            "gemini-3.1-pro-preview",
+            "gemini-3.1-pro-preview-customtools",
             "gpt-5.6-luna",
             "gpt-5.6-sol",
             "gpt-5.6-terra",
@@ -78,7 +97,14 @@ fn the_bundled_file_prices_every_listed_model() {
             "gpt-6.1-sol",
             "gpt-6.1-terra",
             "gpt-6.2-astra",
-            "gpt-6.2-sol"
+            "gpt-6.2-sol",
+            "grok-4.20-0309-non-reasoning",
+            "grok-4.20-0309-reasoning",
+            "grok-4.20-multi-agent-0309",
+            "grok-4.3",
+            "grok-4.5",
+            "grok-4.6",
+            "grok-4.7",
         ]
     );
     // OpenAI's long context doubles each GPT-6, GPT-6.2 and GPT-5.6 input price.

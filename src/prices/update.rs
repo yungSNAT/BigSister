@@ -29,7 +29,7 @@ const CAP: u64 = 16 * 1024 * 1024;
 
 /// The day the bundled prices were read ([`super::READ`]); kept prices fetched before it
 /// are older than the bundled ones and not used.
-const READ_ON: Date = jiff::civil::date(2026, 12, 1);
+const READ_ON: Date = jiff::civil::date(2026, 12, 9);
 
 /// The most a fetched price may be, in US dollars per million tokens, as for
 /// `--usd-per-mtok`.
