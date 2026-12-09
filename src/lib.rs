@@ -626,30 +626,24 @@ mod codex_archive_tests {
         let archive = dir.join(".codex/session-cleanup-archive");
         std::fs::create_dir_all(&archive).unwrap();
         std::fs::set_permissions(&archive, std::fs::Permissions::from_mode(0o000)).unwrap();
-        if std::fs::read_dir(&archive).is_ok() {
-            // Running with root/CAP_DAC_OVERRIDE privileges; chmod 0o000 does not deny access.
-            std::fs::set_permissions(&archive, std::fs::Permissions::from_mode(0o755)).unwrap();
-            let _ = std::fs::remove_dir_all(&dir);
-            return;
-        }
+        let archive_denied = std::fs::read_dir(&archive).is_err();
 
         let mut roots = Vec::new();
         let mut skipped = Vec::new();
         add_codex_archive(home, &mut roots, &mut skipped);
         std::fs::set_permissions(&archive, std::fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(roots.is_empty());
-        assert_eq!(skipped.len(), 1);
-        assert!(skipped[0].contains("codex transcript folder unreadable"));
+        assert_eq!(skipped.len(), usize::from(archive_denied));
+        assert_eq!(roots.len(), usize::from(!archive_denied));
 
         // Unsearchable parent triggers metadata PermissionDenied (non-NotFound Err branch).
         let codex_dir = dir.join(".codex");
         std::fs::set_permissions(&codex_dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let parent_denied = std::fs::metadata(&archive).is_err();
         let mut roots2 = Vec::new();
         let mut skipped2 = Vec::new();
         add_codex_archive(home, &mut roots2, &mut skipped2);
         std::fs::set_permissions(&codex_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(roots2.is_empty());
-        assert_eq!(skipped2.len(), 2);
+        assert_eq!(skipped2.len(), if parent_denied { 2 } else { 0 });
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -254,10 +254,9 @@ impl<'a> StreamState<'a> {
         &mut self,
         ev: &'a CodexUsageEvent,
         cum: CodexCounters,
-        count_usage: bool,
     ) -> Option<CodexCounters> {
         match self.prev_cum {
-            None if !ev.fresh_origin || !count_usage => {
+            None if !ev.fresh_origin => {
                 self.prev_cum = Some(cum);
                 self.pending_last = CodexCounters::default();
                 self.commit_exec(ev, ev.last);
@@ -295,7 +294,7 @@ impl<'a> StreamState<'a> {
             self.summary.diagnostics.push(diag);
             return;
         }
-        let Some(baseline) = self.cumulative_baseline(ev, cum, count_usage) else {
+        let Some(baseline) = self.cumulative_baseline(ev, cum) else {
             return;
         };
         let Some(delta) = cum.checked_delta(baseline) else {
@@ -314,22 +313,38 @@ impl<'a> StreamState<'a> {
                 return;
             }
         };
-        let exec_obs = ev.last.or_else(|| {
-            let prev_exec = ev
-                .execution_id
-                .as_deref()
-                .and_then(|id| self.seen_exec.get(id).and_then(|(_, l)| *l));
-            Some(
-                prev_exec
-                    .and_then(|p| p.checked_add(delta))
-                    .unwrap_or(delta),
-            )
-        });
+        let exec_obs = self.next_exec_observation(ev, delta);
         self.prev_cum = Some(cum);
         self.pending_last = CodexCounters::default();
         self.commit_exec(ev, exec_obs);
         if count_usage && !delta.is_zero() {
             self.record_usage(part);
+        }
+    }
+
+    fn next_exec_observation(
+        &mut self,
+        ev: &'a CodexUsageEvent,
+        delta: CodexCounters,
+    ) -> Option<CodexCounters> {
+        if let Some(last) = ev.last {
+            return Some(last);
+        }
+        let prev_exec = ev
+            .execution_id
+            .as_deref()
+            .and_then(|id| self.seen_exec.get(id).and_then(|(_, l)| *l));
+        match prev_exec {
+            None => Some(delta),
+            Some(prev) => match prev.checked_add(delta) {
+                Some(sum) => Some(sum),
+                None => {
+                    self.summary
+                        .diagnostics
+                        .push(CodexUsageDiagnostic::CounterOverflow);
+                    Some(prev)
+                }
+            },
         }
     }
 
