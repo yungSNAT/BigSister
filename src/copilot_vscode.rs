@@ -110,13 +110,9 @@ impl VscodeState {
         let incoming = incoming_value_bytes(model, &ts, &tools);
         let key = (session.to_owned(), req_id);
         if !self.merged.contains_key(&key) {
-            return self.insert_new_record(
-                key,
-                (n, model, ts, usage, tools),
-                incoming,
-                max_keys,
-                max_retained,
-            );
+            let mut rec = MergedRecord::default();
+            rec.update(n, model, ts, usage, tools);
+            return self.insert_new_record(key, n, rec, max_keys, max_retained);
         }
         if self.retained_bytes.saturating_add(incoming) > max_retained {
             return 1;
@@ -134,26 +130,20 @@ impl VscodeState {
     fn insert_new_record(
         &mut self,
         key: (String, String),
-        fields: (usize, &str, Value, Option<TokenCounts>, Vec<Value>),
-        incoming: usize,
+        n: usize,
+        rec: MergedRecord,
         max_keys: usize,
         max_retained: usize,
     ) -> u64 {
-        let key_cost = (key.0.len() + key.1.len())
+        let actual = (key.0.len() + key.1.len())
             .saturating_mul(2)
-            .saturating_add(128);
+            .saturating_add(128)
+            .saturating_add(record_bytes(&rec));
         if self.merged.len() >= max_keys
-            || self
-                .retained_bytes
-                .saturating_add(key_cost.saturating_add(incoming))
-                > max_retained
+            || self.retained_bytes.saturating_add(actual) > max_retained
         {
             return 1;
         }
-        let (n, model, ts, usage, tools) = fields;
-        let mut rec = MergedRecord::default();
-        rec.update(n, model, ts, usage, tools);
-        let actual = key_cost.saturating_add(record_bytes(&rec));
         self.retained_bytes = self.retained_bytes.saturating_add(actual);
         self.order.push(key.clone());
         self.merged.insert(key, (n, rec));
