@@ -106,6 +106,7 @@ impl Detector for Pipes {
             Agent::Gemini,
             Agent::Qwen,
             Agent::Antigravity,
+            Agent::AntigravityCli,
             Agent::Cline,
         ]
     }
@@ -118,6 +119,7 @@ impl Detector for Pipes {
             | Agent::Gemini
             | Agent::Qwen
             | Agent::Antigravity
+            | Agent::AntigravityCli
             | Agent::Cline
             | Agent::Otlp => {
                 line.contains("\"tool_use\"")
@@ -165,6 +167,7 @@ impl Detector for Pipes {
             | Agent::Gemini
             | Agent::Qwen
             | Agent::Antigravity
+            | Agent::AntigravityCli
             | Agent::Cline
             | Agent::Otlp => {
                 if r.kind() == "assistant"

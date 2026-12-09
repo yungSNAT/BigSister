@@ -34,6 +34,7 @@ pub enum Agent {
     Gemini,
     Qwen,
     Antigravity,
+    AntigravityCli,
     Cline,
     /// GenAI spans in OTLP/JSON trace files ([`crate::otlp`]).
     Otlp,
@@ -49,10 +50,15 @@ impl Agent {
             Agent::OpenCode => "opencode",
             Agent::Gemini => "gemini",
             Agent::Qwen => "qwen",
-            Agent::Antigravity => "antigravity",
+            Agent::Antigravity => "antigravity-desktop",
+            Agent::AntigravityCli => "antigravity-cli",
             Agent::Cline => "cline",
             Agent::Otlp => "otlp",
         }
+    }
+
+    pub(crate) fn is_antigravity(self) -> bool {
+        matches!(self, Agent::Antigravity | Agent::AntigravityCli)
     }
 
     /// Whether the agent's records reach the detectors as Claude Code records: pi's,
@@ -69,6 +75,7 @@ impl Agent {
                 | Agent::Gemini
                 | Agent::Qwen
                 | Agent::Antigravity
+                | Agent::AntigravityCli
                 | Agent::Cline
                 | Agent::Otlp
         )
@@ -307,7 +314,10 @@ fn scan_roots(
         // Antigravity's steps record `created_at`, not `timestamp`, and an OTLP line has
         // no top-level time; neither copies another file, so their files are not sorted.
         if agent.claude_shaped()
-            && !matches!(agent, Agent::Antigravity | Agent::Cline | Agent::Otlp)
+            && !matches!(
+                agent,
+                Agent::Antigravity | Agent::AntigravityCli | Agent::Cline | Agent::Otlp
+            )
         {
             // A copied record keeps its time, so reading by each file's first time reads
             // an original before a copy of part of it, whose first record is later. A pi
@@ -325,7 +335,7 @@ fn scan_roots(
 
 fn root_files(agent: Agent, root: &Path, cutoff: SystemTime, st: &mut RootStats) -> Vec<PathBuf> {
     match agent {
-        Agent::Antigravity => antigravity_logs(root, cutoff, st),
+        Agent::Antigravity | Agent::AntigravityCli => antigravity_logs(root, cutoff, st),
         Agent::Cline => cline_logs(root, cutoff, st),
         _ => list_files(root, cutoff, agent == Agent::Otlp, st),
     }
@@ -409,7 +419,7 @@ fn scan_memory_files(
         // In the order `scan` reads a folder's files.
         let mut mine: Vec<&Memory> = files.iter().filter(|f| f.agent == agent).collect();
         mine.sort_by_key(|f| Path::new(f.path));
-        if agent.claude_shaped() && !matches!(agent, Agent::Antigravity | Agent::Cline) {
+        if agent.claude_shaped() && !agent.is_antigravity() && agent != Agent::Cline {
             mine.sort_by_cached_key(|f| first_time_in(Box::new(f.text.as_bytes())));
         }
         for f in mine {

@@ -52,8 +52,11 @@ fn open_for_agent(
         Agent::Gemini => indexed(reader, path, Gemini::index)
             .map(|(r, index)| (r, Some(Rewrite::Gemini(index))))
             .map_err(OpenError::Unreadable),
-        Agent::Antigravity => indexed(reader, path, Antigravity::index)
-            .map(|(r, index)| (r, Some(Rewrite::Antigravity(index))))
+        Agent::Antigravity | Agent::AntigravityCli => indexed(reader, path, Antigravity::index)
+            .map(|(r, mut index)| {
+                index.configure_session(root, path);
+                (r, Some(Rewrite::Antigravity(index)))
+            })
             .map_err(OpenError::Unreadable),
         Agent::Qwen => Ok((reader, Some(Rewrite::Qwen))),
         Agent::Otlp if path.extension().is_some_and(|x| x == "json") => Ok((

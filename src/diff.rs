@@ -269,6 +269,8 @@ fn dir_roots(cli: &Cli, path: &Path) -> Vec<(Agent, PathBuf)> {
         (Agent::Gemini, "gemini"),
         (Agent::Qwen, "qwen"),
         (Agent::Antigravity, "antigravity"),
+        (Agent::Antigravity, "antigravity-desktop"),
+        (Agent::AntigravityCli, "antigravity-cli"),
         (Agent::Cline, "cline"),
         (Agent::Otlp, "otlp"),
     ];

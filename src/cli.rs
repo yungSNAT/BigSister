@@ -28,6 +28,7 @@ pub struct Cli {
             "gemini_root",
             "qwen_root",
             "antigravity_root",
+            "antigravity_cli_root",
             "cline_root",
             "otlp_root",
         ]
@@ -66,9 +67,13 @@ pub struct Cli {
     #[arg(long, global = true, value_name = "DIR")]
     pub qwen_root: Vec<PathBuf>,
 
-    /// Antigravity desktop conversation folder (excludes CLI and pricing), repeatable [default: ~/.gemini/antigravity/brain]
+    /// Antigravity desktop conversation folder, repeatable [default: ~/.gemini/antigravity/brain]
     #[arg(long, global = true, value_name = "DIR")]
     pub antigravity_root: Vec<PathBuf>,
+
+    /// Antigravity CLI conversation folder, repeatable [default: ~/.gemini/antigravity-cli/brain]
+    #[arg(long, global = true, value_name = "DIR")]
+    pub antigravity_cli_root: Vec<PathBuf>,
     /// Cline transcript folder, repeatable [default: ~/.cline/data/sessions, ~/.cline/data/tasks, VS Code tasks]
     #[arg(long, global = true, value_name = "DIR")]
     pub cline_root: Vec<PathBuf>,
@@ -204,6 +209,8 @@ pub enum AgentChoice {
     Gemini,
     Qwen,
     Antigravity,
+    AntigravityDesktop,
+    AntigravityCli,
     Cline,
     Otlp,
     All,

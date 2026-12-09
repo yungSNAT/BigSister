@@ -343,7 +343,27 @@ pub(crate) fn price(cli: &Cli, prices: &prices::Prices, s: &mut report::Section)
 
 type Roots = (Vec<(Agent, PathBuf)>, Vec<String>);
 
-/// The one agent `--agent` names, or `None` for all.
+/// Whether `--agent` allows `agent`.
+pub(crate) fn allows_agent(cli: &Cli, agent: Agent) -> bool {
+    match cli.agent {
+        AgentChoice::All => true,
+        AgentChoice::Claude => agent == Agent::Claude,
+        AgentChoice::Codex => agent == Agent::Codex,
+        AgentChoice::Pi => agent == Agent::Pi,
+        AgentChoice::Opencode => agent == Agent::OpenCode,
+        AgentChoice::Gemini => agent == Agent::Gemini,
+        AgentChoice::Qwen => agent == Agent::Qwen,
+        AgentChoice::Antigravity => {
+            matches!(agent, Agent::Antigravity | Agent::AntigravityCli)
+        }
+        AgentChoice::AntigravityDesktop => agent == Agent::Antigravity,
+        AgentChoice::AntigravityCli => agent == Agent::AntigravityCli,
+        AgentChoice::Cline => agent == Agent::Cline,
+        AgentChoice::Otlp => agent == Agent::Otlp,
+    }
+}
+
+/// The one agent `--agent` names, or `None` for all or multi-source choices.
 pub(crate) fn chosen(cli: &Cli) -> Option<Agent> {
     match cli.agent {
         AgentChoice::All => None,
@@ -353,14 +373,15 @@ pub(crate) fn chosen(cli: &Cli) -> Option<Agent> {
         AgentChoice::Opencode => Some(Agent::OpenCode),
         AgentChoice::Gemini => Some(Agent::Gemini),
         AgentChoice::Qwen => Some(Agent::Qwen),
-        AgentChoice::Antigravity => Some(Agent::Antigravity),
+        AgentChoice::Antigravity | AgentChoice::AntigravityDesktop => Some(Agent::Antigravity),
+        AgentChoice::AntigravityCli => Some(Agent::AntigravityCli),
         AgentChoice::Cline => Some(Agent::Cline),
         AgentChoice::Otlp => Some(Agent::Otlp),
     }
 }
 
 /// Each agent, the folders its option gives and its usual folder under the home folder.
-fn candidates(cli: &Cli) -> [(Agent, &[PathBuf], &'static str); 9] {
+fn candidates(cli: &Cli) -> [(Agent, &[PathBuf], &'static str); 10] {
     [
         (Agent::Claude, &cli.claude_root, ".claude/projects"),
         (Agent::Codex, &cli.codex_root, ".codex/sessions"),
@@ -372,6 +393,11 @@ fn candidates(cli: &Cli) -> [(Agent, &[PathBuf], &'static str); 9] {
             Agent::Antigravity,
             &cli.antigravity_root,
             ".gemini/antigravity/brain",
+        ),
+        (
+            Agent::AntigravityCli,
+            &cli.antigravity_cli_root,
+            ".gemini/antigravity-cli/brain",
         ),
         (Agent::Cline, &cli.cline_root, ".cline/data/sessions"),
         (Agent::Otlp, &cli.otlp_root, ""),
@@ -385,8 +411,7 @@ pub(crate) fn resolve_roots(
     read: &[Agent],
     home: Option<&str>,
 ) -> Result<Roots, String> {
-    let chosen = chosen(cli);
-    let wanted = |a: Agent| read.contains(&a) && chosen.is_none_or(|c| c == a);
+    let wanted = |a: Agent| read.contains(&a) && allows_agent(cli, a);
     let mut roots = Vec::new();
     let mut skipped = Vec::new();
     for (agent, explicit, default) in candidates(cli) {
@@ -413,7 +438,7 @@ pub(crate) fn resolve_roots(
             };
             let shown = report::display_path(&path.display().to_string(), home);
             let message = format!("{} transcript folder {problem}: {shown}", agent.name());
-            if given || cli.agent != AgentChoice::All {
+            if given || !matches!(cli.agent, AgentChoice::All | AgentChoice::Antigravity) {
                 return Err(message);
             }
             skipped.push(message);

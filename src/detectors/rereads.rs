@@ -132,6 +132,7 @@ impl Detector for Rereads {
             | Agent::Gemini
             | Agent::Qwen
             | Agent::Antigravity
+            | Agent::AntigravityCli
             | Agent::Cline
             | Agent::Otlp => {
                 line.contains("\"compact_boundary\"")
@@ -204,6 +205,7 @@ impl Detector for Rereads {
             | Agent::Gemini
             | Agent::Qwen
             | Agent::Antigravity
+            | Agent::AntigravityCli
             | Agent::Cline
             | Agent::Otlp => {
                 self.health.on_assistant(s, r);

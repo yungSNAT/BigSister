@@ -2330,7 +2330,8 @@ fn default_folders_that_cannot_be_listed_are_skipped_with_a_note() {
             "opencode transcript folder not found: ~/.local/share/opencode",
             "gemini transcript folder unreadable: ~/.gemini/tmp",
             "qwen transcript folder not found: ~/.qwen/projects",
-            "antigravity transcript folder not found: ~/.gemini/antigravity/brain",
+            "antigravity-desktop transcript folder not found: ~/.gemini/antigravity/brain",
+            "antigravity-cli transcript folder not found: ~/.gemini/antigravity-cli/brain",
             "cline transcript folder not found: ~/.cline/data/sessions",
             "codex transcript folder unreadable: ~/.codex/archived_sessions"
         ])
@@ -3779,10 +3780,11 @@ const CLINE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/cline")
 /// Gemini CLI, Qwen Code, Antigravity and Cline, each with its folder option and its
 /// fixture: one session whose 5 tool calls are a test run piped into `tail`, `git status`
 /// twice, a read and a failed edit.
-const GEMINI_AND_QWEN: [(&str, &str, &str); 4] = [
+const GEMINI_AND_QWEN: [(&str, &str, &str); 5] = [
     ("gemini", "--gemini-root", GEMINI),
     ("qwen", "--qwen-root", QWEN),
-    ("antigravity", "--antigravity-root", ANTIGRAVITY),
+    ("antigravity-desktop", "--antigravity-root", ANTIGRAVITY),
+    ("antigravity-cli", "--antigravity-cli-root", ANTIGRAVITY),
     ("cline", "--cline-root", CLINE),
 ];
 
@@ -4019,7 +4021,8 @@ fn a_missing_pi_folder_is_an_error_when_asked_for_and_noted_otherwise() {
             "opencode transcript folder not found: ~/.local/share/opencode",
             "gemini transcript folder not found: ~/.gemini/tmp",
             "qwen transcript folder not found: ~/.qwen/projects",
-            "antigravity transcript folder not found: ~/.gemini/antigravity/brain",
+            "antigravity-desktop transcript folder not found: ~/.gemini/antigravity/brain",
+            "antigravity-cli transcript folder not found: ~/.gemini/antigravity-cli/brain",
             "cline transcript folder not found: ~/.cline/data/sessions"
         ])
     );
@@ -4677,7 +4680,10 @@ fn antigravity_reads_one_log_per_conversation_preferring_the_full_one() {
     assert_eq!(doc["roots"][0]["files"], json!(1));
     let bash = find(
         rows(&doc, "tools", 0),
-        &[("agent", json!("antigravity")), ("tool", json!("Bash"))],
+        &[
+            ("agent", json!("antigravity-desktop")),
+            ("tool", json!("Bash")),
+        ],
     );
     assert_eq!(bash["calls"], json!(3));
 
@@ -4706,7 +4712,10 @@ fn antigravity_reads_one_log_per_conversation_preferring_the_full_one() {
     assert_eq!(doc["roots"][0]["files"], json!(1));
     let bash = find(
         rows(&doc, "tools", 0),
-        &[("agent", json!("antigravity")), ("tool", json!("Bash"))],
+        &[
+            ("agent", json!("antigravity-desktop")),
+            ("tool", json!("Bash")),
+        ],
     );
     assert_eq!(bash["calls"], json!(1));
     let _ = std::fs::remove_dir_all(&root);
