@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 use rusqlite::Connection;
+use serde_json::json;
 
 use super::*;
 
@@ -47,38 +48,24 @@ fn seed_chat_turns_db(path: &Path) {
 }
 
 #[test]
-fn copilot_app_reads_chat_turns_and_messages_schemas_and_reconciles_snapshots() {
+fn copilot_app_reads_chat_turns_and_messages_schemas_and_reconciles_across_dbs() {
     let tmp = temp_dir("schemas");
     let db1 = tmp.join("copilot.db");
     seed_chat_turns_db(&db1);
-
     let r1 = read_db(&db1).expect("read db1");
     assert_eq!(r1.skipped, 1);
     assert_eq!(r1.lines.len(), 1);
-    assert!(r1.lines[0].contains("\"message\":{\"model\":\"claude-opus-5-5\""));
     assert!(!r1.lines[0].contains("SECRET_DO_NOT_READ"));
-    let v: Value = serde_json::from_str(&r1.lines[0]).expect("json");
-    assert_eq!(v["message"]["usage"]["input_tokens"], 5000);
-    assert_eq!(v["message"]["usage"]["output_tokens"], 300);
-    assert_eq!(v["message"]["usage"]["cache_read_input_tokens"], 1000);
 
     let db2 = tmp.join("nested/legacy.sqlite");
     std::fs::create_dir_all(db2.parent().unwrap()).expect("mkdir");
     let c2 = Connection::open(&db2).expect("open2");
     c2.execute_batch(
-        "CREATE TABLE messages (session_id TEXT, id TEXT, created_at INTEGER, data TEXT);",
+        "CREATE TABLE messages (session_id TEXT, id TEXT, created_at INTEGER, data TEXT);
+         INSERT INTO messages VALUES ('s1', 't1', 1733356803, '{\"promptTokens\":6000,\"usage\":{\"outputTokens\":400}}');
+         INSERT INTO messages VALUES ('s2', 'm1', 1733356803, '{\"promptTokens\":200,\"outputTokens\":0}');",
     )
-    .expect("schema2");
-    c2.execute(
-        "INSERT INTO messages VALUES (?1, ?2, ?3, ?4)",
-        params![
-            "s2",
-            "m1",
-            1765000010000_i64,
-            r#"{"promptTokens":200,"outputTokens":40}"#
-        ],
-    )
-    .expect("ins");
+    .expect("seed2");
     drop(c2);
 
     let db3 = tmp.join("other.db");
@@ -89,9 +76,16 @@ fn copilot_app_reads_chat_turns_and_messages_schemas_and_reconciles_snapshots() 
 
     let all = read_root(&tmp);
     let _ = std::fs::remove_dir_all(&tmp);
-    assert_eq!(all.len(), 3);
-    assert_eq!(all.iter().filter(|r| r.is_ok()).count(), 2);
+    assert_eq!(all.len(), 2);
     assert_eq!(all.iter().filter(|r| r.is_err()).count(), 1);
+    let merged = all.into_iter().find_map(Result::ok).expect("merged");
+    assert_eq!(merged.lines.len(), 2);
+    let v0: Value = serde_json::from_str(&merged.lines[0]).expect("v0");
+    assert_eq!(v0["message"]["usage"]["input_tokens"], 6000);
+    assert_eq!(v0["message"]["usage"]["output_tokens"], 400);
+    assert_eq!(v0["timestamp"], "2024-12-05T00:00:03Z");
+    let v1: Value = serde_json::from_str(&merged.lines[1]).expect("v1");
+    assert_eq!(v1["message"]["usage"]["output_tokens"], 0);
 }
 
 #[test]
@@ -112,7 +106,7 @@ fn copilot_app_refuses_active_wal_without_creating_files() {
 }
 
 #[test]
-fn copilot_app_enforces_depth_schema_row_caps_and_timestamp_fallbacks() {
+fn copilot_app_enforces_depth_and_schema_errors() {
     let tmp = temp_dir("edges");
     assert!(read_root(&tmp.join("missing")).is_empty());
     let deep = tmp.join("a/b/c/d/e");
@@ -131,9 +125,14 @@ fn copilot_app_enforces_depth_schema_row_caps_and_timestamp_fallbacks() {
             .expect("err")
             .contains("incompatible")
     );
+    assert!(row_timestamp(&json!({}), None).is_null());
+    let _ = std::fs::remove_dir_all(&tmp);
+}
 
-    let caps_db = tmp.join("caps.db");
-    let conn = Connection::open(&caps_db).expect("open caps");
+#[test]
+fn copilot_app_enforces_row_id_and_truncation_caps() {
+    let conn = Connection::open_in_memory().expect("mem");
+    let long_id = "x".repeat(MAX_ID_BYTES + 1);
     conn.execute_batch(
         "CREATE TABLE chat_turns (session_id TEXT, turn_id TEXT, created_at INTEGER, data TEXT);
          INSERT INTO chat_turns VALUES (NULL, 't0', 1, '{}');
@@ -142,14 +141,34 @@ fn copilot_app_enforces_depth_schema_row_caps_and_timestamp_fallbacks() {
          INSERT INTO chat_turns VALUES ('s1', 't3', NULL, '{\"usage\":{\"inputTokens\":30,\"extra\":\"very-long-payload-over-cap\"}}');",
     )
     .expect("seed caps");
+    conn.execute(
+        "INSERT INTO chat_turns VALUES (?1, 't4', NULL, '{}')",
+        params![long_id],
+    )
+    .expect("long id");
     let sql =
         "SELECT session_id, turn_id, created_at, data FROM chat_turns ORDER BY turn_id LIMIT ?1";
-    let res = query_turns_capped(&conn, sql, 64, 1).expect("capped");
+    let mut state = ReconcileState::default();
+    let caps = QueryCaps {
+        max_row_bytes: 64,
+        max_rows: 10,
+        max_keys: 1,
+    };
+    query_turns_capped(&conn, sql, &mut state, &caps).expect("capped");
+    let res = state.finish();
     assert_eq!(res.lines.len(), 1);
-    assert_eq!(res.skipped, 3);
-    assert!(row_timestamp(&json!({}), None).is_null());
-    drop(conn);
-    let _ = std::fs::remove_dir_all(&tmp);
+    assert_eq!(res.skipped, 4);
+
+    let mut trunc_state = ReconcileState::default();
+    let tight_rows = QueryCaps {
+        max_row_bytes: 1024,
+        max_rows: 2,
+        max_keys: 10,
+    };
+    let err =
+        query_turns_capped(&conn, sql, &mut trunc_state, &tight_rows).expect_err("truncation");
+    assert!(err.contains("truncated"));
+    assert!(trunc_state.finish().lines.is_empty());
 }
 
 #[test]

@@ -104,7 +104,7 @@ fn sessions(conn: &Connection, since: Option<Timestamp>) -> rusqlite::Result<Vec
 }
 
 fn open(db: &Path) -> Result<Connection, String> {
-    crate::sqlite_snapshot::open_snapshot(db, &TABLES, "OpenCode")
+    crate::sqlite_snapshot::open_snapshot(db, &TABLES, "OpenCode", None)
 }
 
 #[cfg(test)]
@@ -116,7 +116,7 @@ use std::time::SystemTime;
 
 #[cfg(test)]
 fn open_with(db: &Path, during: impl FnOnce()) -> Result<Connection, String> {
-    crate::sqlite_snapshot::open_snapshot_with(db, &TABLES, "OpenCode", during)
+    crate::sqlite_snapshot::open_snapshot_with(db, &TABLES, "OpenCode", None, during)
 }
 
 /// A part of a message: its id, time and parsed `data`, which is null when it is not a

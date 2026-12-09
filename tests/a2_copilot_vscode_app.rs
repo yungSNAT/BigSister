@@ -79,6 +79,15 @@ fn copilot_vscode_e2e_reconciles_snapshots_and_prices_models() {
         .expect("unknown");
     assert_eq!(unknown["replies"], 1);
     assert_eq!(unknown["input_tokens"], 300);
+    assert_eq!(unknown["input_usd_est"].as_f64().unwrap_or(-1.0), 0.0);
+    assert_eq!(
+        json["detectors"]["models"]["summary"]["replies_unpriced"],
+        1
+    );
+    assert_eq!(
+        json["detectors"]["models"]["summary"]["unpriced_input_tokens"],
+        300
+    );
 }
 
 fn seed_copilot_app_dbs(app_left: &Path, app_right: &Path) {

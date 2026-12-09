@@ -18,14 +18,15 @@ const SNAPSHOT_DOC: &str = r#"{
             "result": {
                 "metadata": {
                     "model": "claude-sonnet-4-6",
-                    "usage": {"inputTokens": 3000, "outputTokens": 250, "cacheReadTokens": 500},
+                    "promptTokens": 3000,
+                    "usage": {"outputTokens": 250, "cacheReadTokens": 500},
                     "toolCallRounds": [{"toolCalls": [{"id": "tc-1", "name": "read_file"}]}]
                 }
             }
         },
         {
             "requestId": "req-2",
-            "usage": {"inputTokens": 400, "outputTokens": 50}
+            "usage": {"inputTokens": 400, "outputTokens": 0}
         }
     ]
 }"#;
@@ -38,7 +39,7 @@ fn temp_dir(tag: &str) -> PathBuf {
 }
 
 #[test]
-fn vscode_reconciles_cumulative_snapshots_and_extracts_model_usage_and_tools() {
+fn vscode_reconciles_cumulative_snapshots_and_merges_split_usage() {
     let parsed = parse_session_document(SNAPSHOT_DOC);
     assert_eq!(parsed.skipped, 0);
     assert_eq!(parsed.lines.len(), 2);
@@ -52,41 +53,42 @@ fn vscode_reconciles_cumulative_snapshots_and_extracts_model_usage_and_tools() {
     let v1: Value = serde_json::from_str(&parsed.lines[1]).expect("json");
     assert_eq!(v1["message"]["model"], "unknown");
     assert_eq!(v1["message"]["usage"]["input_tokens"], 400);
+    assert_eq!(v1["message"]["usage"]["output_tokens"], 0);
 }
 
 #[test]
-fn vscode_handles_jsonl_malformed_lines_empty_and_root_discovery() {
+fn vscode_reconciles_across_files_and_deduplicates_unidentified_snapshots() {
     let empty = parse_session_document("   ");
     assert!(empty.lines.is_empty());
     assert_eq!(empty.skipped, 0);
 
-    let jsonl = concat!(
-        "{\"sessionId\":\"s1\",\"requestId\":\"r1\",\"timestamp\":\"2026-12-09T01:00:00Z\",\"model\":\"gpt-4o\",\"usage\":{\"inputTokens\":10}}\n",
-        "not json\n",
-        "{\"sessionId\":\"s1\",\"requests\":[123,{\"requestId\":\"r1\",\"usage\":{\"inputTokens\":25,\"outputTokens\":5}}]}\n"
-    );
-    let res = parse_session_document(jsonl);
-    assert_eq!(res.skipped, 2);
-    assert_eq!(res.lines.len(), 1);
-    let v: Value = serde_json::from_str(&res.lines[0]).expect("json");
-    assert_eq!(v["message"]["usage"]["input_tokens"], 25);
-    assert_eq!(v["message"]["usage"]["output_tokens"], 5);
+    let f1 = "{\"sessionId\":\"s1\",\"timestamp\":\"2026-12-09T01:00:00Z\",\"model\":\"gpt-4o\",\"usage\":{\"inputTokens\":10}}\nnot json\n";
+    let f2 = "{\"sessionId\":\"s1\",\"requests\":[123,{\"timestamp\":\"2026-12-09T01:00:00Z\",\"model\":\"gpt-4o\",\"usage\":{\"inputTokens\":25,\"outputTokens\":5}}]}\n";
 
     let tmp = temp_dir("root");
     let nested = tmp.join("workspaceStorage/hash1/chatSessions");
     std::fs::create_dir_all(&nested).expect("mkdir");
-    std::fs::write(nested.join("sess.json"), jsonl).expect("write");
+    std::fs::write(nested.join("a.json"), f1).expect("write a");
+    std::fs::write(nested.join("b.json"), f2).expect("write b");
+    std::fs::write(nested.join("bad_utf8.json"), [0xff_u8, 0xfe]).expect("write bad");
     std::fs::write(nested.join("ignore.txt"), "ignored").expect("write txt");
     let sessions = read_root(&tmp);
     let _ = std::fs::remove_dir_all(&tmp);
-    assert_eq!(sessions.len(), 1);
-    assert!(sessions[0].is_ok());
+    assert_eq!(sessions.len(), 2);
+    assert_eq!(sessions.iter().filter(|r| r.is_err()).count(), 1);
+    let s = sessions.iter().find_map(|r| r.as_ref().ok()).expect("ok");
+    assert_eq!(s.skipped, 2);
+    assert_eq!(s.lines.len(), 1);
+    let v: Value = serde_json::from_str(&s.lines[0]).expect("json");
+    assert_eq!(v["message"]["usage"]["input_tokens"], 25);
+    assert_eq!(v["message"]["usage"]["output_tokens"], 5);
 }
 
 #[test]
 fn vscode_enforces_caps_depth_blank_jsonl_and_tool_round_edges() {
     let tmp = temp_dir("edges");
     assert!(read_root(&tmp.join("missing")).is_empty());
+    assert!(read_docs_capped(&tmp, 16).is_err());
     let deep = tmp.join("a/b/c/d/e/f");
     std::fs::create_dir_all(&deep).expect("mkdir");
     let big = deep.join("big.json");
@@ -98,8 +100,9 @@ fn vscode_enforces_caps_depth_blank_jsonl_and_tool_round_edges() {
             .expect("err")
             .contains("4-byte")
     );
+    assert!(read_file(&big).is_ok());
 
-    let blank_jsonl = "\n{\"requestId\":\"r1\",\"usage\":{\"inputTokens\":5}}\n\nnot-json\n";
+    let blank_jsonl = "\n{\"usage\":{\"inputTokens\":5}}\n\nnot-json\n";
     let parsed = parse_session_document(blank_jsonl);
     assert_eq!(parsed.lines.len(), 1);
     assert_eq!(parsed.skipped, 1);
@@ -121,7 +124,7 @@ fn vscode_enforces_caps_depth_blank_jsonl_and_tool_round_edges() {
     assert!(extract_vscode_usage(&req).is_none());
     let tools = extract_vscode_tools(&req, 7);
     assert_eq!(tools.len(), 1);
-    assert_eq!(tools[0]["id"], "vscode:7:1:1");
+    assert_eq!(tools[0]["id"], "vscode:1:1:run_cmd");
     let _ = std::fs::remove_dir_all(&tmp);
 }
 

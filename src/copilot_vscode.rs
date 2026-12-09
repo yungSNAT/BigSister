@@ -2,19 +2,19 @@
 //!
 //! Reads VS Code `chatSessions/*.json` (and `.jsonl`) exports without modifying
 //! workspace storage. Reconciles repeated cumulative snapshots of the same
-//! `(sessionId, requestId)` so snapshots are never summed as independent calls,
-//! keeps unknown models as `"unknown"`, omits absent token counters, and never
-//! emits prompt text, message bodies, or tool arguments/outputs.
+//! `(sessionId, requestId)` across all files under a root so snapshots are never
+//! summed as independent calls, keeps unknown models as `"unknown"`, omits absent
+//! token counters, and never emits prompt text, message bodies, or tool arguments.
 
 use std::collections::HashMap;
+use std::io::Read;
 use std::path::Path;
 
-use jiff::Timestamp;
 use serde_json::{Map, Value, json};
 
 use crate::cursor::{
     MAX_TRACKED_KEYS, MergedRecord, TokenCounts, extract_counts_from_obj, extract_model,
-    extract_timestamp, extract_tool_uses, first_non_empty_str,
+    extract_timestamp, extract_tool_uses, first_non_empty_str, normalize_epoch_i64,
 };
 
 #[cfg(test)]
@@ -30,14 +30,32 @@ pub struct VscodeSession {
     pub skipped: u64,
 }
 
-/// Reads all Copilot VS Code chat-session JSON files under `root` (recursing
-/// into `workspaceStorage/*/chatSessions` or a directly supplied directory),
-/// returning reconciled Claude-compatible records per file.
+/// Reads all Copilot VS Code chat-session JSON/JSONL files under `root`,
+/// reconciling repeated `(sessionId, requestId)` snapshots across files.
 pub fn read_root(root: &Path) -> Vec<Result<VscodeSession, String>> {
     let mut files = Vec::new();
     collect_json_files(root, 0, &mut files);
     files.sort();
-    files.into_iter().map(|p| read_file(&p)).collect()
+    let mut docs = Vec::new();
+    let mut parse_skipped = 0u64;
+    let mut results = Vec::new();
+    let mut any_ok = false;
+    for path in files {
+        match read_docs_capped(&path, MAX_VSCODE_JSON_BYTES) {
+            Ok((mut file_docs, skipped)) => {
+                any_ok = true;
+                parse_skipped += skipped;
+                docs.append(&mut file_docs);
+            }
+            Err(e) => results.push(Err(e)),
+        }
+    }
+    if any_ok {
+        let mut session = reconcile_requests_capped(&docs, MAX_TRACKED_KEYS);
+        session.skipped += parse_skipped;
+        results.push(Ok(session));
+    }
+    results
 }
 
 fn collect_json_files(dir: &Path, depth: usize, out: &mut Vec<std::path::PathBuf>) {
@@ -75,27 +93,46 @@ pub fn read_file(path: &Path) -> Result<VscodeSession, String> {
 }
 
 fn read_file_capped(path: &Path, max_bytes: u64) -> Result<VscodeSession, String> {
-    let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
-    if meta.len() > max_bytes {
+    let (docs, skipped) = read_docs_capped(path, max_bytes)?;
+    let mut session = reconcile_requests_capped(&docs, MAX_TRACKED_KEYS);
+    session.skipped += skipped;
+    Ok(session)
+}
+
+fn read_docs_capped(path: &Path, max_bytes: u64) -> Result<(Vec<Value>, u64), String> {
+    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let meta = file.metadata().map_err(|e| e.to_string())?;
+    if !meta.file_type().is_file() {
+        return Err("Copilot VS Code session path is not a regular file".to_owned());
+    }
+    let mut buf = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|e| e.to_string())?;
+    if buf.len() as u64 > max_bytes {
         return Err(format!(
             "Copilot VS Code session exceeds {max_bytes}-byte safety cap"
         ));
     }
-    let raw = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-    Ok(parse_session_document(&raw))
+    let raw = String::from_utf8(buf).map_err(|e| e.to_string())?;
+    Ok(parse_docs(&raw))
 }
 
 /// Parses a single JSON chat-session document or JSONL stream of snapshots.
 pub fn parse_session_document(raw: &str) -> VscodeSession {
+    let (docs, skipped) = parse_docs(raw);
+    let mut session = reconcile_requests_capped(&docs, MAX_TRACKED_KEYS);
+    session.skipped += skipped;
+    session
+}
+
+fn parse_docs(raw: &str) -> (Vec<Value>, u64) {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return VscodeSession {
-            lines: Vec::new(),
-            skipped: 0,
-        };
+        return (Vec::new(), 0);
     }
     if let Ok(Value::Object(root)) = serde_json::from_str::<Value>(trimmed) {
-        return reconcile_requests(&[Value::Object(root)]);
+        return (vec![Value::Object(root)], 0);
     }
     let mut docs = Vec::new();
     let mut skipped = 0u64;
@@ -109,13 +146,7 @@ pub fn parse_session_document(raw: &str) -> VscodeSession {
             _ => skipped += 1,
         }
     }
-    let mut session = reconcile_requests(&docs);
-    session.skipped += skipped;
-    session
-}
-
-fn reconcile_requests(docs: &[Value]) -> VscodeSession {
-    reconcile_requests_capped(docs, MAX_TRACKED_KEYS)
+    (docs, skipped)
 }
 
 fn reconcile_requests_capped(docs: &[Value], max_keys: usize) -> VscodeSession {
@@ -163,6 +194,16 @@ fn reconcile_requests_capped(docs: &[Value], max_keys: usize) -> VscodeSession {
     VscodeSession { lines, skipped }
 }
 
+fn stable_request_id(req: &Value, ts: &Value, model: &str, seq: usize) -> String {
+    if let Some(id) = first_non_empty_str(req, &["requestId", "request_id", "responseId", "id"]) {
+        return id.to_owned();
+    }
+    if let Some(ts_str) = ts.as_str() {
+        return format!("ts:{ts_str}:{model}");
+    }
+    format!("anon:{seq}")
+}
+
 fn observe_request(
     session: &str,
     req: &Value,
@@ -177,9 +218,9 @@ fn observe_request(
     if !req.is_object() {
         return 1;
     }
-    let req_id = first_non_empty_str(req, &["requestId", "request_id", "responseId", "id"])
-        .map(str::to_owned)
-        .unwrap_or_else(|| format!("line:{n}"));
+    let model = extract_vscode_model(req);
+    let ts = extract_vscode_timestamp(req, fallback_ts);
+    let req_id = stable_request_id(req, &ts, model, n);
     let key = (session.to_owned(), req_id);
     if !merged.contains_key(&key) {
         if merged.len() >= max_keys {
@@ -188,8 +229,6 @@ fn observe_request(
         order.push(key.clone());
         merged.insert(key.clone(), (n, MergedRecord::default()));
     }
-    let model = extract_vscode_model(req);
-    let ts = extract_vscode_timestamp(req, fallback_ts);
     let usage = extract_vscode_usage(req);
     let tools = extract_vscode_tools(req, n);
     let entry = merged.get_mut(&key).expect("inserted");
@@ -203,10 +242,12 @@ fn doc_timestamp(doc: &Value) -> Value {
         return ts;
     }
     for key in ["creationDate", "lastMessageDate"] {
-        if let Some(ms) = doc.get(key).and_then(Value::as_i64)
-            && let Ok(t) = Timestamp::from_millisecond(ms)
+        if let Some(rfc) = doc
+            .get(key)
+            .and_then(Value::as_i64)
+            .and_then(normalize_epoch_i64)
         {
-            return json!(t.to_string());
+            return Value::String(rfc);
         }
     }
     Value::Null
@@ -242,23 +283,31 @@ fn extract_vscode_model(req: &Value) -> &str {
 }
 
 fn extract_vscode_usage(req: &Value) -> Option<TokenCounts> {
-    let meta = req
-        .get("result")
-        .and_then(|r| r.get("metadata"))
-        .and_then(Value::as_object);
-    if let Some(m) = meta {
-        if let Some(u) = m.get("usage").and_then(Value::as_object)
-            && let Some(c) = extract_counts_from_obj(u)
-        {
-            return Some(c);
-        }
-        if let Some(c) = extract_counts_from_obj(m) {
-            return Some(c);
-        }
-    }
-    req.get("usage")
+    let mut merged = TokenCounts::default();
+    if let Some(c) = req
+        .get("usage")
         .and_then(Value::as_object)
         .and_then(extract_counts_from_obj)
+    {
+        merged.merge_latest(c);
+    }
+    if let Some(m) = req
+        .get("result")
+        .and_then(|r| r.get("metadata"))
+        .and_then(Value::as_object)
+    {
+        if let Some(c) = extract_counts_from_obj(m) {
+            merged.merge_latest(c);
+        }
+        if let Some(c) = m
+            .get("usage")
+            .and_then(Value::as_object)
+            .and_then(extract_counts_from_obj)
+        {
+            merged.merge_latest(c);
+        }
+    }
+    (!merged.is_empty()).then_some(merged)
 }
 
 fn extract_vscode_tools(req: &Value, n: usize) -> Vec<Value> {
@@ -281,7 +330,7 @@ fn extract_vscode_tools(req: &Value, n: usize) -> Vec<Value> {
             };
             let id = first_non_empty_str(call, &["id", "callId"])
                 .map(str::to_owned)
-                .unwrap_or_else(|| format!("vscode:{n}:{r_idx}:{c_idx}"));
+                .unwrap_or_else(|| format!("vscode:{r_idx}:{c_idx}:{name}"));
             let mut blk = Map::new();
             blk.insert("type".to_owned(), json!("tool_use"));
             blk.insert("id".to_owned(), json!(id));

@@ -7,14 +7,14 @@
 //! and installs a SQLite authorizer allowing `SELECT`/`READ` strictly on the
 //! caller's table allowlist.
 
-use std::io::Read;
+use std::io::{ErrorKind, Read};
 use std::path::Path;
 use std::time::SystemTime;
 
 use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 use rusqlite::{Connection, MAIN_DB};
 
-/// Maximum database file size copied into memory (64 MiB).
+/// Maximum database file size copied into memory when bounded (64 MiB).
 pub(crate) const MAX_SQLITE_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -26,32 +26,43 @@ struct Stamp {
     shm: bool,
 }
 
+fn sidecar_len(db: &Path, suffix: &str) -> Result<Option<u64>, ()> {
+    let mut name = db.as_os_str().to_owned();
+    name.push(suffix);
+    match std::fs::metadata(Path::new(&name)) {
+        Ok(m) => Ok(Some(m.len())),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(_) => Err(()),
+    }
+}
+
 impl Stamp {
     fn of(db: &Path) -> Option<Self> {
         let m = std::fs::metadata(db).ok()?;
-        let beside = |suffix: &str| {
-            let mut name = db.as_os_str().to_owned();
-            name.push(suffix);
-            std::fs::metadata(Path::new(&name))
-        };
+        if !m.file_type().is_file() {
+            return None;
+        }
         Some(Self {
             len: m.len(),
             modified: m.modified().ok()?,
-            wal: beside("-wal").ok().map(|w| w.len()),
-            journal: beside("-journal").ok().map(|j| j.len()),
-            shm: beside("-shm").is_ok(),
+            wal: sidecar_len(db, "-wal").ok()?,
+            journal: sidecar_len(db, "-journal").ok()?,
+            shm: sidecar_len(db, "-shm").ok()?.is_some(),
         })
     }
 }
 
 /// Copies `db` into an in-memory read-only SQLite connection restricted to
 /// `allowed_tables`, taking no locks and creating no files beside `db`.
+/// Double-reading detects concurrent modification but does not guarantee
+/// transactional consistency without locking.
 pub(crate) fn open_snapshot(
     db: &Path,
     allowed_tables: &'static [&'static str],
     product: &str,
+    max_bytes: Option<u64>,
 ) -> Result<Connection, String> {
-    open_snapshot_with(db, allowed_tables, product, || {})
+    open_snapshot_with(db, allowed_tables, product, max_bytes, || {})
 }
 
 /// [`open_snapshot`], running `during` between the 2 reads of `db` for concurrency tests.
@@ -59,22 +70,15 @@ pub(crate) fn open_snapshot_with(
     db: &Path,
     allowed_tables: &'static [&'static str],
     product: &str,
-    during: impl FnOnce(),
-) -> Result<Connection, String> {
-    open_snapshot_capped(db, allowed_tables, product, MAX_SQLITE_BYTES, during)
-}
-
-fn open_snapshot_capped(
-    db: &Path,
-    allowed_tables: &'static [&'static str],
-    product: &str,
-    max_bytes: u64,
+    max_bytes: Option<u64>,
     during: impl FnOnce(),
 ) -> Result<Connection, String> {
     let stamp = Stamp::of(db).ok_or("the database's size and time cannot be read")?;
-    if stamp.len > max_bytes {
+    if let Some(cap) = max_bytes
+        && stamp.len > cap
+    {
         return Err(format!(
-            "{product}'s database exceeds the {max_bytes}-byte in-memory safety cap"
+            "{product}'s database exceeds the {cap}-byte in-memory safety cap"
         ));
     }
     if stamp.wal.is_some_and(|len| len > 0) {
@@ -87,7 +91,7 @@ fn open_snapshot_capped(
             "the database's rollback journal holds records, so a write is under way or was cut short: quit {product} and run again (a journal kept after every write, as in PERSIST mode, always refuses the database)"
         ));
     }
-    let mut copy = std::fs::read(db).map_err(|e| e.to_string())?;
+    let mut copy = read_bounded(db, product, max_bytes)?;
     during();
     if !holds(db, &copy) {
         return Err(format!(
@@ -105,6 +109,32 @@ fn open_snapshot_capped(
     deserialize_and_harden(&copy, allowed_tables)
 }
 
+fn read_bounded(db: &Path, product: &str, max_bytes: Option<u64>) -> Result<Vec<u8>, String> {
+    let file = std::fs::File::open(db).map_err(|e| e.to_string())?;
+    let meta = file.metadata().map_err(|e| e.to_string())?;
+    if !meta.file_type().is_file() {
+        return Err("the database path is not a regular file".to_owned());
+    }
+    let mut copy = Vec::new();
+    match max_bytes {
+        Some(cap) => {
+            file.take(cap.saturating_add(1))
+                .read_to_end(&mut copy)
+                .map_err(|e| e.to_string())?;
+            if copy.len() as u64 > cap {
+                return Err(format!(
+                    "{product}'s database exceeds the {cap}-byte in-memory safety cap"
+                ));
+            }
+        }
+        None => {
+            let mut f = file;
+            f.read_to_end(&mut copy).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(copy)
+}
+
 fn deserialize_and_harden(
     copy: &[u8],
     allowed_tables: &'static [&'static str],
@@ -112,7 +142,7 @@ fn deserialize_and_harden(
     let mut conn = Connection::open_in_memory().map_err(|e| e.to_string())?;
     conn.deserialize_read_exact(MAIN_DB, copy, copy.len(), true)
         .map_err(|e| e.to_string())?;
-    conn.execute_batch("PRAGMA query_only = ON;")
+    conn.execute_batch("PRAGMA temp_store = MEMORY; PRAGMA query_only = ON;")
         .map_err(|e| e.to_string())?;
     let check: String = conn
         .query_row("PRAGMA quick_check(1)", [], |r| r.get(0))
@@ -179,12 +209,55 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("bs-snap-cap-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("mkdir");
+        assert!(Stamp::of(&dir).is_none());
+        assert!(read_bounded(&dir, "Test", Some(16)).is_err());
         let db = dir.join("big.db");
         std::fs::write(&db, vec![0u8; 64]).expect("write");
-        let err = open_snapshot_capped(&db, &["sqlite_master"], "Test", 16, || {})
+        let err = open_snapshot_with(&db, &["sqlite_master"], "Test", Some(16), || {})
             .expect_err("cap error");
         assert!(err.contains("16-byte in-memory safety cap"));
+        assert!(
+            read_bounded(&db, "Test", Some(16))
+                .expect_err("bounded read cap")
+                .contains("16-byte")
+        );
         let _ = std::fs::remove_dir_all(&dir);
         assert!(!holds_reader(FlakyReader(0), b"abc"));
+    }
+
+    #[test]
+    fn snapshot_authorizer_denies_forbidden_tables_writes_and_attach() {
+        let dir = std::env::temp_dir().join(format!("bs-snap-auth-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let db = dir.join("auth.db");
+        let c = Connection::open(&db).expect("open");
+        c.execute_batch(
+            "CREATE TABLE allowed (k TEXT); CREATE TABLE secrets (s TEXT);
+             INSERT INTO allowed VALUES ('ok'); INSERT INTO secrets VALUES ('NO');",
+        )
+        .expect("seed");
+        drop(c);
+
+        let snap = open_snapshot(&db, &["allowed"], "Test", Some(MAX_SQLITE_BYTES)).expect("snap");
+        let v: String = snap
+            .query_row("SELECT k FROM allowed", [], |r| r.get(0))
+            .expect("allowed");
+        assert_eq!(v, "ok");
+        assert!(snap.prepare("SELECT s FROM secrets").is_err());
+        assert!(
+            snap.execute("INSERT INTO allowed VALUES ('x')", [])
+                .is_err()
+        );
+        assert!(
+            snap.execute("ATTACH DATABASE ':memory:' AS extra", [])
+                .is_err()
+        );
+
+        std::fs::write(dir.join("auth.db-journal"), b"active-journal").expect("journal");
+        let j_err = open_snapshot(&db, &["allowed"], "Test", Some(MAX_SQLITE_BYTES))
+            .expect_err("journal refused");
+        assert!(j_err.contains("rollback journal"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

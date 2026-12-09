@@ -60,6 +60,8 @@ fn diff_cli(before: String, after: String, json: bool, csv: bool) -> Cli {
         cline_root: Vec::new(),
         cursor_root: Vec::new(),
         copilot_cli_root: Vec::new(),
+        copilot_vscode_root: Vec::new(),
+        copilot_app_root: Vec::new(),
         otlp_root: Vec::new(),
         json,
         csv,

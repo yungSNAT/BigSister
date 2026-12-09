@@ -257,6 +257,15 @@ pub(crate) fn first_non_empty_str<'a>(v: &'a Value, keys: &[&str]) -> Option<&'a
     })
 }
 
+pub(crate) fn normalize_epoch_i64(i: i64) -> Option<String> {
+    let parsed = if i.unsigned_abs() >= 100_000_000_000 {
+        jiff::Timestamp::from_millisecond(i)
+    } else {
+        jiff::Timestamp::from_second(i)
+    };
+    parsed.ok().map(|t| t.to_string())
+}
+
 pub(crate) fn extract_timestamp(v: &Value) -> Value {
     for key in ["timestamp", "createdAt", "created_at", "ts"] {
         let Some(ts) = v.get(key) else { continue };
@@ -266,15 +275,10 @@ pub(crate) fn extract_timestamp(v: &Value) -> Value {
         {
             return Value::String(s.to_owned());
         }
-        if let Some(i) = ts.as_i64() {
-            let parsed = if i.abs() >= 100_000_000_000 {
-                jiff::Timestamp::from_millisecond(i)
-            } else {
-                jiff::Timestamp::from_second(i)
-            };
-            if let Ok(t) = parsed {
-                return Value::String(t.to_string());
-            }
+        if let Some(i) = ts.as_i64()
+            && let Some(rfc) = normalize_epoch_i64(i)
+        {
+            return Value::String(rfc);
         }
     }
     Value::Null
@@ -472,5 +476,6 @@ mod tests {
         assert_eq!(v1["message"]["usage"]["input_tokens"], json!(10));
         assert!(v1["message"]["usage"].get("output_tokens").is_none());
         assert!(extract_timestamp(&json!({"timestamp": i64::MAX})).is_null());
+        assert!(extract_timestamp(&json!({"timestamp": i64::MIN})).is_null());
     }
 }
