@@ -55,7 +55,7 @@ fn the_cache_folder_is_absolute_and_bigsister_s_own() {
 #[test]
 fn fetched_prices_pass_whole_or_not_at_all() {
     let models = checked(&fetched()).expect("valid");
-    assert_eq!(models["claude-opus-5-5"].usd_per_mtok, 5.0);
+    assert_eq!(models["claude-opus-5-5"].usd_per_mtok, Some(5.0));
     for (bytes, err) in [
         (b"\xff".to_vec(), "not UTF-8 text"),
         (b"{\"a\": ".to_vec(), "not valid JSON"),
@@ -166,7 +166,7 @@ fn other_models_priced_0_or_above_1000_dollars_are_dropped() {
     assert!(!models.contains_key("free"));
     assert!(!models.contains_key("dear"));
     assert!(!models.contains_key("tiered"));
-    assert_eq!(models["top"].usd_per_mtok, 1000.0);
+    assert_eq!(models["top"].usd_per_mtok, Some(1000.0));
 }
 
 /// A price written as `1e400` in a fetched file is skipped for another model and
@@ -512,4 +512,71 @@ fn a_link_planted_at_the_part_name_is_not_followed() {
         std::fs::read(cache.join("prices.json")).expect("kept"),
         fetched()
     );
+}
+
+#[test]
+fn effective_schedules_are_validated_and_pruned_by_updater() {
+    let dir = folder("effective-update");
+    let bytes = bundled_with(|d| {
+        d["claude-opus-5-5"]["effective_schedules"] = json!([{
+            "effective_from": "2026-01-01T00:00:00Z",
+            "input_cost_per_token": 4e-6,
+            "extra_meta": "strip-me"
+        }]);
+        d["claude-haiku-5-5"]["effective_schedules"] = json!([{
+            "effective_from": "2026-01-01T00:00:00Z",
+            "input_cost_per_token": 1e-7,
+            "input_cost_per_token_above_100k_tokens": 2e-7
+        }]);
+        d.insert(
+            "dated-only-ok".into(),
+            json!({"effective_schedules": [{"effective_from": "2026-01-01T00:00:00Z", "input_cost_per_token": 2e-6}]}),
+        );
+        d.insert(
+            "dated-only-bad".into(),
+            json!({"effective_schedules": [{"effective_from": "2026-01-01T00:00:00Z", "input_cost_per_token": 0.0}]}),
+        );
+    });
+    let (prices, warnings) = current(Some(dir.as_path()), Some(|| Ok(bytes)), || ALL_DAYS, None);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert!(prices.models.contains_key("dated-only-ok"));
+    assert!(!prices.models.contains_key("dated-only-bad"));
+    let kept = std::fs::read_to_string(dir.join("prices.json")).expect("kept");
+    assert!(!kept.contains("strip-me"), "{kept}");
+    assert!(kept.contains("effective_schedules"), "{kept}");
+}
+
+#[test]
+fn updater_rejects_bundled_models_with_invalid_or_dated_only_schedules() {
+    let dated_only_bundled = bundled_with(|d| {
+        d["claude-opus-5-5"] = json!({
+            "effective_schedules": [{"effective_from": "2026-01-01T00:00:00Z", "input_cost_per_token": 4e-6}]
+        });
+    });
+    assert!(checked(&dated_only_bundled).is_err());
+
+    let extreme_schedule = bundled_with(|d| {
+        d["claude-opus-5-5"]["effective_schedules"] = json!([{
+            "effective_from": "2026-01-01T00:00:00Z",
+            "input_cost_per_token": 9e-4
+        }]);
+    });
+    assert!(checked(&extreme_schedule).is_err());
+
+    let omitted_tier = bundled_with(|d| {
+        d["claude-haiku-5-5"]["effective_schedules"] = json!([{
+            "effective_from": "2026-01-01T00:00:00Z",
+            "input_cost_per_token": 1e-7
+        }]);
+    });
+    assert!(checked(&omitted_tier).is_err());
+
+    let shifted_tier = bundled_with(|d| {
+        d["claude-haiku-5-5"]["effective_schedules"] = json!([{
+            "effective_from": "2026-01-01T00:00:00Z",
+            "input_cost_per_token": 1e-7,
+            "input_cost_per_token_above_200k_tokens": 2e-7
+        }]);
+    });
+    assert!(checked(&shifted_tier).is_err());
 }

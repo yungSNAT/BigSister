@@ -10,6 +10,7 @@ use serde_json::Value;
 use super::files::Lines;
 use super::prep::{Prep, PrepareOpts, PreparedEvent};
 use super::{Agent, Detector, Prefilter, Record, RootStats, Session};
+use crate::detectors::codex_usage::TimestampProvenance;
 use crate::gemini::Rewrite;
 use crate::prices::Prices;
 use crate::time::parse_ts;
@@ -312,7 +313,7 @@ impl<'a, 'b> Feed<'a, 'b> {
         // A Codex turn's model reads its results; a Claude result no reply read stays
         // unpriced.
         if self.session.agent == Agent::Codex {
-            self.read_by(self.codex_price(|| None), self.in_window());
+            self.read_by(self.codex_price(None, || None), self.in_window());
         }
         for &i in self.active {
             self.dets[i].end(&self.session);
@@ -384,6 +385,10 @@ impl<'a, 'b> Feed<'a, 'b> {
 
     fn codex_model(&mut self, v: &Value) {
         let in_window = self.in_window();
+        let event_ts = v
+            .get("timestamp")
+            .and_then(Value::as_str)
+            .and_then(parse_ts);
         match v.get("type").and_then(Value::as_str) {
             // Codex writes a model call's usage as the call completes, so the call
             // read the results before it, in a prompt of `input_tokens`.
@@ -395,14 +400,14 @@ impl<'a, 'b> Feed<'a, 'b> {
             // the 2 prompts changes the price; pairing each result's call_id
             // with the call that made it would be the upgrade.
             Some("token_usage_record") => {
-                let price = self.codex_price(|| {
+                let price = self.codex_price(event_ts, || {
                     v.pointer("/payload/usage/input_tokens")
                         .and_then(Value::as_u64)
                 });
                 self.read_by(price, in_window);
             }
             Some("turn_context") => {
-                let ended = self.codex_price(|| None);
+                let ended = self.codex_price(None, || None);
                 self.read_by(ended, in_window);
                 self.codex_model = v
                     .pointer("/payload/model")
@@ -415,9 +420,20 @@ impl<'a, 'b> Feed<'a, 'b> {
 
     /// The price of the current Codex turn's model, for a call whose prompt size
     /// `prompt_tokens` gives.
-    fn codex_price(&self, prompt_tokens: impl FnOnce() -> Option<u64>) -> Option<f64> {
+    fn codex_price(
+        &self,
+        event_ts: Option<Timestamp>,
+        prompt_tokens: impl FnOnce() -> Option<u64>,
+    ) -> Option<f64> {
+        let (ts, provenance) = match event_ts {
+            Some(ts) => (Some(ts), TimestampProvenance::Event),
+            None => match self.last_time {
+                Some(ts) => (Some(ts), TimestampProvenance::StreamPrevious),
+                None => (None, TimestampProvenance::Unknown),
+            },
+        };
         self.prices
-            .usd_per_mtok(self.codex_model.as_deref()?, prompt_tokens)
+            .usd_per_mtok_at(self.codex_model.as_deref()?, ts, provenance, prompt_tokens)
     }
 }
 

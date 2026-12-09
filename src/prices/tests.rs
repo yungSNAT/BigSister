@@ -110,10 +110,18 @@ fn the_bundled_file_prices_every_listed_model() {
     // OpenAI's long context doubles each GPT-6, GPT-6.2 and GPT-5.6 input price.
     for (id, price) in p.models.iter().filter(|(id, _)| id.starts_with("gpt-")) {
         if id != "gpt-5.3-codex" {
-            assert_eq!(price.above, [(272_000, 2.0 * price.usd_per_mtok)], "{id}");
+            assert_eq!(
+                price.above,
+                [(272_000, 2.0 * price.usd_per_mtok.unwrap())],
+                "{id}"
+            );
         }
     }
-    assert!(p.models.values().all(|price| price.usd_per_mtok > 0.0));
+    assert!(
+        p.models
+            .values()
+            .all(|price| price.usd_per_mtok.is_some_and(|u| u > 0.0))
+    );
     assert_eq!(p.note(), NOTE);
 }
 

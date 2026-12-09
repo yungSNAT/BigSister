@@ -57,7 +57,7 @@ fn a_malformed_entry_is_skipped_unless_its_model_is_bundled() {
     });
     let models = checked(&bytes).expect("valid");
     assert!(!models.contains_key("null") && !models.contains_key("million"));
-    assert_eq!(models["claude-opus-5-5"].usd_per_mtok, 4.0);
+    assert_eq!(models["claude-opus-5-5"].usd_per_mtok, Some(4.0));
     let bad = bundled_with(|d| {
         d["claude-opus-5-5"]["input_cost_per_token"] = json!(null);
     });
