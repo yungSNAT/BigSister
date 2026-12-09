@@ -62,7 +62,7 @@ fn copilot_app_reads_chat_turns_and_messages_schemas_and_reconciles_across_dbs()
     let c2 = Connection::open(&db2).expect("open2");
     c2.execute_batch(
         "CREATE TABLE messages (session_id TEXT, id TEXT, created_at INTEGER, data TEXT);
-         INSERT INTO messages VALUES ('s1', 't1', 1733356803, '{\"promptTokens\":6000,\"usage\":{\"outputTokens\":400}}');
+         INSERT INTO messages VALUES ('s1', 't1', 1765000010, '{\"promptTokens\":6000,\"usage\":{\"outputTokens\":400}}');
          INSERT INTO messages VALUES ('s2', 'm1', 1733356803, '{\"promptTokens\":200,\"outputTokens\":0}');",
     )
     .expect("seed2");
@@ -83,9 +83,39 @@ fn copilot_app_reads_chat_turns_and_messages_schemas_and_reconciles_across_dbs()
     let v0: Value = serde_json::from_str(&merged.lines[0]).expect("v0");
     assert_eq!(v0["message"]["usage"]["input_tokens"], 6000);
     assert_eq!(v0["message"]["usage"]["output_tokens"], 400);
-    assert_eq!(v0["timestamp"], "2024-12-05T00:00:03Z");
+    assert_eq!(v0["timestamp"], "2025-12-06T05:46:50Z");
     let v1: Value = serde_json::from_str(&merged.lines[1]).expect("v1");
+    assert_eq!(v1["timestamp"], "2024-12-05T00:00:03Z");
     assert_eq!(v1["message"]["usage"]["output_tokens"], 0);
+}
+
+#[test]
+fn copilot_app_cross_db_reconciliation_is_independent_of_filename_order() {
+    let run_pair = |older_name: &str, newer_name: &str| -> Value {
+        let tmp = temp_dir(older_name);
+        let c1 = Connection::open(tmp.join(older_name)).expect("open1");
+        c1.execute_batch(
+            "CREATE TABLE chat_turns (session_id TEXT, turn_id TEXT, created_at INTEGER, data TEXT);
+             INSERT INTO chat_turns VALUES ('s1', 't1', 1765000001000, '{\"model\":\"gpt-4o\",\"usage\":{\"inputTokens\":100}}');",
+        )
+        .expect("seed1");
+        drop(c1);
+        let c2 = Connection::open(tmp.join(newer_name)).expect("open2");
+        c2.execute_batch(
+            "CREATE TABLE chat_turns (session_id TEXT, turn_id TEXT, created_at INTEGER, data TEXT);
+             INSERT INTO chat_turns VALUES ('s1', 't1', 1765000009000, '{\"model\":\"gpt-4o\",\"usage\":{\"inputTokens\":900}}');",
+        )
+        .expect("seed2");
+        drop(c2);
+        let merged = read_root(&tmp).into_iter().next().unwrap().expect("ok");
+        let _ = std::fs::remove_dir_all(&tmp);
+        serde_json::from_str(&merged.lines[0]).expect("json")
+    };
+    assert_eq!(run_pair("a.db", "z.db"), run_pair("z.db", "a.db"));
+    assert_eq!(
+        run_pair("z.db", "a.db")["message"]["usage"]["input_tokens"],
+        900
+    );
 }
 
 #[test]

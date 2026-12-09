@@ -109,12 +109,38 @@ pub(crate) fn open_snapshot_with(
     deserialize_and_harden(&copy, allowed_tables)
 }
 
-fn read_bounded(db: &Path, product: &str, max_bytes: Option<u64>) -> Result<Vec<u8>, String> {
-    let file = std::fs::File::open(db).map_err(|e| e.to_string())?;
-    let meta = file.metadata().map_err(|e| e.to_string())?;
-    if !meta.file_type().is_file() {
-        return Err("the database path is not a regular file".to_owned());
+fn require_regular(ft: std::fs::FileType) -> Result<(), String> {
+    if !ft.is_file() {
+        return Err("path is not a regular file".to_owned());
     }
+    Ok(())
+}
+
+/// Opens `path` read-only only if it is a regular file, using `O_NONBLOCK` on
+/// Linux/macOS so opening a FIFO cannot block before metadata verification.
+pub(crate) fn open_regular_readonly(path: &Path) -> Result<std::fs::File, String> {
+    let pre = std::fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+    require_regular(pre.file_type())?;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(0x0800); // O_NONBLOCK
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(0x0004); // O_NONBLOCK
+    }
+    let file = opts.open(path).map_err(|e| e.to_string())?;
+    let meta = file.metadata().map_err(|e| e.to_string())?;
+    require_regular(meta.file_type())?;
+    Ok(file)
+}
+
+fn read_bounded(db: &Path, product: &str, max_bytes: Option<u64>) -> Result<Vec<u8>, String> {
+    let file = open_regular_readonly(db)?;
     let mut copy = Vec::new();
     match max_bytes {
         Some(cap) => {
@@ -164,7 +190,7 @@ fn deserialize_and_harden(
 }
 
 pub(crate) fn holds(db: &Path, copy: &[u8]) -> bool {
-    let Ok(file) = std::fs::File::open(db) else {
+    let Ok(file) = open_regular_readonly(db) else {
         return false;
     };
     holds_reader(file, copy)

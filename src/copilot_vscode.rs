@@ -2,9 +2,10 @@
 //!
 //! Reads VS Code `chatSessions/*.json` (and `.jsonl`) exports without modifying
 //! workspace storage. Reconciles repeated cumulative snapshots of the same
-//! `(sessionId, requestId)` across all files under a root so snapshots are never
-//! summed as independent calls, keeps unknown models as `"unknown"`, omits absent
-//! token counters, and never emits prompt text, message bodies, or tool arguments.
+//! `(sessionId, requestId)` incrementally per file into bounded shared state so
+//! snapshots are never summed as independent calls, keeps unknown models as
+//! `"unknown"`, omits absent token counters, and never emits prompt text,
+//! message bodies, or tool arguments.
 
 use std::collections::HashMap;
 use std::io::Read;
@@ -16,6 +17,7 @@ use crate::cursor::{
     MAX_TRACKED_KEYS, MergedRecord, TokenCounts, extract_counts_from_obj, extract_model,
     extract_timestamp, extract_tool_uses, first_non_empty_str, normalize_epoch_i64,
 };
+use crate::sqlite_snapshot::open_regular_readonly;
 
 #[cfg(test)]
 #[path = "copilot_vscode_tests.rs"]
@@ -30,30 +32,103 @@ pub struct VscodeSession {
     pub skipped: u64,
 }
 
+#[derive(Default)]
+struct VscodeState {
+    merged: HashMap<(String, String), (usize, MergedRecord)>,
+    order: Vec<(String, String)>,
+    skipped: u64,
+    seq: usize,
+}
+
+impl VscodeState {
+    fn fold_docs(&mut self, docs: &[Value], default_session: &str, max_keys: usize) {
+        for doc in docs {
+            let session_id = first_non_empty_str(doc, &["sessionId", "session_id", "id"])
+                .unwrap_or(default_session)
+                .to_owned();
+            let fallback_ts = doc_timestamp(doc);
+            let Some(reqs) = doc.get("requests").and_then(Value::as_array) else {
+                self.skipped += self.observe_request(&session_id, doc, &fallback_ts, max_keys);
+                continue;
+            };
+            for req in reqs {
+                self.skipped += self.observe_request(&session_id, req, &fallback_ts, max_keys);
+            }
+        }
+    }
+
+    fn observe_request(
+        &mut self,
+        session: &str,
+        req: &Value,
+        fallback_ts: &Value,
+        max_keys: usize,
+    ) -> u64 {
+        let n = self.seq;
+        self.seq += 1;
+        if !req.is_object() {
+            return 1;
+        }
+        let model = extract_vscode_model(req);
+        let own_ts = extract_timestamp(req);
+        let ts = if own_ts.is_null() {
+            fallback_ts.clone()
+        } else {
+            own_ts.clone()
+        };
+        let req_id = stable_request_id(req, &own_ts, model, n);
+        let key = (session.to_owned(), req_id);
+        if !self.merged.contains_key(&key) {
+            if self.merged.len() >= max_keys {
+                return 1;
+            }
+            self.order.push(key.clone());
+            self.merged
+                .insert(key.clone(), (n, MergedRecord::default()));
+        }
+        let usage = extract_vscode_usage(req);
+        let tools = extract_vscode_tools(req, n);
+        let entry = self.merged.get_mut(&key).expect("inserted");
+        entry.1.update(n, model, ts, usage, tools);
+        0
+    }
+
+    fn finish(mut self) -> VscodeSession {
+        let mut lines = Vec::new();
+        for key in self.order {
+            if let Some((_, rec)) = self.merged.remove(&key) {
+                rec.emit(key.1, &key.0, &mut lines);
+            }
+        }
+        VscodeSession {
+            lines,
+            skipped: self.skipped,
+        }
+    }
+}
+
 /// Reads all Copilot VS Code chat-session JSON/JSONL files under `root`,
-/// reconciling repeated `(sessionId, requestId)` snapshots across files.
+/// reconciling each file incrementally into bounded shared state.
 pub fn read_root(root: &Path) -> Vec<Result<VscodeSession, String>> {
     let mut files = Vec::new();
     collect_json_files(root, 0, &mut files);
     files.sort();
-    let mut docs = Vec::new();
-    let mut parse_skipped = 0u64;
+    let mut state = VscodeState::default();
     let mut results = Vec::new();
     let mut any_ok = false;
-    for path in files {
+    for (file_idx, path) in files.into_iter().enumerate() {
         match read_docs_capped(&path, MAX_VSCODE_JSON_BYTES) {
-            Ok((mut file_docs, skipped)) => {
+            Ok((file_docs, skipped)) => {
                 any_ok = true;
-                parse_skipped += skipped;
-                docs.append(&mut file_docs);
+                state.skipped += skipped;
+                let default_session = format!("vscode-file-{file_idx}");
+                state.fold_docs(&file_docs, &default_session, MAX_TRACKED_KEYS);
             }
             Err(e) => results.push(Err(e)),
         }
     }
     if any_ok {
-        let mut session = reconcile_requests_capped(&docs, MAX_TRACKED_KEYS);
-        session.skipped += parse_skipped;
-        results.push(Ok(session));
+        results.push(Ok(state.finish()));
     }
     results
 }
@@ -100,11 +175,7 @@ fn read_file_capped(path: &Path, max_bytes: u64) -> Result<VscodeSession, String
 }
 
 fn read_docs_capped(path: &Path, max_bytes: u64) -> Result<(Vec<Value>, u64), String> {
-    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
-    let meta = file.metadata().map_err(|e| e.to_string())?;
-    if !meta.file_type().is_file() {
-        return Err("Copilot VS Code session path is not a regular file".to_owned());
-    }
+    let file = open_regular_readonly(path)?;
     let mut buf = Vec::new();
     file.take(max_bytes.saturating_add(1))
         .read_to_end(&mut buf)
@@ -150,90 +221,19 @@ fn parse_docs(raw: &str) -> (Vec<Value>, u64) {
 }
 
 fn reconcile_requests_capped(docs: &[Value], max_keys: usize) -> VscodeSession {
-    let mut merged: HashMap<(String, String), (usize, MergedRecord)> = HashMap::new();
-    let mut order: Vec<(String, String)> = Vec::new();
-    let mut skipped = 0u64;
-    let mut seq = 0usize;
-
-    for doc in docs {
-        let session_id = first_non_empty_str(doc, &["sessionId", "session_id", "id"])
-            .unwrap_or("vscode")
-            .to_owned();
-        let fallback_ts = doc_timestamp(doc);
-        let Some(reqs) = doc.get("requests").and_then(Value::as_array) else {
-            skipped += observe_request(
-                &session_id,
-                doc,
-                &fallback_ts,
-                max_keys,
-                &mut seq,
-                &mut merged,
-                &mut order,
-            );
-            continue;
-        };
-        for req in reqs {
-            skipped += observe_request(
-                &session_id,
-                req,
-                &fallback_ts,
-                max_keys,
-                &mut seq,
-                &mut merged,
-                &mut order,
-            );
-        }
-    }
-
-    let mut lines = Vec::new();
-    for key in order {
-        if let Some((_, rec)) = merged.remove(&key) {
-            rec.emit(key.1, &key.0, &mut lines);
-        }
-    }
-    VscodeSession { lines, skipped }
+    let mut state = VscodeState::default();
+    state.fold_docs(docs, "vscode", max_keys);
+    state.finish()
 }
 
-fn stable_request_id(req: &Value, ts: &Value, model: &str, seq: usize) -> String {
+fn stable_request_id(req: &Value, own_ts: &Value, model: &str, seq: usize) -> String {
     if let Some(id) = first_non_empty_str(req, &["requestId", "request_id", "responseId", "id"]) {
         return id.to_owned();
     }
-    if let Some(ts_str) = ts.as_str() {
+    if let Some(ts_str) = own_ts.as_str() {
         return format!("ts:{ts_str}:{model}");
     }
     format!("anon:{seq}")
-}
-
-fn observe_request(
-    session: &str,
-    req: &Value,
-    fallback_ts: &Value,
-    max_keys: usize,
-    seq: &mut usize,
-    merged: &mut HashMap<(String, String), (usize, MergedRecord)>,
-    order: &mut Vec<(String, String)>,
-) -> u64 {
-    let n = *seq;
-    *seq += 1;
-    if !req.is_object() {
-        return 1;
-    }
-    let model = extract_vscode_model(req);
-    let ts = extract_vscode_timestamp(req, fallback_ts);
-    let req_id = stable_request_id(req, &ts, model, n);
-    let key = (session.to_owned(), req_id);
-    if !merged.contains_key(&key) {
-        if merged.len() >= max_keys {
-            return 1;
-        }
-        order.push(key.clone());
-        merged.insert(key.clone(), (n, MergedRecord::default()));
-    }
-    let usage = extract_vscode_usage(req);
-    let tools = extract_vscode_tools(req, n);
-    let entry = merged.get_mut(&key).expect("inserted");
-    entry.1.update(n, model, ts, usage, tools);
-    0
 }
 
 fn doc_timestamp(doc: &Value) -> Value {
@@ -251,14 +251,6 @@ fn doc_timestamp(doc: &Value) -> Value {
         }
     }
     Value::Null
-}
-
-fn extract_vscode_timestamp(req: &Value, fallback: &Value) -> Value {
-    let ts = extract_timestamp(req);
-    if !ts.is_null() {
-        return ts;
-    }
-    fallback.clone()
 }
 
 fn extract_vscode_model(req: &Value) -> &str {

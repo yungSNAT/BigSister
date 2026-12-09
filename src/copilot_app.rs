@@ -10,6 +10,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use jiff::Timestamp;
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, params};
 use serde_json::Value;
@@ -48,7 +49,7 @@ pub struct AppSession {
 
 #[derive(Default)]
 struct ReconcileState {
-    merged: HashMap<(String, String), MergedRecord>,
+    merged: HashMap<(String, String), (Option<Timestamp>, MergedRecord)>,
     order: Vec<(String, String)>,
     skipped: u64,
     seq: usize,
@@ -58,7 +59,7 @@ impl ReconcileState {
     fn finish(mut self) -> AppSession {
         let mut lines = Vec::new();
         for key in self.order {
-            if let Some(rec) = self.merged.remove(&key) {
+            if let Some((_, rec)) = self.merged.remove(&key) {
                 rec.emit(key.1, &key.0, &mut lines);
             }
         }
@@ -253,17 +254,25 @@ fn fold_row(
             return 1;
         }
         state.order.push(key.clone());
-        state.merged.insert(key.clone(), MergedRecord::default());
+        state
+            .merged
+            .insert(key.clone(), (None, MergedRecord::default()));
     }
     let model = extract_model(&v);
     let ts = row_timestamp(&v, created_at);
+    let parsed_ts = ts.as_str().and_then(|s| s.parse::<Timestamp>().ok());
     let usage = extract_row_usage(&v);
     let tools = extract_tool_uses(&v, idx, "copilot_app");
-    state
-        .merged
-        .get_mut(&key)
-        .expect("inserted")
-        .update(idx, model, ts, usage, tools);
+    let (prev_ts, rec) = state.merged.get_mut(&key).expect("inserted");
+    let is_older = matches!((*prev_ts, parsed_ts), (Some(p), Some(n)) if n < p);
+    if is_older {
+        rec.update(idx, model, Value::Null, None, tools);
+    } else {
+        if parsed_ts.is_some() {
+            *prev_ts = parsed_ts;
+        }
+        rec.update(idx, model, ts, usage, tools);
+    }
     0
 }
 

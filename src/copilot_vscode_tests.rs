@@ -152,3 +152,32 @@ fn vscode_skips_symlink_directories() {
     }
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn vscode_keeps_unidentified_requests_and_sessionless_files_separate() {
+    let doc = r#"{
+        "sessionId": "s-sep",
+        "creationDate": 1765000000000,
+        "requests": [
+            {"modelId": "gpt-4o", "usage": {"inputTokens": 100}},
+            {"modelId": "gpt-4o", "usage": {"inputTokens": 200}}
+        ]
+    }"#;
+    let parsed = parse_session_document(doc);
+    assert_eq!(parsed.lines.len(), 2);
+
+    let tmp = temp_dir("isolated");
+    std::fs::write(
+        tmp.join("f1.json"),
+        r#"{"requestId":"r1","usage":{"inputTokens":10}}"#,
+    )
+    .expect("w1");
+    std::fs::write(
+        tmp.join("f2.json"),
+        r#"{"requestId":"r1","usage":{"inputTokens":20}}"#,
+    )
+    .expect("w2");
+    let merged = read_root(&tmp).into_iter().next().unwrap().expect("ok");
+    let _ = std::fs::remove_dir_all(&tmp);
+    assert_eq!(merged.lines.len(), 2);
+}
