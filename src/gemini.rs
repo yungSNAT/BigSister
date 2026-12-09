@@ -44,7 +44,7 @@ pub enum Rewrite {
     /// A Cursor project transcript file, indexed in a first pass ([`crate::cursor`]).
     Cursor(crate::cursor::Cursor),
     /// A Copilot CLI session file, indexed in a first pass ([`crate::copilot_cli`]).
-    CopilotCli(crate::copilot_cli::CopilotCli),
+    CopilotCli(Box<crate::copilot_cli::CopilotCli>),
     /// An OTLP/JSON trace file ([`crate::otlp`]).
     Otlp(crate::otlp::Otlp),
 }

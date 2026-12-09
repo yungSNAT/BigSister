@@ -59,7 +59,7 @@ fn open_for_agent(
             .map(|(r, index)| (r, Some(Rewrite::Cursor(index))))
             .map_err(OpenError::Unreadable),
         Agent::CopilotCli => indexed(reader, path, crate::copilot_cli::CopilotCli::index)
-            .map(|(r, index)| (r, Some(Rewrite::CopilotCli(index))))
+            .map(|(r, index)| (r, Some(Rewrite::CopilotCli(Box::new(index)))))
             .map_err(OpenError::Unreadable),
         Agent::Qwen => Ok((reader, Some(Rewrite::Qwen))),
         Agent::Otlp if path.extension().is_some_and(|x| x == "json") => Ok((

@@ -1,14 +1,16 @@
 //! Read-only GitHub Copilot CLI JSONL transcript adapter.
 //!
 //! Rewrites Copilot CLI event logs into Claude-compatible assistant/tool
-//! records for BigSister's detectors using order-independent two-pass
+//! records for BigSister's detectors using O(N) order-independent two-pass
 //! reconciliation:
-//! - Per-call records are merged by `(session, call_id)` and emitted once.
-//! - Turn-scoped cumulative snapshots reconcile to their high-water max and
-//!   emit only the residual above per-call usage in that `(session, turn)`.
-//! - Session-scoped cumulative snapshots reconcile to their high-water max and
-//!   emit only the residual above all per-call + turn-residual usage in that
-//!   session (preventing double-counting regardless of record ordering).
+//! - Genuine call IDs and synthetic line IDs live in disjoint namespaces.
+//! - Call-to-turn associations are preserved across both per-call and
+//!   cumulative records regardless of ordering.
+//! - Per-turn and per-session aggregates are precomputed once before emission
+//!   (O(N) total) and include overflowed per-call usage when `max_keys` is hit.
+//! - Turn cumulative snapshots emit only the residual above per-call usage in
+//!   that `(session, turn)`; session cumulative snapshots emit only the
+//!   residual above all per-call + turn-residual usage in that session.
 //! - Explicitly observed zero counters on cumulative-only scopes are preserved;
 //!   absent counters remain omitted, unknown models stay `"unknown"` (unpriced),
 //!   and prompts/text/tool arguments are never emitted.
@@ -21,6 +23,21 @@ use crate::cursor::{
     MAX_TRACKED_KEYS, MergedRecord, TokenCounts, extract_counts_from_obj, extract_model,
     extract_timestamp, extract_tool_uses, first_non_empty_str, parse_obj,
 };
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum CallKey {
+    Explicit(String),
+    Line(usize),
+}
+
+impl CallKey {
+    fn emitted_id(&self) -> String {
+        match self {
+            Self::Explicit(id) => format!("id:{id}"),
+            Self::Line(n) => format!("line:{n}"),
+        }
+    }
+}
 
 #[derive(Default)]
 struct CumBucket {
@@ -55,6 +72,12 @@ impl CumBucket {
     }
 }
 
+#[derive(Default)]
+struct Aggregates {
+    per_call_by_turn: HashMap<(String, String), TokenCounts>,
+    session_covered: HashMap<String, TokenCounts>,
+}
+
 fn max_opt(dst: &mut Option<u64>, src: Option<u64>) {
     if let Some(v) = src {
         *dst = Some(dst.map_or(v, |cur| cur.max(v)));
@@ -83,17 +106,18 @@ fn sub_opt(hw: Option<u64>, cov: Option<u64>, grew: &mut bool) -> Option<u64> {
     }
 }
 
-/// Two-pass Copilot CLI JSONL rewriter with order-independent reconciliation.
+/// Two-pass Copilot CLI JSONL rewriter with O(N) order-independent reconciliation.
 pub struct CopilotCli {
     indexed: usize,
     read: usize,
     max_keys: usize,
-    /// Merged per-call records keyed by `(session, call_id_or_line)`.
-    per_call: HashMap<(String, String), (Option<String>, MergedRecord)>,
-    /// Turn-scoped cumulative high-water buckets keyed by `(session, turn_id)`.
+    per_call: HashMap<(String, CallKey), (Option<String>, MergedRecord)>,
+    call_turn: HashMap<(String, String), String>,
+    overflow_session_pc: HashMap<String, TokenCounts>,
+    overflow_turn_pc: HashMap<(String, String), TokenCounts>,
     turn_cum: HashMap<(String, String), CumBucket>,
-    /// Session-scoped cumulative high-water buckets keyed by `session`.
     session_cum: HashMap<String, CumBucket>,
+    aggregates: Option<Aggregates>,
 }
 
 impl Default for CopilotCli {
@@ -103,8 +127,12 @@ impl Default for CopilotCli {
             read: 0,
             max_keys: MAX_TRACKED_KEYS,
             per_call: HashMap::new(),
+            call_turn: HashMap::new(),
+            overflow_session_pc: HashMap::new(),
+            overflow_turn_pc: HashMap::new(),
             turn_cum: HashMap::new(),
             session_cum: HashMap::new(),
+            aggregates: None,
         }
     }
 }
@@ -127,36 +155,81 @@ impl CopilotCli {
         };
         let session = extract_session(&v).to_owned();
         let turn = extract_turn(&v).map(str::to_owned);
+        let explicit_id = extract_call_id(&v).map(str::to_owned);
+        if let (Some(cid), Some(t)) = (&explicit_id, &turn) {
+            let ck = (session.clone(), cid.clone());
+            if self.call_turn.contains_key(&ck) || self.call_turn.len() < self.max_keys {
+                self.call_turn.entry(ck).or_insert_with(|| t.clone());
+            }
+        }
         let model = extract_model(&v);
         let ts = extract_timestamp(&v);
         let tools = extract_tool_uses(&v, n, "copilot");
         if let Some((snap, true)) = extract_usage_snapshot(&v) {
-            if let Some(t) = turn {
-                let key = (session, t);
-                if self.turn_cum.contains_key(&key) || self.turn_cum.len() < self.max_keys {
-                    self.turn_cum
-                        .entry(key)
-                        .or_default()
-                        .observe(n, model, ts, snap, tools);
-                }
-            } else if self.session_cum.contains_key(&session)
-                || self.session_cum.len() < self.max_keys
-            {
-                self.session_cum
-                    .entry(session)
+            self.index_cumulative(n, session, turn, model, ts, snap, tools);
+            return;
+        }
+        self.index_per_call(n, session, turn, explicit_id, model, ts, &v, tools);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn index_cumulative(
+        &mut self,
+        n: usize,
+        session: String,
+        turn: Option<String>,
+        model: &str,
+        ts: Value,
+        snap: TokenCounts,
+        tools: Vec<Value>,
+    ) {
+        if let Some(t) = turn {
+            let key = (session, t);
+            if self.turn_cum.contains_key(&key) || self.turn_cum.len() < self.max_keys {
+                self.turn_cum
+                    .entry(key)
                     .or_default()
                     .observe(n, model, ts, snap, tools);
             }
-            return;
+        } else if self.session_cum.contains_key(&session) || self.session_cum.len() < self.max_keys
+        {
+            self.session_cum
+                .entry(session)
+                .or_default()
+                .observe(n, model, ts, snap, tools);
         }
-        let id = extract_call_id(&v)
-            .map(str::to_owned)
-            .unwrap_or_else(|| format!("copilot-cli-{n}"));
-        let key = (session, id);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn index_per_call(
+        &mut self,
+        n: usize,
+        session: String,
+        turn: Option<String>,
+        explicit_id: Option<String>,
+        model: &str,
+        ts: Value,
+        v: &Value,
+        tools: Vec<Value>,
+    ) {
+        let usage = extract_usage_snapshot(v).map(|(c, _)| c);
+        let call_key = explicit_id.map_or(CallKey::Line(n), CallKey::Explicit);
+        let key = (session.clone(), call_key);
         if !self.per_call.contains_key(&key) && self.per_call.len() >= self.max_keys {
+            if let Some(u) = usage {
+                self.overflow_session_pc
+                    .entry(session.clone())
+                    .or_default()
+                    .saturating_add_assign(u);
+                if let Some(t) = turn {
+                    self.overflow_turn_pc
+                        .entry((session, t))
+                        .or_default()
+                        .saturating_add_assign(u);
+                }
+            }
             return;
         }
-        let usage = extract_usage_snapshot(&v).map(|(c, _)| c);
         let entry = self
             .per_call
             .entry(key)
@@ -167,8 +240,61 @@ impl CopilotCli {
         entry.1.update(n, model, ts, usage, tools);
     }
 
+    fn ensure_aggregates(&mut self) {
+        if self.aggregates.is_some() {
+            return;
+        }
+        let mut agg = Aggregates::default();
+        for ((s, ck), (t_opt, rec)) in &self.per_call {
+            agg.session_covered
+                .entry(s.clone())
+                .or_default()
+                .saturating_add_assign(rec.usage);
+            let resolved_turn = t_opt.as_deref().or_else(|| match ck {
+                CallKey::Explicit(cid) => self
+                    .call_turn
+                    .get(&(s.clone(), cid.clone()))
+                    .map(String::as_str),
+                CallKey::Line(_) => None,
+            });
+            if let Some(t) = resolved_turn {
+                agg.per_call_by_turn
+                    .entry((s.clone(), t.to_owned()))
+                    .or_default()
+                    .saturating_add_assign(rec.usage);
+            }
+        }
+        for (s, u) in &self.overflow_session_pc {
+            agg.session_covered
+                .entry(s.clone())
+                .or_default()
+                .saturating_add_assign(*u);
+        }
+        for (k, u) in &self.overflow_turn_pc {
+            agg.per_call_by_turn
+                .entry(k.clone())
+                .or_default()
+                .saturating_add_assign(*u);
+        }
+        for ((s, turn), b) in &self.turn_cum {
+            let turn_pc = agg
+                .per_call_by_turn
+                .get(&(s.clone(), turn.clone()))
+                .copied()
+                .unwrap_or_default();
+            if let Some(excess) = sub_counts(b.high_water, turn_pc, false) {
+                agg.session_covered
+                    .entry(s.clone())
+                    .or_default()
+                    .saturating_add_assign(excess);
+            }
+        }
+        self.aggregates = Some(agg);
+    }
+
     /// Rewrites the file's next line into Claude-compatible records.
     pub fn read(&mut self, line: &str, out: &mut Vec<String>) -> u64 {
+        self.ensure_aggregates();
         let n = self.read;
         self.read += 1;
         if n >= self.indexed || line.trim().is_empty() {
@@ -178,14 +304,14 @@ impl CopilotCli {
             return 1;
         };
         let session = extract_session(&v);
-        if extract_usage_snapshot(&v).is_some_and(|(_, is_cum)| is_cum) {
-            self.emit_cumulative(&v, n, session, out);
+        if let Some((snap, true)) = extract_usage_snapshot(&v) {
+            self.emit_cumulative(&v, n, session, snap, out);
             return 0;
         }
-        let id = extract_call_id(&v)
-            .map(str::to_owned)
-            .unwrap_or_else(|| format!("copilot-cli-{n}"));
-        let key = (session.to_owned(), id.clone());
+        let call_key = extract_call_id(&v)
+            .map(|s| CallKey::Explicit(s.to_owned()))
+            .unwrap_or(CallKey::Line(n));
+        let key = (session.to_owned(), call_key.clone());
         if let Some((_, rec)) = self.per_call.get(&key) {
             if rec.last_line == n {
                 let mut cloned = MergedRecord::default();
@@ -196,7 +322,7 @@ impl CopilotCli {
                     Some(rec.usage),
                     rec.tool_uses.clone(),
                 );
-                cloned.emit(id, session, out);
+                cloned.emit(call_key.emitted_id(), session, out);
             }
             return 0;
         }
@@ -209,61 +335,63 @@ impl CopilotCli {
             usage,
             extract_tool_uses(&v, n, "copilot"),
         );
-        single.emit(id, session, out);
+        single.emit(call_key.emitted_id(), session, out);
         0
     }
 
-    fn emit_cumulative(&mut self, v: &Value, n: usize, session: &str, out: &mut Vec<String>) {
+    fn emit_cumulative(
+        &self,
+        v: &Value,
+        n: usize,
+        session: &str,
+        snap: TokenCounts,
+        out: &mut Vec<String>,
+    ) {
+        let agg = self.aggregates.as_ref().expect("prepared");
         if let Some(turn) = extract_turn(v) {
             let key = (session.to_owned(), turn.to_owned());
-            if self.turn_cum.get(&key).is_some_and(|b| b.last_line == n) {
-                let covered = self.per_call_sum_for(session, Some(turn));
-                let b = self.turn_cum.get(&key).expect("checked");
-                let delta = sub_counts(b.high_water, covered, covered.is_empty());
-                emit_bucket(
-                    b,
+            let covered = agg.per_call_by_turn.get(&key).copied().unwrap_or_default();
+            if let Some(b) = self.turn_cum.get(&key) {
+                if b.last_line == n {
+                    let delta = sub_counts(b.high_water, covered, covered.is_empty());
+                    emit_bucket(b, n, format!("turn:{turn}:{n}"), session, delta, out);
+                }
+            } else {
+                let delta = sub_counts(snap, covered, covered.is_empty());
+                let mut rec = MergedRecord::default();
+                rec.update(
                     n,
-                    format!("copilot-turn-{turn}-{n}"),
-                    session,
+                    extract_model(v),
+                    extract_timestamp(v),
                     delta,
-                    out,
+                    extract_tool_uses(v, n, "copilot"),
                 );
+                rec.emit(format!("turn-ovf:{turn}:{n}"), session, out);
             }
             return;
         }
-        if self
-            .session_cum
+        let covered = agg
+            .session_covered
             .get(session)
-            .is_some_and(|b| b.last_line == n)
-        {
-            let covered = self.session_covered_total(session);
-            let b = self.session_cum.get(session).expect("checked");
-            let delta = sub_counts(b.high_water, covered, covered.is_empty());
-            emit_bucket(b, n, format!("copilot-session-{n}"), session, delta, out);
-        }
-    }
-
-    fn per_call_sum_for(&self, session: &str, turn: Option<&str>) -> TokenCounts {
-        let mut total = TokenCounts::default();
-        for ((s, _), (t, rec)) in &self.per_call {
-            if s == session && (turn.is_none() || t.as_deref() == turn) {
-                total.saturating_add_assign(rec.usage);
+            .copied()
+            .unwrap_or_default();
+        if let Some(b) = self.session_cum.get(session) {
+            if b.last_line == n {
+                let delta = sub_counts(b.high_water, covered, covered.is_empty());
+                emit_bucket(b, n, format!("session:{n}"), session, delta, out);
             }
+        } else {
+            let delta = sub_counts(snap, covered, covered.is_empty());
+            let mut rec = MergedRecord::default();
+            rec.update(
+                n,
+                extract_model(v),
+                extract_timestamp(v),
+                delta,
+                extract_tool_uses(v, n, "copilot"),
+            );
+            rec.emit(format!("session-ovf:{n}"), session, out);
         }
-        total
-    }
-
-    fn session_covered_total(&self, session: &str) -> TokenCounts {
-        let mut total = self.per_call_sum_for(session, None);
-        for ((s, turn), b) in &self.turn_cum {
-            if s == session {
-                let turn_pc = self.per_call_sum_for(session, Some(turn));
-                if let Some(excess) = sub_counts(b.high_water, turn_pc, false) {
-                    total.saturating_add_assign(excess);
-                }
-            }
-        }
-        total
     }
 }
 
@@ -329,85 +457,5 @@ fn extract_usage_snapshot(v: &Value) -> Option<(TokenCounts, bool)> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    fn sum_input(out: &[String], session: &str) -> u64 {
-        out.iter()
-            .filter_map(|s| serde_json::from_str::<Value>(s).ok())
-            .filter(|v| v["sessionId"] == session)
-            .map(|v| v["message"]["usage"]["input_tokens"].as_u64().unwrap_or(0))
-            .sum()
-    }
-
-    #[test]
-    fn order_independent_mixed_mode_turn_session_overlap_and_non_monotonic_reconcile() {
-        let lines = [
-            // Cumulative BEFORE per-call in s1: 300 cum + (100 + 200 per-call) = 300 (NOT 600).
-            r#"{"sessionId":"s1","timestamp":"2026-12-05T00:00:01Z","model":"gpt-5","cumulativeUsage":{"inputTokens":300,"outputTokens":0}}"#,
-            r#"{"callId":"c1","sessionId":"s1","timestamp":"2026-12-05T00:00:02Z","model":"gpt-5","usage":{"inputTokens":100,"outputTokens":0}}"#,
-            r#"{"callId":"c2","sessionId":"s1","timestamp":"2026-12-05T00:00:03Z","model":"gpt-5","usage":{"inputTokens":200,"outputTokens":0}}"#,
-            // Turn + session overlap in s2: per-call 100 + turn cum 150 + session cum 200 = 200.
-            r#"{"callId":"tc1","sessionId":"s2","turnId":"t1","usage":{"inputTokens":100}}"#,
-            r#"{"sessionId":"s2","turnId":"t1","totalUsage":{"inputTokens":150}}"#,
-            r#"{"sessionId":"s2","cumulativeUsage":{"inputTokens":200}}"#,
-            // Non-monotonic same callId in s3: 1k -> 5k -> 3k = 5,000.
-            r#"{"callId":"r1","sessionId":"s3","cumulativeUsage":{"inputTokens":1000}}"#,
-            r#"{"callId":"r1","sessionId":"s3","cumulativeUsage":{"inputTokens":5000}}"#,
-            r#"{"callId":"r1","sessionId":"s3","cumulativeUsage":{"inputTokens":3000}}"#,
-            "bad-json",
-            "",
-        ];
-        let mut c = CopilotCli::default();
-        for l in lines {
-            c.index(l);
-        }
-        let mut out = Vec::new();
-        let bad: u64 = lines.iter().map(|l| c.read(l, &mut out)).sum();
-        assert_eq!(bad, 1);
-        assert_eq!(sum_input(&out, "s1"), 300);
-        assert_eq!(sum_input(&out, "s2"), 200);
-        assert_eq!(sum_input(&out, "s3"), 5000);
-    }
-
-    #[test]
-    fn explicit_zero_cumulative_nested_payload_dedup_and_max_keys_cap_work() {
-        let lines = [
-            r#"{"sessionId":"z","cumulativeUsage":{"inputTokens":0,"outputTokens":0}}"#,
-            r#"{"callId":"dup","usage":{"inputTokens":10}}"#,
-            r#"{"callId":"dup","turnId":"t9","status":"finished"}"#,
-            r#"{"data":{"usage":{"inputTokens":15}}}"#,
-            r#"{"usage":{}}"#,
-        ];
-        let mut c = CopilotCli::default();
-        for l in lines {
-            c.index(l);
-        }
-        let mut out = Vec::new();
-        for l in lines {
-            assert_eq!(c.read(l, &mut out), 0);
-        }
-        let z = out
-            .iter()
-            .find(|s| s.contains("\"sessionId\":\"z\""))
-            .expect("zero record emitted");
-        let zv: Value = serde_json::from_str(z).expect("json");
-        assert_eq!(zv["message"]["usage"]["input_tokens"], json!(0));
-        assert_eq!(sum_input(&out, "copilot-cli-session"), 25);
-
-        let mut capped = CopilotCli::with_max_keys(1);
-        let cap_lines = [
-            r#"{"sessionId":"a","callId":"c1","usage":{"inputTokens":5}}"#,
-            r#"{"sessionId":"a","callId":"c2","usage":{"inputTokens":6}}"#,
-        ];
-        for l in cap_lines {
-            capped.index(l);
-        }
-        let mut cap_out = Vec::new();
-        for l in cap_lines {
-            assert_eq!(capped.read(l, &mut cap_out), 0);
-        }
-        assert_eq!(cap_out.len(), 2);
-    }
-}
+#[path = "copilot_cli_tests.rs"]
+mod tests;
