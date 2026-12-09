@@ -248,6 +248,7 @@ mod tests {
                 .contains("16-byte")
         );
         let _ = std::fs::remove_dir_all(&dir);
+        assert!(sidecar_len(Path::new("bad\0name"), "-wal").is_err());
         assert!(!holds_reader(FlakyReader(0), b"abc"));
     }
 
