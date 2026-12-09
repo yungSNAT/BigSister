@@ -151,6 +151,8 @@ impl Detector for Tools {
             Agent::Antigravity,
             Agent::AntigravityCli,
             Agent::Cline,
+            Agent::Cursor,
+            Agent::CopilotCli,
             Agent::Otlp,
         ]
     }

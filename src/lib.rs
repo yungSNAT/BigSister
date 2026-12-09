@@ -3,6 +3,8 @@
 pub mod antigravity;
 pub mod cli;
 pub mod cline;
+pub mod copilot_cli;
+pub mod cursor;
 pub mod detectors;
 pub mod diff;
 pub mod gemini;
@@ -359,6 +361,8 @@ pub(crate) fn allows_agent(cli: &Cli, agent: Agent) -> bool {
         AgentChoice::AntigravityDesktop => agent == Agent::Antigravity,
         AgentChoice::AntigravityCli => agent == Agent::AntigravityCli,
         AgentChoice::Cline => agent == Agent::Cline,
+        AgentChoice::Cursor => agent == Agent::Cursor,
+        AgentChoice::CopilotCli => agent == Agent::CopilotCli,
         AgentChoice::Otlp => agent == Agent::Otlp,
     }
 }
@@ -376,12 +380,14 @@ pub(crate) fn single_agent(cli: &Cli) -> Option<Agent> {
         AgentChoice::AntigravityDesktop => Some(Agent::Antigravity),
         AgentChoice::AntigravityCli => Some(Agent::AntigravityCli),
         AgentChoice::Cline => Some(Agent::Cline),
+        AgentChoice::Cursor => Some(Agent::Cursor),
+        AgentChoice::CopilotCli => Some(Agent::CopilotCli),
         AgentChoice::Otlp => Some(Agent::Otlp),
     }
 }
 
 /// Each agent, the folders its option gives and its usual folder under the home folder.
-fn candidates(cli: &Cli) -> [(Agent, &[PathBuf], &'static str); 10] {
+fn candidates(cli: &Cli) -> [(Agent, &[PathBuf], &'static str); 12] {
     [
         (Agent::Claude, &cli.claude_root, ".claude/projects"),
         (Agent::Codex, &cli.codex_root, ".codex/sessions"),
@@ -400,6 +406,12 @@ fn candidates(cli: &Cli) -> [(Agent, &[PathBuf], &'static str); 10] {
             ".gemini/antigravity-cli/brain",
         ),
         (Agent::Cline, &cli.cline_root, ".cline/data/sessions"),
+        (Agent::Cursor, &cli.cursor_root, ".cursor/projects"),
+        (
+            Agent::CopilotCli,
+            &cli.copilot_cli_root,
+            ".copilot/session-state",
+        ),
         (Agent::Otlp, &cli.otlp_root, ""),
     ]
 }
@@ -686,6 +698,8 @@ mod codex_archive_tests {
             (AgentChoice::AntigravityDesktop, Some(Agent::Antigravity)),
             (AgentChoice::AntigravityCli, Some(Agent::AntigravityCli)),
             (AgentChoice::Cline, Some(Agent::Cline)),
+            (AgentChoice::Cursor, Some(Agent::Cursor)),
+            (AgentChoice::CopilotCli, Some(Agent::CopilotCli)),
             (AgentChoice::Otlp, Some(Agent::Otlp)),
         ];
         for (choice, expected) in cases {

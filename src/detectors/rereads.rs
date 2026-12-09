@@ -134,6 +134,8 @@ impl Detector for Rereads {
             | Agent::Antigravity
             | Agent::AntigravityCli
             | Agent::Cline
+            | Agent::Cursor
+            | Agent::CopilotCli
             | Agent::Otlp => {
                 line.contains("\"compact_boundary\"")
                     || line.contains("\"tool_use\"")
@@ -207,6 +209,8 @@ impl Detector for Rereads {
             | Agent::Antigravity
             | Agent::AntigravityCli
             | Agent::Cline
+            | Agent::Cursor
+            | Agent::CopilotCli
             | Agent::Otlp => {
                 self.health.on_assistant(s, r);
                 for b in tool_uses(r) {

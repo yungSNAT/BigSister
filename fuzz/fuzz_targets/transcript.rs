@@ -48,6 +48,8 @@ fn diff_cli(before: String, after: String, json: bool, csv: bool) -> Cli {
         antigravity_root: Vec::new(),
         antigravity_cli_root: Vec::new(),
         cline_root: Vec::new(),
+        cursor_root: Vec::new(),
+        copilot_cli_root: Vec::new(),
         otlp_root: Vec::new(),
         json,
         csv,

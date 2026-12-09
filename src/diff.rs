@@ -270,6 +270,8 @@ fn dir_roots(cli: &Cli, path: &Path) -> Vec<(Agent, PathBuf)> {
         (Agent::Antigravity, "antigravity-desktop"),
         (Agent::AntigravityCli, "antigravity-cli"),
         (Agent::Cline, "cline"),
+        (Agent::Cursor, "cursor"),
+        (Agent::CopilotCli, "copilot-cli"),
         (Agent::Otlp, "otlp"),
     ];
     let found: Vec<(Agent, PathBuf)> = subdirs

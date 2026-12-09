@@ -228,7 +228,7 @@ impl Detector for Models {
     }
 
     fn agents(&self) -> &'static [Agent] {
-        &[Agent::Claude, Agent::Otlp]
+        &[Agent::Claude, Agent::Cursor, Agent::CopilotCli, Agent::Otlp]
     }
 
     fn wants(&self, s: &Session, line: &str) -> bool {
