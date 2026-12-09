@@ -105,6 +105,14 @@ fn fork_prefix_establishes_baseline_without_counting_inherited_usage() {
             inherited_fork_prefix: true,
         },
         CodexUsageEvent {
+            execution_id: Some("exec-parent-last".into()),
+            model: Some("gpt-5".into()),
+            cumulative: None,
+            last: Some(c(20, 0, 5, 0)),
+            fresh_origin: false,
+            inherited_fork_prefix: true,
+        },
+        CodexUsageEvent {
             execution_id: Some("exec-child".into()),
             model: Some("gpt-5".into()),
             cumulative: Some(c(600, 120, 70, 15)),
