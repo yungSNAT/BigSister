@@ -115,7 +115,11 @@ impl Prices {
     /// timestamp. Models with `effective_schedules` select the latest schedule whose
     /// inclusive `effective_from` instant is at or before a trustworthy execution
     /// timestamp, returning `None` when the timestamp is missing, inferred
-    /// (`FileMtime`/`Unknown`) or precedes the earliest known schedule.
+    /// (`FileMtime`/`Unknown`) or precedes the earliest known schedule. Even when a
+    /// model also carries an undated `input_cost_per_token` for legacy undated callers
+    /// ([`Prices::usd_per_mtok`] / [`Prices::base_usd_per_mtok`]), `usd_per_mtok_at`
+    /// never falls back to it so historical usage is never silently priced at
+    /// contemporary rates.
     #[must_use]
     pub fn usd_per_mtok_at(
         &self,
@@ -328,16 +332,16 @@ impl<'de> Visitor<'de> for Models {
 /// What reading a JSON value found: whether it is an object, the first key repeated in an
 /// object within it, and, for an entry, its price fields as the file writes them.
 #[derive(Default)]
-struct Entry<'a> {
+pub(super) struct Entry<'a> {
     object: bool,
-    repeated: Option<String>,
+    pub(super) repeated: Option<String>,
     prices: BTreeMap<String, &'a RawValue>,
     effective_schedules: Option<&'a RawValue>,
 }
 
 /// Reads a JSON value into an [`Entry`]; with `true`, a model's entry, whose price fields
 /// are kept, not read.
-struct Reader(bool);
+pub(super) struct Reader(pub(super) bool);
 
 impl<'de> DeserializeSeed<'de> for Reader {
     type Value = Entry<'de>;

@@ -14,7 +14,7 @@ use serde_json::value::RawValue;
 
 use crate::detectors::codex_usage::TimestampProvenance;
 
-use super::{BASE, parse_usd_mtok, thousands, tier};
+use super::{BASE, Reader, parse_usd_mtok, thousands, tier};
 
 /// One effective-dated price schedule for a model.
 #[derive(Debug, PartialEq)]
@@ -123,11 +123,41 @@ impl<'de> Visitor<'de> for ScheduleObj {
             } else if key == BASE || tier(&key).is_some() {
                 out.prices.insert(key, map.next_value()?);
             } else {
-                let _ignored: &RawValue = map.next_value()?;
+                let inner = map.next_value_seed(Reader(false))?;
+                out.repeated = out.repeated.or(inner.repeated);
             }
         }
         Ok(out)
     }
+}
+
+fn is_strict_rfc3339(s: &str) -> bool {
+    let b = s.as_bytes();
+    if b.len() < 20
+        || b[4] != b'-'
+        || b[7] != b'-'
+        || !matches!(b[10], b'T' | b't')
+        || b[13] != b':'
+        || b[16] != b':'
+        || ![0, 1, 2, 3, 5, 6, 8, 9, 11, 12, 14, 15, 17, 18]
+            .into_iter()
+            .all(|i| b[i].is_ascii_digit())
+    {
+        return false;
+    }
+    let mut rest = &b[19..];
+    if rest.first() == Some(&b'.') {
+        let frac_len = rest[1..].iter().take_while(|c| c.is_ascii_digit()).count();
+        if frac_len == 0 {
+            return false;
+        }
+        rest = &rest[1 + frac_len..];
+    }
+    matches!(rest, [b'Z' | b'z'])
+        || (rest.len() == 6
+            && matches!(rest[0], b'+' | b'-')
+            && rest[3] == b':'
+            && [1, 2, 4, 5].into_iter().all(|i| rest[i].is_ascii_digit()))
 }
 
 fn parse_one_schedule(
@@ -145,6 +175,11 @@ fn parse_one_schedule(
         .ok_or_else(|| format!("{label}: missing effective_from"))?;
     let ts_str: String = serde_json::from_str(raw_ts.get())
         .map_err(|_| format!("{label}: effective_from must be an RFC 3339 string"))?;
+    if !is_strict_rfc3339(&ts_str) {
+        return Err(format!(
+            "{label}: invalid RFC 3339 effective_from '{ts_str}'"
+        ));
+    }
     let effective_from: Timestamp = ts_str
         .parse()
         .map_err(|_| format!("{label}: invalid RFC 3339 effective_from '{ts_str}'"))?;

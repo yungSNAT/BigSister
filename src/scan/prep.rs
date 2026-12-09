@@ -259,13 +259,7 @@ impl<'a> Prep<'a> {
             .ends_with('}')
             .then(|| serde_json::from_str::<Value>(line).ok())
             .flatten();
-        let reply = claude_model.map(|model| {
-            self.opts.prices.usd_per_mtok(model, || {
-                parsed
-                    .as_ref()
-                    .and_then(crate::detectors::startup::input_tokens)
-            })
-        });
+        let reply = claude_model.map(|model| self.claude_reply_price(model, line, parsed.as_ref()));
         let raw = if check_mask != 0 || (exact_mask == 0 && reply.is_none()) {
             let start = self.raw_buf.len();
             self.raw_buf.push_str(line);
@@ -283,6 +277,18 @@ impl<'a> Prep<'a> {
             parsed,
         }));
         self.event_count += 1;
+    }
+
+    fn claude_reply_price(&self, model: &str, line: &str, parsed: Option<&Value>) -> Option<f64> {
+        let ts = super::feed::raw_timestamp(line);
+        let provenance = if ts.is_some() {
+            crate::detectors::codex_usage::TimestampProvenance::Event
+        } else {
+            crate::detectors::codex_usage::TimestampProvenance::Unknown
+        };
+        self.opts.prices.usd_per_mtok_at(model, ts, provenance, || {
+            parsed.and_then(crate::detectors::startup::input_tokens)
+        })
     }
 }
 

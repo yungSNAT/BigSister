@@ -239,41 +239,72 @@ fn checked(bytes: &[u8]) -> Result<HashMap<String, Price>, String> {
     let text = std::str::from_utf8(bytes).map_err(|_| "not UTF-8 text".to_owned())?;
     let bundled = Prices::bundled().models;
     let mut models = parse(text, |model| !bundled.contains_key(model))?;
+    let valid_rate = |usd: f64| usd > 0.0 && usd <= MOST_USD_PER_MTOK;
     models.retain(|_, p| {
-        p.usd_per_mtok.is_some()
-            && p.usd_per_mtok
-                .into_iter()
-                .chain(p.above.iter().map(|&(_, usd)| usd))
-                .all(|usd| usd > 0.0 && usd <= MOST_USD_PER_MTOK)
+        p.usd_per_mtok
+            .into_iter()
+            .chain(p.above.iter().map(|&(_, usd)| usd))
+            .chain(p.effective.iter().flat_map(|s| {
+                std::iter::once(s.usd_per_mtok).chain(s.above.iter().map(|&(_, usd)| usd))
+            }))
+            .all(valid_rate)
     });
-    let tiers = |p: &Price| p.above.iter().map(|&(most, _)| most).collect::<Vec<_>>();
     for (model, bundled) in bundled {
         let got = models
             .get(&model)
             .ok_or_else(|| format!("{model}, a bundled model, has no usable price"))?;
-        if tiers(got) != tiers(&bundled) {
-            return Err(format!(
-                "{model} has prompt-size tiers above {:?} tokens, not the bundled {:?}",
-                tiers(got),
-                tiers(&bundled)
-            ));
-        }
-        let base = bundled
-            .usd_per_mtok
-            .zip(got.usd_per_mtok)
-            .map(|(want, usd)| (String::new(), want, usd));
-        let above = bundled.above.iter().zip(&got.above);
-        let above =
-            above.map(|(&(most, want), &(_, usd))| (format!(" above {most} tokens"), want, usd));
-        for (prompt, want, usd) in base.into_iter().chain(above) {
-            if usd < want / 10.0 || usd > want * 10.0 {
-                return Err(format!(
-                    "{model} is priced{prompt} at US${usd} per million tokens, over 10 times off the bundled US${want}"
-                ));
-            }
-        }
+        check_bundled_model(&model, &bundled, got)?;
     }
     Ok(models)
+}
+
+fn check_bundled_model(model: &str, bundled: &Price, got: &Price) -> Result<(), String> {
+    let tiers = |p: &Price| p.above.iter().map(|&(most, _)| most).collect::<Vec<_>>();
+    let Some(got_base) = got.usd_per_mtok else {
+        return Err(format!("{model}, a bundled model, has no usable price"));
+    };
+    if tiers(got) != tiers(bundled) {
+        return Err(format!(
+            "{model} has prompt-size tiers above {:?} tokens, not the bundled {:?}",
+            tiers(got),
+            tiers(bundled)
+        ));
+    }
+    let want_base = bundled.usd_per_mtok.unwrap_or(0.0);
+    let base = std::iter::once((String::new(), want_base, got_base));
+    let above = bundled
+        .above
+        .iter()
+        .zip(&got.above)
+        .map(|(&(most, want), &(_, usd))| (format!(" above {most} tokens"), want, usd));
+    let dated = got.effective.iter().flat_map(|s| {
+        let sched_base = std::iter::once((
+            format!(" effective {}", s.effective_from),
+            want_base,
+            s.usd_per_mtok,
+        ));
+        let sched_above = s.above.iter().map(|&(most, usd)| {
+            let want = bundled
+                .above
+                .iter()
+                .find_map(|&(b_most, b_want)| (b_most == most).then_some(b_want))
+                .unwrap_or(want_base);
+            (
+                format!(" effective {} above {most} tokens", s.effective_from),
+                want,
+                usd,
+            )
+        });
+        sched_base.chain(sched_above)
+    });
+    for (prompt, want, usd) in base.chain(above).chain(dated) {
+        if usd < want / 10.0 || usd > want * 10.0 {
+            return Err(format!(
+                "{model} is priced{prompt} at US${usd} per million tokens, over 10 times off the bundled US${want}"
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// The price file `bytes`, whose checked prices are `models`, cut to the entries of those
@@ -287,9 +318,29 @@ fn only_prices(bytes: &[u8], models: &HashMap<String, Price>) -> Vec<u8> {
         .map(|model| {
             let entry: BTreeMap<String, Box<RawValue>> =
                 serde_json::from_str(written[model].get()).expect("a priced entry is an object");
-            let fields = entry
-                .into_iter()
-                .filter(|(f, _)| f == BASE || tier(f).is_some());
+            let fields = entry.into_iter().filter_map(|(f, v)| {
+                if f == BASE || tier(&f).is_some() {
+                    Some((f, v))
+                } else if f == "effective_schedules" {
+                    let raw_list: Vec<BTreeMap<String, Box<RawValue>>> =
+                        serde_json::from_str(v.get()).expect("a checked schedule list");
+                    let pruned: Vec<BTreeMap<String, Box<RawValue>>> = raw_list
+                        .into_iter()
+                        .map(|sched| {
+                            sched
+                                .into_iter()
+                                .filter(|(k, _)| {
+                                    k == "effective_from" || k == BASE || tier(k).is_some()
+                                })
+                                .collect()
+                        })
+                        .collect();
+                    let json = serde_json::to_string(&pruned).expect("JSON text");
+                    Some((f, RawValue::from_string(json).expect("valid JSON")))
+                } else {
+                    None
+                }
+            });
             (model.as_str(), fields.collect())
         })
         .collect();
