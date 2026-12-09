@@ -126,6 +126,15 @@ fn mixed_cumulative_and_last_reconcile_without_double_counting_and_check_exec_co
     ]);
     assert_eq!(s.usage.total(), 150);
     assert_eq!(s.diagnostics, vec![CodexUsageDiagnostic::ConflictingModel]);
+
+    // Cumulative-only execution record followed by last-only and cumulative for same exec ID => 100.
+    let same_exec = account_codex_stream(&[
+        cum_ev(Some("e1"), "gpt-5", c(100, 0, 0, 0), None, true),
+        last_ev(Some("e1"), "gpt-5", c(100, 0, 0, 0)),
+        cum_ev(Some("e1"), "gpt-5", c(100, 0, 0, 0), None, false),
+    ]);
+    assert_eq!(same_exec.usage.total(), 100);
+    assert!(same_exec.diagnostics.is_empty());
 }
 
 fn fork_ev(
@@ -183,13 +192,29 @@ fn fork_prefix_tracks_latest_revision_and_validates_inherited_records() {
             false,
         ),
     ]);
-    assert_eq!(s.usage.total(), 120);
+    // Child cumulative 670 minus inherited (550 cumulative + 15 last-only) = 105.
+    assert_eq!(s.usage.total(), 105);
     assert_eq!(
         s.diagnostics,
         vec![
             CodexUsageDiagnostic::ImpossibleSubset,
             CodexUsageDiagnostic::ImpossibleSubset,
         ]
+    );
+}
+
+#[test]
+fn fork_prefix_reconciles_inherited_last_and_rejects_impossible_delta() {
+    let fork_reconcile = account_codex_stream(&[
+        fork_ev(None, Some("gpt-5"), Some(c(100, 0, 0, 0)), None),
+        fork_ev(None, Some("gpt-5"), Some(c(105, 10, 0, 0)), None),
+        fork_ev(Some("p-last"), Some("gpt-5"), None, Some(c(20, 0, 0, 0))),
+        cum_ev(Some("c1"), "gpt-5", c(150, 0, 0, 0), None, false),
+    ]);
+    assert_eq!(fork_reconcile.usage.total(), 30);
+    assert_eq!(
+        fork_reconcile.diagnostics,
+        vec![CodexUsageDiagnostic::ImpossibleSubset]
     );
 }
 
@@ -248,12 +273,15 @@ fn overflow_boundaries_saturate_and_emit_explicit_diagnostic() {
     let s2 = account_codex_stream(&[
         cum_ev(None, "gpt-5", c(u64::MAX, 0, 0, 0), None, true),
         last_ev(None, "gpt-5", c(1, 0, 0, 0)),
-        cum_ev(None, "gpt-5", c(u64::MAX, 0, 0, 0), None, false),
+        cum_ev(None, "gpt-5", c(10, 0, 0, 0), None, false),
+        cum_ev(None, "gpt-5", c(25, 0, 0, 0), None, false),
     ]);
     assert!(
         s2.diagnostics
             .contains(&CodexUsageDiagnostic::CounterOverflow)
     );
+    // Recovery after effective-baseline overflow re-baselines at 10 so 10->25 counts cleanly.
+    assert_eq!(s2.usage.total(), u64::MAX);
 }
 
 #[test]

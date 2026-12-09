@@ -242,35 +242,49 @@ impl<'a> StreamState<'a> {
         }
     }
 
-    fn commit_exec(&mut self, ev: &'a CodexUsageEvent, last: Option<CodexCounters>) {
+    fn commit_exec(&mut self, ev: &'a CodexUsageEvent, observed: Option<CodexCounters>) {
         if let Some(id) = ev.execution_id.as_deref() {
             let prev_last = self.seen_exec.get(id).and_then(|(_, l)| *l);
             self.seen_exec
-                .insert(id, (ev.model.as_deref(), last.or(prev_last)));
+                .insert(id, (ev.model.as_deref(), observed.or(prev_last)));
         }
     }
 
-    fn apply_fork_prefix(&mut self, ev: &'a CodexUsageEvent) {
-        if let Some(cum) = ev.cumulative
-            && cum.partition().is_err()
-        {
-            self.summary
-                .diagnostics
-                .push(CodexUsageDiagnostic::ImpossibleSubset);
-            return;
+    fn cumulative_baseline(
+        &mut self,
+        ev: &'a CodexUsageEvent,
+        cum: CodexCounters,
+        count_usage: bool,
+    ) -> Option<CodexCounters> {
+        match self.prev_cum {
+            None if !ev.fresh_origin || !count_usage => {
+                self.prev_cum = Some(cum);
+                self.pending_last = CodexCounters::default();
+                self.commit_exec(ev, ev.last);
+                None
+            }
+            None => Some(self.pending_last),
+            Some(prev) => match prev.checked_add(self.pending_last) {
+                Some(eff) => Some(eff),
+                None => {
+                    self.prev_cum = Some(cum);
+                    self.pending_last = CodexCounters::default();
+                    self.commit_exec(ev, ev.last);
+                    self.summary
+                        .diagnostics
+                        .push(CodexUsageDiagnostic::CounterOverflow);
+                    None
+                }
+            },
         }
-        if let Err(diag) = self.validate_optional_last(ev) {
-            self.summary.diagnostics.push(diag);
-            return;
-        }
-        if let Some(cum) = ev.cumulative {
-            self.prev_cum = Some(cum);
-            self.pending_last = CodexCounters::default();
-        }
-        self.commit_exec(ev, ev.last);
     }
 
-    fn apply_cumulative(&mut self, ev: &'a CodexUsageEvent, cum: CodexCounters) {
+    fn apply_cumulative_inner(
+        &mut self,
+        ev: &'a CodexUsageEvent,
+        cum: CodexCounters,
+        count_usage: bool,
+    ) {
         if cum.partition().is_err() {
             self.summary
                 .diagnostics
@@ -281,23 +295,8 @@ impl<'a> StreamState<'a> {
             self.summary.diagnostics.push(diag);
             return;
         }
-        let baseline = match self.prev_cum {
-            None if !ev.fresh_origin => {
-                self.prev_cum = Some(cum);
-                self.pending_last = CodexCounters::default();
-                self.commit_exec(ev, ev.last);
-                return;
-            }
-            None => self.pending_last,
-            Some(prev) => match prev.checked_add(self.pending_last) {
-                Some(eff) => eff,
-                None => {
-                    self.summary
-                        .diagnostics
-                        .push(CodexUsageDiagnostic::CounterOverflow);
-                    return;
-                }
-            },
+        let Some(baseline) = self.cumulative_baseline(ev, cum, count_usage) else {
+            return;
         };
         let Some(delta) = cum.checked_delta(baseline) else {
             self.prev_cum = Some(cum);
@@ -315,15 +314,31 @@ impl<'a> StreamState<'a> {
                 return;
             }
         };
+        let exec_obs = ev.last.or_else(|| {
+            let prev_exec = ev
+                .execution_id
+                .as_deref()
+                .and_then(|id| self.seen_exec.get(id).and_then(|(_, l)| *l));
+            Some(
+                prev_exec
+                    .and_then(|p| p.checked_add(delta))
+                    .unwrap_or(delta),
+            )
+        });
         self.prev_cum = Some(cum);
         self.pending_last = CodexCounters::default();
-        self.commit_exec(ev, ev.last);
-        if !delta.is_zero() {
+        self.commit_exec(ev, exec_obs);
+        if count_usage && !delta.is_zero() {
             self.record_usage(part);
         }
     }
 
-    fn apply_last(&mut self, ev: &'a CodexUsageEvent, last: CodexCounters) {
+    fn apply_last_inner(
+        &mut self,
+        ev: &'a CodexUsageEvent,
+        last: CodexCounters,
+        count_usage: bool,
+    ) {
         let (delta, part) = match self.validate_last(ev, last) {
             Ok(v) => v,
             Err(diag) => {
@@ -339,7 +354,7 @@ impl<'a> StreamState<'a> {
         };
         self.commit_exec(ev, Some(last));
         self.pending_last = next_pending;
-        if !delta.is_zero() {
+        if count_usage && !delta.is_zero() {
             self.record_usage(part);
         }
     }
@@ -355,12 +370,11 @@ impl<'a> StreamState<'a> {
 pub fn account_codex_stream(events: &[CodexUsageEvent]) -> CodexUsageSummary {
     let mut state = StreamState::new();
     for ev in events {
-        if ev.inherited_fork_prefix {
-            state.apply_fork_prefix(ev);
-        } else if let Some(cum) = ev.cumulative {
-            state.apply_cumulative(ev, cum);
+        let count_usage = !ev.inherited_fork_prefix;
+        if let Some(cum) = ev.cumulative {
+            state.apply_cumulative_inner(ev, cum, count_usage);
         } else if let Some(last) = ev.last {
-            state.apply_last(ev, last);
+            state.apply_last_inner(ev, last, count_usage);
         }
     }
     state.summary

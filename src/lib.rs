@@ -626,6 +626,12 @@ mod codex_archive_tests {
         let archive = dir.join(".codex/session-cleanup-archive");
         std::fs::create_dir_all(&archive).unwrap();
         std::fs::set_permissions(&archive, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::read_dir(&archive).is_ok() {
+            // Running with root/CAP_DAC_OVERRIDE privileges; chmod 0o000 does not deny access.
+            std::fs::set_permissions(&archive, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        }
 
         let mut roots = Vec::new();
         let mut skipped = Vec::new();
