@@ -353,4 +353,28 @@ mod tests {
         assert_eq!(read_back.len(), big.len());
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn bounded_snapshot_executes_progress_handler_on_multi_row_query() {
+        let dir = std::env::temp_dir().join(format!("bs-snap-prog-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let db = dir.join("rows.db");
+        let c = Connection::open(&db).expect("open");
+        c.execute_batch("CREATE TABLE t (x INTEGER);")
+            .expect("schema");
+        for i in 0..80 {
+            c.execute("INSERT INTO t VALUES (?1)", [i]).expect("insert");
+        }
+        drop(c);
+
+        let snap = open_snapshot(&db, &["t"], "Test", Some(MAX_SQLITE_BYTES)).expect("bounded");
+        let mut stmt = snap.prepare("SELECT x FROM t").expect("prepare");
+        let count = stmt
+            .query_map([], |r| r.get::<_, i64>(0))
+            .expect("query")
+            .count();
+        assert_eq!(count, 80);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
