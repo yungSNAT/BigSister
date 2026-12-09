@@ -1825,6 +1825,7 @@ fn codex_default_reads_archived_sessions_and_counts_compressed_files() {
         ("sessions/2026/11/08", "rollout-live.jsonl"),
         ("archived_sessions", "rollout-archived.jsonl"),
         ("archived_sessions", "rollout-packed.jsonl.zst"),
+        ("session-cleanup-archive", "rollout-cleanup.jsonl"),
     ] {
         let dir = home.join(".codex").join(dir);
         std::fs::create_dir_all(&dir).expect("folder");
@@ -1853,6 +1854,7 @@ fn codex_default_reads_archived_sessions_and_counts_compressed_files() {
         [
             ("sessions", &json!(1), &json!(0)),
             ("archived_sessions", &json!(1), &json!(1)),
+            ("session-cleanup-archive", &json!(1), &json!(0)),
         ]
     );
 }

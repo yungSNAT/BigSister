@@ -472,18 +472,28 @@ pub(crate) fn folder_problem(path: &std::path::Path) -> Option<&'static str> {
     }
 }
 
-/// Codex moves older sessions out of `sessions` into `archived_sessions`, so the
-/// default reads both. A missing archive folder is normal and needs no note.
+/// Codex moves older sessions out of `sessions` into `archived_sessions` and
+/// `session-cleanup-archive`, so the default reads all three. Missing archive
+/// folders are normal and need no note.
 fn add_codex_archive(home: &str, roots: &mut Vec<(Agent, PathBuf)>, skipped: &mut Vec<String>) {
-    let path = PathBuf::from(home).join(".codex/archived_sessions");
-    if !path.is_dir() {
-        return;
-    }
-    if std::fs::read_dir(&path).is_ok() {
-        roots.push((Agent::Codex, path));
-    } else {
-        let shown = report::display_path(&path.display().to_string(), Some(home));
-        skipped.push(format!("codex transcript folder unreadable: {shown}"));
+    for rel in [".codex/archived_sessions", ".codex/session-cleanup-archive"] {
+        let path = PathBuf::from(home).join(rel);
+        match std::fs::metadata(&path) {
+            Ok(meta) if meta.is_dir() => {
+                if std::fs::read_dir(&path).is_ok() {
+                    roots.push((Agent::Codex, path));
+                } else {
+                    let shown = report::display_path(&path.display().to_string(), Some(home));
+                    skipped.push(format!("codex transcript folder unreadable: {shown}"));
+                }
+            }
+            Ok(_) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => {
+                let shown = report::display_path(&path.display().to_string(), Some(home));
+                skipped.push(format!("codex transcript folder unreadable: {shown}"));
+            }
+        }
     }
 }
 
@@ -569,4 +579,71 @@ fn config_root(env_val: Option<&std::ffi::OsStr>, home: &str, fallback: &str) ->
         .map(PathBuf::from)
         .filter(|d| d.is_absolute())
         .unwrap_or_else(|| PathBuf::from(home).join(fallback))
+}
+
+#[cfg(test)]
+mod codex_archive_tests {
+    use super::*;
+
+    fn scratch_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "bigsister-codex-archive-{}-{tag}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn add_codex_archive_handles_absent_file_and_valid_dirs() {
+        let dir = scratch_dir("absent-valid");
+        let home = dir.to_str().unwrap();
+        let mut roots = Vec::new();
+        let mut skipped = Vec::new();
+        // Absent archive directories stay silent.
+        add_codex_archive(home, &mut roots, &mut skipped);
+        assert!(roots.is_empty());
+        assert!(skipped.is_empty());
+
+        // Non-directory entry at archive path is ignored silently; real dir is discovered.
+        std::fs::create_dir_all(dir.join(".codex/session-cleanup-archive")).unwrap();
+        std::fs::write(dir.join(".codex/archived_sessions"), b"not-a-dir").unwrap();
+        add_codex_archive(home, &mut roots, &mut skipped);
+        assert_eq!(roots.len(), 1);
+        assert!(roots[0].1.ends_with("session-cleanup-archive"));
+        assert!(skipped.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn add_codex_archive_reports_unreadable_directory_and_metadata_errors() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = scratch_dir("unreadable");
+        let home = dir.to_str().unwrap();
+        let archive = dir.join(".codex/session-cleanup-archive");
+        std::fs::create_dir_all(&archive).unwrap();
+        std::fs::set_permissions(&archive, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let archive_denied = std::fs::read_dir(&archive).is_err();
+
+        let mut roots = Vec::new();
+        let mut skipped = Vec::new();
+        add_codex_archive(home, &mut roots, &mut skipped);
+        std::fs::set_permissions(&archive, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(skipped.len(), usize::from(archive_denied));
+        assert_eq!(roots.len(), usize::from(!archive_denied));
+
+        // Unsearchable parent triggers metadata PermissionDenied (non-NotFound Err branch).
+        let codex_dir = dir.join(".codex");
+        std::fs::set_permissions(&codex_dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let parent_denied = std::fs::metadata(&archive).is_err();
+        let mut roots2 = Vec::new();
+        let mut skipped2 = Vec::new();
+        add_codex_archive(home, &mut roots2, &mut skipped2);
+        std::fs::set_permissions(&codex_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(skipped2.len(), if parent_denied { 2 } else { 0 });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

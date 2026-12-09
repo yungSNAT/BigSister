@@ -21,6 +21,7 @@ mod codex_calls;
 mod codex_item_tests;
 #[cfg(test)]
 mod codex_tests;
+pub mod codex_usage;
 
 use std::collections::{HashMap, HashSet};
 use std::io;
