@@ -14,11 +14,16 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import sys
 from pathlib import Path
 from typing import Any
 
 PRICE_KEYS = ("input_cost_per_token",)
+
+
+def _reject_non_finite(token: str) -> Any:
+    raise ValueError(f"non-finite JSON constant not allowed: {token}")
 
 
 def _extract_price_fields(entry: Any) -> dict[str, float] | None:
@@ -29,51 +34,78 @@ def _extract_price_fields(entry: Any) -> dict[str, float] | None:
         if key in PRICE_KEYS or (
             key.startswith("input_cost_per_token_above_") and key.endswith("_tokens")
         ):
-            if isinstance(val, (int, float)) and not isinstance(val, bool):
+            if (
+                isinstance(val, (int, float))
+                and not isinstance(val, bool)
+                and math.isfinite(float(val))
+                and float(val) >= 0.0
+            ):
                 out[key] = float(val)
     return out if "input_cost_per_token" in out else None
 
 
-def _load_json(path: Path, label: str) -> dict[str, Any]:
+def _resolve_contained(path: Path, root: Path, label: str) -> Path:
     try:
-        raw = path.read_text(encoding="utf-8-sig")
-    except OSError as exc:
+        resolved_root = root.resolve(strict=True)
+        resolved = path.resolve(strict=True)
+        resolved.relative_to(resolved_root)
+    except (OSError, ValueError) as exc:
+        raise RuntimeError(
+            f"{label} ({path}) must exist inside root ({root}): {exc}"
+        ) from exc
+    if not resolved.is_file():
+        raise RuntimeError(f"{label} ({path}) is not a regular file")
+    return resolved
+
+
+def _load_json(path: Path, root: Path, label: str) -> dict[str, Any]:
+    resolved = _resolve_contained(path, root, label)
+    try:
+        raw = resolved.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeDecodeError) as exc:
         raise RuntimeError(f"failed to read {label} ({path}): {exc}") from exc
     try:
-        data = json.loads(raw)
-    except json.JSONDecodeError as exc:
+        data = json.loads(raw, parse_constant=_reject_non_finite)
+    except (json.JSONDecodeError, ValueError) as exc:
         raise RuntimeError(f"failed to parse {label} ({path}): {exc}") from exc
     if not isinstance(data, dict):
         raise RuntimeError(f"{label} ({path}) must be a JSON object")
     return data
 
 
+def _extract_priced_map(catalogue: dict[str, Any]) -> dict[str, dict[str, float]]:
+    priced: dict[str, dict[str, float]] = {}
+    for model, entry in catalogue.items():
+        fields = _extract_price_fields(entry)
+        if fields is not None:
+            priced[model] = fields
+    return priced
+
+
 def compare_catalogues(
     bundled: dict[str, Any], reference: dict[str, Any]
 ) -> dict[str, Any]:
+    bundled_priced = _extract_priced_map(bundled)
+    ref_priced = _extract_priced_map(reference)
+
     added: list[str] = []
     removed: list[str] = []
     changed: dict[str, dict[str, Any]] = {}
     unchanged = 0
 
-    for model, b_entry in sorted(bundled.items()):
-        b_fields = _extract_price_fields(b_entry)
-        if b_fields is None:
-            continue
-        if model not in reference:
+    for model in sorted(bundled_priced):
+        if model not in ref_priced:
             removed.append(model)
-            continue
-        r_fields = _extract_price_fields(reference[model])
-        if r_fields is None:
-            removed.append(model)
-            continue
-        if b_fields != r_fields:
-            changed[model] = {"bundled": b_fields, "reference": r_fields}
+        elif bundled_priced[model] != ref_priced[model]:
+            changed[model] = {
+                "bundled": bundled_priced[model],
+                "reference": ref_priced[model],
+            }
         else:
             unchanged += 1
 
-    for model, r_entry in sorted(reference.items()):
-        if model not in bundled and _extract_price_fields(r_entry) is not None:
+    for model in sorted(ref_priced):
+        if model not in bundled_priced:
             added.append(model)
 
     has_drift = bool(added or removed or changed)
@@ -92,12 +124,13 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--bundled", type=Path, required=True)
     parser.add_argument("--reference", type=Path, required=True)
+    parser.add_argument("--root", type=Path, default=Path.cwd())
     parser.add_argument("--json", action="store_true", dest="as_json")
     args = parser.parse_args(argv)
 
     try:
-        bundled = _load_json(args.bundled, "bundled catalogue")
-        reference = _load_json(args.reference, "reference snapshot")
+        bundled = _load_json(args.bundled, args.root, "bundled catalogue")
+        reference = _load_json(args.reference, args.root, "reference snapshot")
     except RuntimeError as exc:
         payload = {"status": "retrieval_or_parse_error", "error": str(exc)}
         if args.as_json:

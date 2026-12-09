@@ -1,5 +1,5 @@
-//! Contract tests for A3 (pricing expansion, request-level tiers, unpriced safety
-//! and offline drift detection) and A5 (`reformed-agent` OTLP/JSON interoperability).
+//! Contract tests for A3 (pricing expansion, request-level tiers, unpriced safety)
+//! and A5 (`reformed-agent` OTLP/JSON interoperability).
 
 use std::path::Path;
 use std::process::Command;
@@ -30,10 +30,9 @@ fn run_bigsister(args: &[&str]) -> (i32, String, String) {
 }
 
 #[test]
-fn a3_bundled_gemini_and_grok_request_level_tiers_and_unpriced_safety() {
+fn a3_bundled_gemini_and_grok_tier_boundaries_and_unpriced_safety() {
     let prices = Prices::bundled();
 
-    // Bundled Gemini 3/4 and Grok 4 flat & tiered models resolve accurately.
     assert_eq!(
         prices.usd_per_mtok("gemini-4-neon", || Some(10_000)),
         Some(3.0)
@@ -42,22 +41,13 @@ fn a3_bundled_gemini_and_grok_request_level_tiers_and_unpriced_safety() {
         prices.usd_per_mtok("gemini-3.8-flash", || Some(10_000)),
         Some(0.75)
     );
-    assert_eq!(prices.usd_per_mtok("grok-4.7", || Some(120_000)), Some(2.0));
-    assert_eq!(prices.usd_per_mtok("grok-4.7", || Some(250_000)), Some(4.0));
+    // Exact 200,000 vs 200,001 boundary for both tiered models.
+    for model in ["gemini-3.1-pro-preview", "grok-4.7"] {
+        assert_eq!(prices.usd_per_mtok(model, || Some(200_000)), Some(2.0));
+        assert_eq!(prices.usd_per_mtok(model, || Some(200_001)), Some(4.0));
+        assert_eq!(prices.usd_per_mtok(model, || None), None);
+    }
 
-    // Request-level tiering: two 120k requests in one session stay at base tier ($2/MTok)
-    // even though their session sum (240k) exceeds 200k; a single 250k request hits $4/MTok.
-    let req1 = prices.usd_per_mtok("gemini-3.1-pro-preview", || Some(120_000));
-    let req2 = prices.usd_per_mtok("gemini-3.1-pro-preview", || Some(120_000));
-    let req3 = prices.usd_per_mtok("gemini-3.1-pro-preview", || Some(250_000));
-    assert_eq!(req1, Some(2.0));
-    assert_eq!(req2, Some(2.0));
-    assert_eq!(req3, Some(4.0));
-
-    // Tiered model with unknown prompt size stays unpriced rather than guessing base tier.
-    assert_eq!(prices.usd_per_mtok("gemini-3.1-pro-preview", || None), None);
-
-    // Unknown model stays unpriced and accounts tokens under unpriced_tokens, never $0.00 priced.
     assert_eq!(
         prices.usd_per_mtok("unknown-synthetic-model", || Some(1_000)),
         None
@@ -68,6 +58,71 @@ fn a3_bundled_gemini_and_grok_request_level_tiers_and_unpriced_safety() {
         prices.usd_per_mtok("unknown-synthetic-model", || Some(1_000)),
     );
     assert_eq!(priced.unpriced_tokens(4_000), 1_000);
+}
+
+fn run_models_input_usd(dir: &Path, spans: Vec<Value>) -> f64 {
+    let _ = std::fs::remove_dir_all(dir);
+    std::fs::create_dir_all(dir).expect("session dir");
+    write_otlp_export(&dir.join("export.json"), spans);
+    let (code, stdout, stderr) = run_bigsister(&[
+        "models",
+        "--otlp-root",
+        dir.to_str().expect("utf8"),
+        "--agent",
+        "otlp",
+        "--since",
+        SINCE,
+        "--json",
+    ]);
+    assert_eq!(code, 0, "stderr: {stderr}");
+    let doc: Value = serde_json::from_str(&stdout).expect("json");
+    doc["detectors"]["models"]["tables"][0]["rows"][0]["input_usd_est"]
+        .as_f64()
+        .expect("input_usd_est")
+}
+
+#[test]
+fn a3_end_to_end_session_prices_requests_individually_not_cumulatively() {
+    let tmp = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    // Two 120k-input requests in ONE session (cumulative 240k > 200k): both stay at $2/MTok = $0.48.
+    let two_120k = vec![
+        otlp_span(
+            "33333333333333333333333333333333",
+            "0000000000000001",
+            "gemini-3.1-pro-preview",
+            120_000,
+            0,
+            10,
+        ),
+        otlp_span(
+            "33333333333333333333333333333333",
+            "0000000000000002",
+            "gemini-3.1-pro-preview",
+            120_000,
+            0,
+            10,
+        ),
+    ];
+    let usd_two = run_models_input_usd(&tmp.join("a3-two-120k"), two_120k);
+    assert!(
+        (usd_two - 0.48).abs() < 1e-6,
+        "expected $0.48, got {usd_two}"
+    );
+
+    // Single 250k-input request (> 200k): activates $4/MTok long-context tier = $1.00.
+    let one_250k = vec![otlp_span(
+        "44444444444444444444444444444444",
+        "0000000000000003",
+        "gemini-3.1-pro-preview",
+        250_000,
+        0,
+        10,
+    )];
+    let usd_one = run_models_input_usd(&tmp.join("a3-one-250k"), one_250k);
+    assert!(
+        (usd_one - 1.00).abs() < 1e-6,
+        "expected $1.00, got {usd_one}"
+    );
 }
 
 fn otlp_span(
@@ -96,61 +151,21 @@ fn otlp_span(
     })
 }
 
-fn otlp_export(spans: Vec<Value>) -> Value {
-    json!({
+fn write_otlp_export(path: &Path, spans: Vec<Value>) {
+    let payload = json!({
         "resourceSpans": [{
-            "resource": {
-                "attributes": [
-                    {"key": "service.name", "value": {"stringValue": "reformed-agent"}}
-                ]
-            },
-            "scopeSpans": [{
-                "scope": {"name": "hermes-telemetry"},
-                "spans": spans
-            }]
+            "resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "reformed-agent"}}]},
+            "scopeSpans": [{"scope": {"name": "hermes-telemetry"}, "spans": spans}]
         }]
-    })
+    });
+    std::fs::write(path, serde_json::to_string(&payload).expect("json")).expect("write");
 }
 
-#[test]
-fn a5_reformed_agent_otlp_interop_dedup_and_unpriced_model_reporting() {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("a5-ra-otlp-interop");
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("otlp dir");
-
-    let span_known = otlp_span(
-        "11111111111111111111111111111111",
-        "aaaaaaaaaaaaaaaa",
-        "gemini-4-neon",
-        1_500,
-        500,
-        200,
-    );
-    let span_unknown = otlp_span(
-        "11111111111111111111111111111111",
-        "bbbbbbbbbbbbbbbb",
-        "unpriced-test-model",
-        300,
-        0,
-        50,
-    );
-
-    // Export 1 contains both spans; Export 2 re-emits span_known with identical (traceId, spanId).
-    std::fs::write(
-        dir.join("export-1.json"),
-        serde_json::to_string(&otlp_export(vec![span_known.clone(), span_unknown])).expect("json"),
-    )
-    .expect("write export-1");
-    std::fs::write(
-        dir.join("export-2.json"),
-        serde_json::to_string(&otlp_export(vec![span_known])).expect("json"),
-    )
-    .expect("write export-2");
-
+fn run_otlp_models_rows(dir: &Path) -> Vec<Value> {
     let (code, stdout, stderr) = run_bigsister(&[
         "models",
         "--otlp-root",
-        dir.to_str().expect("utf8 path"),
+        dir.to_str().expect("utf8"),
         "--agent",
         "otlp",
         "--since",
@@ -158,30 +173,76 @@ fn a5_reformed_agent_otlp_interop_dedup_and_unpriced_model_reporting() {
         "--json",
     ]);
     assert_eq!(code, 0, "stderr: {stderr}");
-    let doc: Value = serde_json::from_str(&stdout).expect("valid JSON");
-    let rows = doc["detectors"]["models"]["tables"][0]["rows"]
+    let doc: Value = serde_json::from_str(&stdout).expect("json");
+    doc["detectors"]["models"]["tables"][0]["rows"]
         .as_array()
-        .expect("rows");
-    assert_eq!(rows.len(), 2, "{rows:?}");
+        .expect("rows")
+        .clone()
+}
 
+fn a5_fixture_spans() -> (Value, Value, Value) {
+    let s1 = otlp_span(
+        "11111111111111111111111111111111",
+        "aaaaaaaaaaaaaaaa",
+        "gemini-4-neon",
+        1_500,
+        500,
+        200,
+    );
+    // Same spanId in a DIFFERENT traceId must count as a distinct observation (composite key).
+    let s2 = otlp_span(
+        "22222222222222222222222222222222",
+        "aaaaaaaaaaaaaaaa",
+        "gemini-4-neon",
+        1_500,
+        500,
+        200,
+    );
+    let s_unpriced = otlp_span(
+        "11111111111111111111111111111111",
+        "bbbbbbbbbbbbbbbb",
+        "unpriced-test-model",
+        300,
+        0,
+        50,
+    );
+    (s1, s2, s_unpriced)
+}
+
+#[test]
+fn a5_reformed_agent_otlp_interop_composite_dedup_and_unpriced() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("a5-ra-otlp-interop");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("otlp dir");
+
+    let (s1, s2, s_unpriced) = a5_fixture_spans();
+    write_otlp_export(&dir.join("export-1.json"), vec![s1.clone(), s2, s_unpriced]);
+    write_otlp_export(&dir.join("export-2.json"), vec![s1]);
+
+    let rows = run_otlp_models_rows(&dir);
+    assert_eq!(rows.len(), 2, "{rows:?}");
     let g4 = rows
         .iter()
         .find(|r| r["model"] == "gemini-4-neon")
-        .expect("gemini-4-neon row");
+        .expect("g4");
     assert_eq!(
-        g4["replies"],
-        json!(1),
-        "duplicate (traceId, spanId) must be deduplicated"
+        (
+            &g4["replies"],
+            &g4["input_tokens"],
+            &g4["cache_read_tokens"]
+        ),
+        (&json!(2), &json!(2_000), &json!(1_000))
     );
-    assert_eq!(g4["input_tokens"], json!(1_000));
-    assert_eq!(g4["cache_read_tokens"], json!(500));
-    assert_eq!(g4["output_tokens"], json!(200));
-    assert_eq!(g4["unpriced_replies"], json!(0));
-
+    assert_eq!(
+        (&g4["output_tokens"], &g4["unpriced_replies"]),
+        (&json!(400), &json!(0))
+    );
     let unpriced = rows
         .iter()
         .find(|r| r["model"] == "unpriced-test-model")
-        .expect("unpriced row");
-    assert_eq!(unpriced["replies"], json!(1));
-    assert_eq!(unpriced["unpriced_replies"], json!(1));
+        .expect("unpriced");
+    assert_eq!(
+        (&unpriced["replies"], &unpriced["unpriced_replies"]),
+        (&json!(1), &json!(1))
+    );
 }
