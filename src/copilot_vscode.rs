@@ -107,23 +107,26 @@ impl VscodeState {
         }
         let usage = extract_vscode_usage(req);
         let tools = extract_vscode_tools(req, n);
-        let incoming = incoming_value_bytes(model, &ts, &tools);
         let key = (session.to_owned(), req_id);
         if !self.merged.contains_key(&key) {
             let mut rec = MergedRecord::default();
             rec.update(n, model, ts, usage, tools);
             return self.insert_new_record(key, n, rec, max_keys, max_retained);
         }
-        if self.retained_bytes.saturating_add(incoming) > max_retained {
-            return 1;
-        }
         let entry = self.merged.get_mut(&key).expect("existing");
         let before = record_bytes(&entry.1);
-        entry.1.update(n, model, ts, usage, tools);
-        let after = record_bytes(&entry.1);
-        self.retained_bytes = self
+        let mut next = entry.1.clone();
+        next.update(n, model, ts, usage, tools);
+        let after = record_bytes(&next);
+        let prospective = self
             .retained_bytes
-            .saturating_add(after.saturating_sub(before));
+            .saturating_sub(before)
+            .saturating_add(after);
+        if prospective > max_retained {
+            return 1;
+        }
+        entry.1 = next;
+        self.retained_bytes = prospective;
         0
     }
 
@@ -168,8 +171,12 @@ impl VscodeState {
 /// reconciling each file incrementally into bounded shared state.
 pub fn read_root(root: &Path) -> Vec<Result<VscodeSession, String>> {
     let mut files = Vec::new();
-    let require_chat_dir = is_workspace_storage_root(root);
-    collect_json_files(root, 0, !require_chat_dir, &mut files);
+    let in_chat = root.components().any(|c| {
+        c.as_os_str()
+            .to_str()
+            .is_some_and(|n| n.eq_ignore_ascii_case("chatSessions"))
+    }) || !is_workspace_storage_root(root);
+    collect_json_files(root, 0, in_chat, &mut files);
     files.sort();
     let mut state = VscodeState::default();
     let mut results = Vec::new();
@@ -241,14 +248,13 @@ fn collect_json_files(
     }
 }
 
-fn incoming_value_bytes(model: &str, ts: &Value, tools: &[Value]) -> usize {
-    let ts_len = ts.as_str().map_or(0, str::len);
-    let tools_len: usize = tools.iter().map(|v| v.to_string().len()).sum();
-    model.len().saturating_add(ts_len).saturating_add(tools_len)
-}
-
 fn record_bytes(rec: &MergedRecord) -> usize {
-    incoming_value_bytes(&rec.model, &rec.timestamp, &rec.tool_uses)
+    let ts_len = rec.timestamp.as_str().map_or(0, str::len);
+    let tools_len: usize = rec.tool_uses.iter().map(|v| v.to_string().len()).sum();
+    rec.model
+        .len()
+        .saturating_add(ts_len)
+        .saturating_add(tools_len)
 }
 
 fn is_copilot_session_doc(doc: &Value) -> bool {

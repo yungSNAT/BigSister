@@ -87,7 +87,7 @@ fn insert_opt(map: &mut Map<String, Value>, key: &str, val: Option<u64>) {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(crate) struct MergedRecord {
     pub last_line: usize,
     pub model: String,
