@@ -671,4 +671,27 @@ mod codex_archive_tests {
         assert_eq!(skipped2.len(), if parent_denied { 2 } else { 0 });
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn single_agent_maps_all_choices_and_returns_none_for_multi_source() {
+        let cases = [
+            (AgentChoice::All, None),
+            (AgentChoice::Antigravity, None),
+            (AgentChoice::Claude, Some(Agent::Claude)),
+            (AgentChoice::Codex, Some(Agent::Codex)),
+            (AgentChoice::Pi, Some(Agent::Pi)),
+            (AgentChoice::Opencode, Some(Agent::OpenCode)),
+            (AgentChoice::Gemini, Some(Agent::Gemini)),
+            (AgentChoice::Qwen, Some(Agent::Qwen)),
+            (AgentChoice::AntigravityDesktop, Some(Agent::Antigravity)),
+            (AgentChoice::AntigravityCli, Some(Agent::AntigravityCli)),
+            (AgentChoice::Cline, Some(Agent::Cline)),
+            (AgentChoice::Otlp, Some(Agent::Otlp)),
+        ];
+        for (choice, expected) in cases {
+            let mut cli: Cli = clap::Parser::parse_from(["bigsister", "all"]);
+            cli.agent = choice;
+            assert_eq!(single_agent(&cli), expected);
+        }
+    }
 }
