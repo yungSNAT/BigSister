@@ -27,6 +27,10 @@ use std::collections::HashMap;
 
 use serde_json::{Map, Value, json};
 
+pub mod hierarchy;
+pub mod metadata;
+pub mod summary;
+
 /// An Antigravity file read twice: first how many `GENERIC` steps follow each reply,
 /// then the lines, rewritten.
 #[derive(Default)]
@@ -99,6 +103,13 @@ impl Antigravity {
                     return 1;
                 };
                 out.push(result(n, &id, &v, &ts));
+                0
+            }
+            "SYSTEM_MESSAGE" => {
+                self.pending = None;
+                out.push(
+                    json!({"type": "antigravity_system_message", "timestamp": ts}).to_string(),
+                );
                 0
             }
             _ => {

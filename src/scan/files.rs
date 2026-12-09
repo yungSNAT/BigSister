@@ -220,15 +220,16 @@ pub(super) fn first_time_in(reader: Box<dyn BufRead>) -> Option<Timestamp> {
 
 /// The longest line read, in bytes. A decoded `*.jsonl.zst` line is not bounded by
 /// the file's size: a small frame can decode to gigabytes with no newline.
-pub(super) const MAX_LINE: u64 = 64 << 20;
+pub(crate) const MAX_LINE: u64 = 64 << 20;
 
 /// shortcut: a line is held whole up to `MAX_LINE` bytes, far above the few MB of
 /// the longest lines seen in real transcripts; a longer one is skipped unread and
 /// counted as a skipped line. Parsing records as a stream would remove the cap.
-pub(super) struct Lines {
+pub(crate) struct Lines {
     reader: Box<dyn BufRead>,
     buf: Vec<u8>,
-    /// Lines skipped for being longer than `MAX_LINE`.
+    cap: u64,
+    /// Lines skipped for being longer than `cap`.
     pub(super) over_long: u64,
 }
 
@@ -915,26 +916,31 @@ impl Read for OneFrame {
 }
 
 impl Lines {
-    pub(super) fn new(reader: Box<dyn BufRead>) -> Self {
+    pub(crate) fn new(reader: Box<dyn BufRead>) -> Self {
+        Self::with_cap(reader, MAX_LINE)
+    }
+
+    pub(crate) fn with_cap(reader: Box<dyn BufRead>, cap: u64) -> Self {
         Lines {
             reader,
             buf: Vec::new(),
+            cap,
             over_long: 0,
         }
     }
 
-    /// The next line of at most `MAX_LINE` bytes before its newline, skipping and
+    /// The next line of at most `self.cap` bytes before its newline, skipping and
     /// counting longer ones.
-    pub(super) fn next_line(&mut self) -> io::Result<Option<Cow<'_, str>>> {
+    pub(crate) fn next_line(&mut self) -> io::Result<Option<Cow<'_, str>>> {
         loop {
             self.buf.clear();
             let n = (&mut self.reader)
-                .take(MAX_LINE)
+                .take(self.cap)
                 .read_until(b'\n', &mut self.buf)?;
             if n == 0 {
                 return Ok(None);
             }
-            if n as u64 == MAX_LINE && self.buf.last() != Some(&b'\n') {
+            if n as u64 == self.cap && self.buf.last() != Some(&b'\n') {
                 // The cap was reached: the line is longer only if more of it follows.
                 match self.reader.fill_buf()?.first() {
                     None => {}

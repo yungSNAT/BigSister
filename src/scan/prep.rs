@@ -52,7 +52,7 @@ fn open_for_agent(
         Agent::Gemini => indexed(reader, path, Gemini::index)
             .map(|(r, index)| (r, Some(Rewrite::Gemini(index))))
             .map_err(OpenError::Unreadable),
-        Agent::Antigravity => indexed(reader, path, Antigravity::index)
+        Agent::Antigravity | Agent::AntigravityCli => indexed(reader, path, Antigravity::index)
             .map(|(r, index)| (r, Some(Rewrite::Antigravity(index))))
             .map_err(OpenError::Unreadable),
         Agent::Qwen => Ok((reader, Some(Rewrite::Qwen))),
@@ -82,6 +82,8 @@ pub(super) struct PrepareOpts<'a> {
     pub(super) prices: &'a Prices,
     pub(super) max_events: usize,
     pub(super) max_raw_bytes: usize,
+    pub(super) antigravity_hierarchy:
+        Option<&'a crate::antigravity::summary::AntigravityRootHierarchy>,
 }
 
 pub(super) enum PreparedFile {
@@ -319,9 +321,15 @@ pub(super) fn prepare_file(path: &Path, opts: &PrepareOpts<'_>) -> PreparedFile 
         Ok(None) => return PreparedFile::Empty(lines.over_long),
         Err(e) => return PreparedFile::OpenErr(OpenError::Unreadable(read_error(&e))),
     };
+    let subagent = if opts.agent.is_antigravity() {
+        opts.antigravity_hierarchy
+            .is_some_and(|h| h.is_subagent_path(opts.root, path))
+    } else {
+        is_subagent(opts.agent, path, &first)
+    };
     let session = Session {
         agent: opts.agent,
-        subagent: is_subagent(opts.agent, path, &first),
+        subagent,
     };
     let mut prep = Prep::new(session, opts, rewrite);
     prep.take(&first);
@@ -448,6 +456,7 @@ pub(super) fn scan_files_with_budget(
         .then(|| active.iter().map(|&i| dets[i].prefilter()).collect())
         .flatten();
     let root = st.root.clone();
+    let hierarchy = st.antigravity_hierarchy.clone();
     let opts = PrepareOpts {
         agent: st.agent,
         root: &root,
@@ -455,6 +464,7 @@ pub(super) fn scan_files_with_budget(
         prices: window.prices,
         max_events,
         max_raw_bytes,
+        antigravity_hierarchy: hierarchy.as_ref(),
     };
     for chunk in files.chunks(PARALLEL_BATCH) {
         let prepared: Vec<_> = chunk

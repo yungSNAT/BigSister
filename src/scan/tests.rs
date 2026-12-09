@@ -191,6 +191,67 @@ fn scan_file_cline_window_excludes_undated_and_keeps_until_exclusive() {
     assert_eq!(counted(&dets), serde_json::json!(1));
 }
 
+struct SubagentCapture(bool);
+impl Detector for SubagentCapture {
+    fn agents(&self) -> &'static [Agent] {
+        &[Agent::Antigravity]
+    }
+    fn begin(&mut self, session: &Session) {
+        self.0 = session.subagent;
+    }
+    fn wants(&self, _s: &Session, _line: &str) -> bool {
+        false
+    }
+    fn record(&mut self, _s: &Session, _r: &Record<'_>) {}
+    fn section(&self, _opts: &Opts) -> Section {
+        Section::default()
+    }
+}
+
+#[test]
+fn scan_file_uses_antigravity_hierarchy_subagent_flag() {
+    let prices = Prices::bundled();
+    let mut det = SubagentCapture(false);
+    let mut st = RootStats::new(Agent::Antigravity, PathBuf::from("brain"));
+    let mut hierarchy = crate::antigravity::summary::AntigravityRootHierarchy::default();
+    hierarchy.nodes.insert(
+        "c1".into(),
+        crate::antigravity::hierarchy::SessionNode {
+            conversation_id: "c1".into(),
+            parent_id: Some("p1".into()),
+            status: crate::antigravity::hierarchy::HierarchyStatus::Subagent,
+            depth: 1,
+            subagent_type: None,
+            subagent_role: None,
+            direct_usage: crate::antigravity::hierarchy::UsageCount::default(),
+            inclusive_usage: crate::antigravity::hierarchy::UsageCount::default(),
+            descendants: 0,
+            conflict: None,
+        },
+    );
+    st.antigravity_hierarchy = Some(hierarchy);
+    let reader = Box::new(std::io::Cursor::new(
+        b"{\"type\":\"PLANNER_RESPONSE\",\"created_at\":\"2026-11-09T06:00:05Z\"}\n".to_vec(),
+    ));
+    let mut refs: [&mut (dyn Detector + 'static); 1] = [&mut det];
+    scan_file(
+        reader,
+        None,
+        Path::new("brain/c1/.system_generated/logs/transcript.jsonl"),
+        &Window {
+            since: None,
+            until: None,
+            prices: &prices,
+        },
+        &mut refs,
+        &[0],
+        &mut st,
+        &mut Earlier::default(),
+    )
+    .expect("scan");
+    assert!(det.0, "detector must receive subagent=true from hierarchy");
+}
+
 #[cfg(unix)]
 #[test]
 fn cline_unreadable_file_counts_in_unreadable() {

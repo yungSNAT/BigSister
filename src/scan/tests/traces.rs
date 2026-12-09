@@ -124,6 +124,7 @@ fn pi_branch_events_count_toward_prep_budget() {
         prices: &prices,
         max_events: 4,
         max_raw_bytes: MAX_PREP_RAW_BYTES,
+        antigravity_hierarchy: None,
     };
     assert!(matches!(prepare_file(&path, &opts), PreparedFile::TooLarge));
     let mut det = crate::detectors::models::Models::new(std::rc::Rc::new(Prices::bundled()));

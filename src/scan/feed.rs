@@ -68,6 +68,7 @@ impl Earlier {
             | Agent::Gemini
             | Agent::Qwen
             | Agent::Antigravity
+            | Agent::AntigravityCli
             | Agent::Cline
             | Agent::Otlp => {}
         }
@@ -97,10 +98,14 @@ pub(super) fn scan_file(
     };
     let first = first.trim_start_matches('\u{feff}').trim_end().to_owned();
     let agent = st.agent;
-    let session = Session {
-        agent,
-        subagent: is_subagent(agent, path, &first),
+    let subagent = if agent.is_antigravity() {
+        st.antigravity_hierarchy
+            .as_ref()
+            .is_some_and(|h| h.is_subagent_path(&st.root, path))
+    } else {
+        is_subagent(agent, path, &first)
     };
+    let session = Session { agent, subagent };
     let prefilters: Option<Vec<Prefilter>> = (active.len() <= 64)
         .then(|| active.iter().map(|&i| dets[i].prefilter()).collect())
         .flatten();
@@ -114,6 +119,7 @@ pub(super) fn scan_file(
         prices: window.prices,
         max_events: usize::MAX,
         max_raw_bytes: usize::MAX,
+        antigravity_hierarchy: None,
     };
     let mut prep = Prep::new(session, &opts, rewrite);
     let mut feed = Feed::new(session, window, earlier, dets, active, st);
@@ -162,9 +168,11 @@ pub(super) fn is_subagent(agent: Agent, path: &Path, first: &str) -> bool {
                 .and_then(Value::as_str)
                 .is_some_and(|p| !p.is_empty())
         }),
-        Agent::Pi | Agent::Gemini | Agent::Qwen | Agent::Antigravity | Agent::Otlp => false,
-        Agent::OpenCode | Agent::Cline => serde_json::from_str::<Value>(first)
-            .is_ok_and(|v| v.get("subagent") == Some(&Value::Bool(true))),
+        Agent::Pi | Agent::Gemini | Agent::Qwen | Agent::Otlp => false,
+        Agent::OpenCode | Agent::Cline | Agent::Antigravity | Agent::AntigravityCli => {
+            serde_json::from_str::<Value>(first)
+                .is_ok_and(|v| v.get("subagent") == Some(&Value::Bool(true)))
+        }
     }
 }
 
