@@ -1,6 +1,6 @@
 //! Production root-level Antigravity hierarchy summary & direct-usage aggregation.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
@@ -80,8 +80,33 @@ pub fn extract_conv_id<'a>(root: &Path, path: &'a Path) -> Option<&'a str> {
     is_safe_conversation_id(id).then_some(id)
 }
 
-/// Resolves metadata, tallies observed `PLANNER_RESPONSE` usage in `[since, until]`,
-/// and builds the validated hierarchy graph once for all files in an Antigravity root.
+/// Discovers all safe conversation directories present under `root`, independent of cutoff.
+fn discover_root_conversations(root: &Path, files: &[PathBuf]) -> BTreeSet<String> {
+    let mut ids = BTreeSet::new();
+    for path in files {
+        if let Some(conv_id) = extract_conv_id(root, path) {
+            ids.insert(conv_id.to_owned());
+        }
+    }
+    if let Ok(entries) = std::fs::read_dir(root) {
+        for entry in entries.flatten() {
+            if !entry.file_type().is_ok_and(|ft| ft.is_dir()) {
+                continue;
+            }
+            if let Some(name) = entry.file_name().to_str()
+                && is_safe_conversation_id(name)
+                && entry.path().join(".system_generated").join("logs").is_dir()
+            {
+                ids.insert(name.to_owned());
+            }
+        }
+    }
+    ids
+}
+
+/// Resolves metadata for all conversations present in `root` (independent of cutoff),
+/// tallies observed `PLANNER_RESPONSE` usage in `[since, until]` from `files`,
+/// and builds the validated hierarchy graph once for an Antigravity root.
 #[must_use]
 pub fn summarize_root(
     root: &Path,
@@ -90,13 +115,16 @@ pub fn summarize_root(
     until: Option<Timestamp>,
 ) -> AntigravityRootHierarchy {
     let json_map = read_subagent_json_fallback(root);
-    let mut metas = Vec::new();
+    let conv_ids = discover_root_conversations(root, files);
+    let metas: Vec<_> = conv_ids
+        .iter()
+        .map(|conv_id| resolve_metadata(root, conv_id, &json_map))
+        .collect();
     let mut direct_usage: HashMap<String, UsageCount> = HashMap::new();
     for path in files {
         let Some(conv_id) = extract_conv_id(root, path) else {
             continue;
         };
-        metas.push(resolve_metadata(root, conv_id, &json_map));
         let usage = tally_log_usage(path, since, until);
         direct_usage
             .entry(conv_id.to_owned())
@@ -132,9 +160,24 @@ fn tally_log_usage(path: &Path, since: Option<Timestamp>, until: Option<Timestam
     let Ok(file) = std::fs::File::open(path) else {
         return UsageCount::default();
     };
+    tally_log_usage_from_reader(
+        Box::new(BufReader::new(file)),
+        crate::scan::MAX_LINE,
+        since,
+        until,
+    )
+}
+
+fn tally_log_usage_from_reader(
+    reader: Box<dyn BufRead>,
+    cap: u64,
+    since: Option<Timestamp>,
+    until: Option<Timestamp>,
+) -> UsageCount {
     let mut total = UsageCount::default();
-    for line in BufReader::new(file).lines().map_while(Result::ok) {
-        let trimmed = line.trim_start_matches('\u{feff}');
+    let mut lines = crate::scan::Lines::with_cap(reader, cap);
+    while let Ok(Some(line)) = lines.next_line() {
+        let trimmed = line.trim().trim_start_matches('\u{feff}');
         if trimmed.is_empty() {
             continue;
         }
@@ -242,5 +285,67 @@ mod tests {
             ),
             (1, 1, 1, 1, 1)
         );
+    }
+
+    #[test]
+    fn tally_log_usage_skips_oversized_and_invalid_utf8_lines_without_aborting() {
+        let mut raw = Vec::new();
+        raw.extend_from_slice(&[b'x'; 128]); // > cap=64, skipped
+        raw.push(b'\n');
+        raw.extend_from_slice(b"\xff\xfe invalid utf8\n");
+        raw.extend_from_slice(
+            b"{\"type\":\"PLANNER_RESPONSE\",\"input_tokens\":11,\"output_tokens\":4}\n",
+        );
+        let usage =
+            tally_log_usage_from_reader(Box::new(std::io::Cursor::new(raw)), 64, None, None);
+        assert_eq!((usage.input_tokens, usage.output_tokens), (11, 4));
+    }
+
+    #[test]
+    fn summarize_root_discovers_out_of_window_parent_so_child_stays_subagent() {
+        let base = std::env::temp_dir().join(format!("bigsister-a1-oow-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let root = base.join("brain");
+        let p_logs = root
+            .join("parent-old")
+            .join(".system_generated")
+            .join("logs");
+        let c_logs = root
+            .join("child-new")
+            .join(".system_generated")
+            .join("logs");
+        std::fs::create_dir_all(&p_logs).expect("p");
+        std::fs::create_dir_all(&c_logs).expect("c");
+        let c_file = c_logs.join("t.jsonl");
+        std::fs::write(
+            &c_file,
+            "{\"type\":\"PLANNER_RESPONSE\",\"input_tokens\":25}\n",
+        )
+        .expect("w");
+        let sub_dir = root
+            .join("parent-old")
+            .join(".system_generated")
+            .join("subagents");
+        std::fs::create_dir_all(&sub_dir).expect("sub");
+        std::fs::write(
+            sub_dir.join("child-new.json"),
+            r#"{"conversationId":"child-new"}"#,
+        )
+        .expect("j");
+        std::fs::write(root.join("stray.txt"), "x").expect("stray");
+        assert!(
+            summarize_root(&base.join("missing"), &[], None, None)
+                .nodes
+                .is_empty()
+        );
+        // Only child is in window-filtered `files`; parent exists on disk outside the window.
+        let sum = summarize_root(&root, &[c_file], None, None);
+        assert_eq!(sum.nodes["parent-old"].status, HierarchyStatus::Main);
+        assert_eq!(sum.nodes["parent-old"].direct_usage.total(), 0);
+        assert_eq!(sum.nodes["parent-old"].inclusive_usage.total(), 25);
+        assert_eq!(sum.nodes["child-new"].status, HierarchyStatus::Subagent);
+        assert_eq!(sum.nodes["child-new"].depth, 1);
+        assert_eq!(sum.unique_usage.total(), 25);
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

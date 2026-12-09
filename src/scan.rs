@@ -7,7 +7,7 @@ mod prep;
 mod tests;
 
 use feed::{Earlier, Window, scan_file};
-pub(crate) use files::read_error;
+pub(crate) use files::{Lines, MAX_LINE, read_error};
 use files::{antigravity_logs, cline_logs, first_time, first_time_in, list_files, one_line};
 use prep::{scan_files, scan_opencode};
 

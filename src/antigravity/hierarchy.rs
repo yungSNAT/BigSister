@@ -95,15 +95,15 @@ fn deduplicate_metadata(
                 )
             });
             let prev_conflict = existing.conflict.take();
+            let incoming_conflict = item.conflict.clone();
             if source_rank(item.source) > source_rank(existing.source) {
                 *existing = item.clone();
+                existing.conflict = None;
             }
             let mut merged = prev_conflict;
-            for next in [existing.conflict.take(), conflict_note]
-                .into_iter()
-                .flatten()
-            {
+            for next in [incoming_conflict, conflict_note].into_iter().flatten() {
                 merged = Some(match merged {
+                    Some(prev) if prev == next => prev,
                     Some(prev) => format!("{prev}; {next}"),
                     None => next,
                 });
@@ -260,5 +260,28 @@ mod tests {
         assert_eq!(c1.parent_id.as_deref(), Some("p2"));
         let conflict = c1.conflict.as_deref().expect("conflict recorded");
         assert!(conflict.contains("p0") && conflict.contains("p1") && conflict.contains("p2"));
+    }
+
+    #[test]
+    fn duplicate_metadata_preserves_conflicts_regardless_of_insertion_order() {
+        let mk = |source: MetadataSource, conflict: Option<&str>| ConversationMetadata {
+            conversation_id: "c1".into(),
+            parent_conversation_id: Some("p1".into()),
+            root_conversation_id: None,
+            subagent_type: None,
+            subagent_role: None,
+            advisory_nesting_depth: None,
+            source,
+            conflict: conflict.map(str::to_owned),
+        };
+        let pb = mk(MetadataSource::Protobuf, None);
+        let json_c = mk(MetadataSource::JsonFallback, Some("json-conflict"));
+        let pb_first = build_hierarchy(&[pb.clone(), json_c.clone()], &HashMap::new());
+        let json_first = build_hierarchy(&[json_c, pb], &HashMap::new());
+        assert_eq!(pb_first["c1"].conflict.as_deref(), Some("json-conflict"));
+        assert_eq!(json_first["c1"].conflict.as_deref(), Some("json-conflict"));
+        let dup = mk(MetadataSource::Protobuf, Some("same"));
+        let same_both = build_hierarchy(&[dup.clone(), dup], &HashMap::new());
+        assert_eq!(same_both["c1"].conflict.as_deref(), Some("same"));
     }
 }

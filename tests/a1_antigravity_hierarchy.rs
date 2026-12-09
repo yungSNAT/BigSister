@@ -234,7 +234,7 @@ fn write_transcript(brain: &Path, conv_id: &str, lines: &[Value]) {
 
 fn sample_steps(cmd: &str) -> Vec<Value> {
     vec![
-        json!({"step_index":0,"type":"SYSTEM_MESSAGE","status":"DONE","created_at":"2026-12-05T00:00:00Z","content":"delegated task"}),
+        json!({"step_index":0,"type":"SYSTEM_MESSAGE","status":"DONE","created_at":"2026-12-05T00:00:00Z","input_tokens":999,"cache_read_tokens":500,"output_tokens":250,"content":"delegated task"}),
         json!({"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-05T00:00:01Z","model":"gemini-4-neon","input_tokens":100,"output_tokens":20,"tool_calls":[{"name":"run_command","args":{"CommandLine":cmd}}]}),
         json!({"step_index":2,"type":"GENERIC","status":"DONE","created_at":"2026-12-05T00:00:02Z","content":"ok"}),
     ]
@@ -367,7 +367,13 @@ fn a1_duplicate_ids_conflicting_json_parents_hint_descendants_and_combined_diff(
     );
 }
 
-fn assert_diff_ok(home: &Path, before: &Path, after: &Path, agent: &str) {
+fn assert_diff_roots(
+    home: &Path,
+    before: &Path,
+    after: &Path,
+    agent: &str,
+    expected_agents: &[&str],
+) {
     let args = [
         "diff",
         before.to_str().expect("utf8"),
@@ -378,7 +384,17 @@ fn assert_diff_ok(home: &Path, before: &Path, after: &Path, agent: &str) {
         SINCE,
         "--json",
     ];
-    assert!(run_tools_json(home, &args).is_object());
+    let doc = run_tools_json(home, &args);
+    let roots = doc["roots"].as_array().expect("roots");
+    assert_eq!(roots.len(), expected_agents.len(), "{roots:?}");
+    let actual: Vec<&str> = roots.iter().filter_map(|r| r["agent"].as_str()).collect();
+    assert_eq!(actual, expected_agents);
+    assert!(
+        roots
+            .iter()
+            .all(|r| r["files_with_records"].as_u64().unwrap_or(0) > 0),
+        "every scanned diff root must contain records: {roots:?}"
+    );
 }
 
 #[test]
@@ -397,11 +413,40 @@ fn a1_combined_antigravity_diff_scans_both_desktop_and_cli_subdirs() {
         write_transcript(&dir, id, &steps);
     }
     let home = base.join("home");
-    for agent in ["antigravity", "antigravity-desktop", "antigravity-cli"] {
-        assert_diff_ok(&home, &before, &after, agent);
-    }
+    assert_diff_roots(
+        &home,
+        &before,
+        &after,
+        "antigravity",
+        &[
+            "antigravity-desktop",
+            "antigravity-cli",
+            "antigravity-desktop",
+            "antigravity-cli",
+        ],
+    );
+    assert_diff_roots(
+        &home,
+        &before,
+        &after,
+        "antigravity-desktop",
+        &["antigravity-desktop", "antigravity-desktop"],
+    );
+    assert_diff_roots(
+        &home,
+        &before,
+        &after,
+        "antigravity-cli",
+        &["antigravity-cli", "antigravity-cli"],
+    );
     // Also exercise fallback when `--agent antigravity` points directly at a flat brain dir.
     let flat = base.join("flat");
     write_transcript(&flat, "f1", &steps);
-    assert_diff_ok(&home, &flat, &flat, "antigravity");
+    for (sel, expected) in [
+        ("antigravity", "antigravity-desktop"),
+        ("antigravity-desktop", "antigravity-desktop"),
+        ("antigravity-cli", "antigravity-cli"),
+    ] {
+        assert_diff_roots(&home, &flat, &flat, sel, &[expected, expected]);
+    }
 }

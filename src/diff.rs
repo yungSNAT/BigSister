@@ -259,9 +259,6 @@ fn scan_target(
 }
 
 fn dir_roots(cli: &Cli, path: &Path) -> Vec<(Agent, PathBuf)> {
-    if let Some(agent) = single_agent(cli) {
-        return vec![(agent, path.to_path_buf())];
-    }
     let subdirs = [
         (Agent::Claude, "claude"),
         (Agent::Codex, "codex"),
@@ -285,6 +282,9 @@ fn dir_roots(cli: &Cli, path: &Path) -> Vec<(Agent, PathBuf)> {
         .collect();
     if !found.is_empty() {
         return found;
+    }
+    if let Some(agent) = single_agent(cli) {
+        return vec![(agent, path.to_path_buf())];
     }
     if cli.agent == crate::cli::AgentChoice::Antigravity {
         return vec![(Agent::Antigravity, path.to_path_buf())];
