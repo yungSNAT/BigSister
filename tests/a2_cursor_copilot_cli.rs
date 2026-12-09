@@ -143,41 +143,31 @@ fn a2_copilot_cli_reconciles_cumulative_mixed_mode_and_unpriced_unknown() {
     assert_eq!(std::fs::read_to_string(&file).expect("read"), orig);
 }
 
+fn write_diff_tree(root: &Path, cur_in: u64, cop_in: u64) {
+    let cur = root.join("cursor");
+    let cop = root.join("copilot-cli");
+    std::fs::create_dir_all(&cur).expect("mkdir");
+    std::fs::create_dir_all(&cop).expect("mkdir");
+    write_jsonl(
+        &cur.join("s.jsonl"),
+        &[
+            json!({"id":"1","timestamp":"2026-12-05T00:00:01Z","model":"gemini-3.1-pro-preview","usage":{"inputTokens":cur_in,"outputTokens":10}}),
+        ],
+    );
+    write_jsonl(
+        &cop.join("e.jsonl"),
+        &[
+            json!({"sessionId":"s1","timestamp":"2026-12-05T00:00:01Z","model":"gemini-3.1-pro-preview","cumulativeUsage":{"inputTokens":cop_in,"outputTokens":20}}),
+        ],
+    );
+}
+
 #[test]
 fn a2_diff_supports_cursor_and_copilot_cli_subfolders() {
     let base = Path::new(env!("CARGO_TARGET_TMPDIR")).join("a2-diff-e2e");
     let _ = std::fs::remove_dir_all(&base);
-    let b_cur = base.join("before").join("cursor");
-    let a_cur = base.join("after").join("cursor");
-    let b_cop = base.join("before").join("copilot-cli");
-    let a_cop = base.join("after").join("copilot-cli");
-    for d in [&b_cur, &a_cur, &b_cop, &a_cop] {
-        std::fs::create_dir_all(d).expect("mkdir");
-    }
-    write_jsonl(
-        &b_cur.join("s.jsonl"),
-        &[
-            json!({"id":"1","timestamp":"2026-12-05T00:00:01Z","model":"gpt-5","usage":{"inputTokens":100}}),
-        ],
-    );
-    write_jsonl(
-        &a_cur.join("s.jsonl"),
-        &[
-            json!({"id":"1","timestamp":"2026-12-05T00:00:01Z","model":"gpt-5","usage":{"inputTokens":400}}),
-        ],
-    );
-    write_jsonl(
-        &b_cop.join("e.jsonl"),
-        &[
-            json!({"sessionId":"s1","timestamp":"2026-12-05T00:00:01Z","model":"gpt-5","cumulativeUsage":{"inputTokens":200}}),
-        ],
-    );
-    write_jsonl(
-        &a_cop.join("e.jsonl"),
-        &[
-            json!({"sessionId":"s1","timestamp":"2026-12-05T00:00:01Z","model":"gpt-5","cumulativeUsage":{"inputTokens":500}}),
-        ],
-    );
+    write_diff_tree(&base.join("before"), 100_000, 200_000);
+    write_diff_tree(&base.join("after"), 400_000, 500_000);
     let doc = run_json(
         &base.join("home"),
         &[
@@ -189,5 +179,19 @@ fn a2_diff_supports_cursor_and_copilot_cli_subfolders() {
             "--json",
         ],
     );
-    assert!(doc["detectors"]["diff"]["tables"][0]["rows"].is_array());
+    let rows = doc["detectors"]["diff"]["tables"][0]["rows"]
+        .as_array()
+        .expect("diff rows");
+    let tokens = rows
+        .iter()
+        .find(|r| r["metric"] == "input_tokens")
+        .expect("input_tokens diff row");
+    assert_eq!(tokens["before"], json!(300_000));
+    assert_eq!(tokens["after"], json!(900_000));
+    assert_eq!(tokens["delta"], json!(600_000));
+    let usd = rows
+        .iter()
+        .find(|r| r["metric"] == "input_usd_est")
+        .expect("input_usd_est diff row");
+    assert!(usd["delta"].as_f64().expect("delta") > 0.0, "{usd}");
 }

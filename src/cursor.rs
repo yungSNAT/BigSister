@@ -123,24 +123,17 @@ impl MergedRecord {
         if usage.is_none() && self.tool_uses.is_empty() {
             return;
         }
-        let scoped_id = format!("{session}:{id}");
-        let mut msg = json!({
-            "id": scoped_id,
-            "model": self.model,
-            "content": self.tool_uses,
-        });
-        if let Some(u) = usage {
-            msg["usage"] = u;
-        }
-        out.push(
-            json!({
-                "type": "assistant",
-                "timestamp": self.timestamp,
-                "sessionId": session,
-                "message": msg,
-            })
-            .to_string(),
-        );
+        let scoped_id = format!("{}:{session}:{id}", session.len());
+        let ts = serde_json::to_string(&self.timestamp).expect("timestamp json");
+        let sess = serde_json::to_string(session).expect("session json");
+        let model = serde_json::to_string(&self.model).expect("model json");
+        let id_json = serde_json::to_string(&scoped_id).expect("id json");
+        let content = serde_json::to_string(&self.tool_uses).expect("content json");
+        let usage_part = usage.map_or_else(String::new, |u| format!(",\"usage\":{u}"));
+        // Keep `"model"` first inside `"message"` so `scan::feed::claude_model_name` prices it.
+        out.push(format!(
+            "{{\"type\":\"assistant\",\"timestamp\":{ts},\"sessionId\":{sess},\"message\":{{\"model\":{model},\"id\":{id_json},\"content\":{content}{usage_part}}}}}"
+        ));
     }
 }
 
@@ -256,18 +249,20 @@ fn extract_id(v: &Value) -> Option<&str> {
 }
 
 pub(crate) fn first_non_empty_str<'a>(v: &'a Value, keys: &[&str]) -> Option<&'a str> {
-    keys.iter()
-        .find_map(|k| v.get(*k).and_then(Value::as_str).map(str::trim))
-        .filter(|s| !s.is_empty() && !s.chars().any(char::is_control))
+    keys.iter().find_map(|k| {
+        v.get(*k)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.chars().any(char::is_control))
+    })
 }
 
 pub(crate) fn extract_timestamp(v: &Value) -> Value {
     for key in ["timestamp", "createdAt", "created_at", "ts"] {
         let Some(ts) = v.get(key) else { continue };
         if let Some(s) = ts.as_str().map(str::trim)
-            && !s.is_empty()
             && s.len() <= 64
-            && !s.chars().any(char::is_control)
+            && s.parse::<jiff::Timestamp>().is_ok()
         {
             return Value::String(s.to_owned());
         }
@@ -410,8 +405,8 @@ mod tests {
     fn cursor_merges_partial_updates_omits_absent_counters_and_scopes_by_session() {
         let lines = [
             r#"{"sessionId":"s1","id":"ev1","messageId":"m1","timestamp":"2026-12-05T00:00:01Z","model":"claude-sonnet-4","usage":{"inputTokens":100},"toolCalls":[{"id":"tc1","name":"Read"}]}"#,
-            r#"{"sessionId":"s1","id":"ev2","messageId":"m1","timestamp":"2026-12-05T00:00:02Z","status":"done"}"#,
-            r#"{"sessionId":"s2","messageId":"m1","timestamp":1733356803,"usage":{},"message":{"usage":{"inputTokens":50}}}"#,
+            r#"{"sessionId":"s1","id":"ev2","messageId":"m1","timestamp":"NOT_A_TIMESTAMP_SECRET","status":"done"}"#,
+            r#"{"sessionId":"s2","messageId":"","id":"m1","timestamp":1733356803,"usage":{},"message":{"usage":{"inputTokens":50}}}"#,
             r#"{"id":"m3","timestamp":{"secret":"DO_NOT_LEAK"},"usage":{}}"#,
             "not-json",
             "",
@@ -425,6 +420,8 @@ mod tests {
         assert_eq!(bad, 1);
         assert_eq!(out.len(), 2, "{out:?}");
         let v0: Value = serde_json::from_str(&out[0]).expect("json");
+        assert_eq!(v0["timestamp"], json!("2026-12-05T00:00:01Z"));
+        assert_eq!(v0["message"]["id"], json!("2:s1:m1"));
         assert_eq!(v0["message"]["usage"]["input_tokens"], json!(100));
         assert!(v0["message"]["usage"].get("output_tokens").is_none());
         assert_eq!(v0["message"]["content"][0]["name"], json!("Read"));
@@ -440,6 +437,7 @@ mod tests {
         let lines = [
             r#"{"sessionId":"sess-1","message":{"id":"nested-1","model":"gpt-5","usage":{"inputTokens":25,"outputTokens":5,"cacheReadInputTokens":4,"cacheCreationInputTokens":2}}}"#,
             r#"{"usage":{"inputTokens":10}}"#,
+            r#"{"toolCalls":[{"name":"Read"}]}"#,
         ];
         let mut c = Cursor::with_max_keys(1);
         for l in lines {
@@ -454,12 +452,12 @@ mod tests {
             c.read(r#"{"id":"over-cap","usage":{"inputTokens":7}}"#, &mut out),
             0
         );
-        assert_eq!(out.len(), 3);
+        assert_eq!(out.len(), 4);
         let v0: Value = serde_json::from_str(&out[0]).expect("json");
-        assert_eq!(v0["message"]["id"], json!("sess-1:nested-1"));
+        assert_eq!(v0["message"]["id"], json!("6:sess-1:nested-1"));
         assert!(v0["timestamp"].is_null());
         let v1: Value = serde_json::from_str(&out[1]).expect("json");
-        assert_eq!(v1["message"]["id"], json!("cursor-session:cursor-msg-1"));
+        assert_eq!(v1["message"]["id"], json!("14:cursor-session:cursor-msg-1"));
         assert_eq!(v1["message"]["usage"]["input_tokens"], json!(10));
         assert!(v1["message"]["usage"].get("output_tokens").is_none());
     }
