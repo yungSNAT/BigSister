@@ -58,6 +58,7 @@ pub struct CodexPartitionedUsage {
 
 impl CodexPartitionedUsage {
     /// Total tokens without double-counting cached input or reasoning output.
+    /// Saturates at `u64::MAX`; use [`Self::checked_total`] to detect overflow.
     #[must_use]
     pub const fn total(self) -> u64 {
         self.uncached_input
@@ -66,13 +67,37 @@ impl CodexPartitionedUsage {
             .saturating_add(self.reasoning_output)
     }
 
-    pub fn add_assign(&mut self, rhs: Self) {
-        self.uncached_input = self.uncached_input.saturating_add(rhs.uncached_input);
-        self.cached_input = self.cached_input.saturating_add(rhs.cached_input);
-        self.non_reasoning_output = self
-            .non_reasoning_output
-            .saturating_add(rhs.non_reasoning_output);
-        self.reasoning_output = self.reasoning_output.saturating_add(rhs.reasoning_output);
+    /// Exact total tokens, returning `None` if the sum exceeds `u64::MAX`.
+    #[must_use]
+    pub const fn checked_total(self) -> Option<u64> {
+        let Some(a) = self.uncached_input.checked_add(self.cached_input) else {
+            return None;
+        };
+        let Some(b) = a.checked_add(self.non_reasoning_output) else {
+            return None;
+        };
+        b.checked_add(self.reasoning_output)
+    }
+
+    /// Adds `rhs` saturating on overflow; returns `true` if any component or the
+    /// combined total overflowed `u64::MAX`.
+    pub fn add_assign_checked(&mut self, rhs: Self) -> bool {
+        let mut overflowed = false;
+        for (dst, src) in [
+            (&mut self.uncached_input, rhs.uncached_input),
+            (&mut self.cached_input, rhs.cached_input),
+            (&mut self.non_reasoning_output, rhs.non_reasoning_output),
+            (&mut self.reasoning_output, rhs.reasoning_output),
+        ] {
+            match dst.checked_add(src) {
+                Some(v) => *dst = v,
+                None => {
+                    *dst = u64::MAX;
+                    overflowed = true;
+                }
+            }
+        }
+        overflowed || self.checked_total().is_none()
     }
 }
 
@@ -83,6 +108,7 @@ pub enum CodexUsageDiagnostic {
     CounterRegression,
     ConflictingModel,
     RegressingRevision,
+    CounterOverflow,
 }
 
 impl CodexCounters {
@@ -118,6 +144,16 @@ impl CodexCounters {
     }
 
     #[must_use]
+    pub fn checked_add(self, rhs: Self) -> Option<Self> {
+        Some(Self {
+            input: self.input.checked_add(rhs.input)?,
+            cached_input: self.cached_input.checked_add(rhs.cached_input)?,
+            output: self.output.checked_add(rhs.output)?,
+            reasoning_output: self.reasoning_output.checked_add(rhs.reasoning_output)?,
+        })
+    }
+
+    #[must_use]
     pub const fn is_zero(self) -> bool {
         self.input == 0 && self.cached_input == 0 && self.output == 0 && self.reasoning_output == 0
     }
@@ -143,139 +179,191 @@ pub struct CodexUsageSummary {
     pub diagnostics: Vec<CodexUsageDiagnostic>,
 }
 
-/// Accounts a Codex usage stream enforcing:
-/// - subset partitioning (`cached <= input`, `reasoning <= output`),
-/// - cumulative delta precedence over `last_token_usage`,
-/// - unexplained initial & reset baselines (0 counted) and fork prefix exclusion,
-/// - stable execution-ID deduplication with monotonic revision replacement.
-#[must_use]
-pub fn account_codex_stream(events: &[CodexUsageEvent]) -> CodexUsageSummary {
-    let mut summary = CodexUsageSummary::default();
-    let mut prev_cum: Option<CodexCounters> = None;
-    let mut seen_exec: HashMap<&str, (Option<&str>, CodexCounters)> = HashMap::new();
+struct StreamState<'a> {
+    prev_cum: Option<CodexCounters>,
+    pending_last: CodexCounters,
+    seen_exec: HashMap<&'a str, (Option<&'a str>, Option<CodexCounters>)>,
+    summary: CodexUsageSummary,
+}
 
-    for ev in events {
-        if ev.inherited_fork_prefix {
-            apply_fork_prefix(ev, &mut prev_cum, &mut seen_exec, &mut summary);
-        } else if let Some(cum) = ev.cumulative {
-            apply_cumulative(cum, ev.fresh_origin, &mut prev_cum, &mut summary);
-        } else if let Some(last) = ev.last {
-            apply_last(ev, last, &mut seen_exec, &mut summary);
+impl<'a> StreamState<'a> {
+    fn new() -> Self {
+        Self {
+            prev_cum: None,
+            pending_last: CodexCounters::default(),
+            seen_exec: HashMap::new(),
+            summary: CodexUsageSummary::default(),
         }
     }
 
-    summary
-}
+    fn record_usage(&mut self, part: CodexPartitionedUsage) {
+        if self.summary.usage.add_assign_checked(part) {
+            self.summary
+                .diagnostics
+                .push(CodexUsageDiagnostic::CounterOverflow);
+        }
+    }
 
-fn apply_fork_prefix<'a>(
-    ev: &'a CodexUsageEvent,
-    prev_cum: &mut Option<CodexCounters>,
-    seen_exec: &mut HashMap<&'a str, (Option<&'a str>, CodexCounters)>,
-    summary: &mut CodexUsageSummary,
-) {
-    if let Some(cum) = ev.cumulative {
-        if cum.partition().is_ok() {
-            *prev_cum = Some(cum);
-        } else {
-            summary
+    fn validate_exec_model(&self, ev: &'a CodexUsageEvent) -> Result<(), CodexUsageDiagnostic> {
+        if let Some(id) = ev.execution_id.as_deref()
+            && let Some((prev_model, _)) = self.seen_exec.get(id).copied()
+            && prev_model != ev.model.as_deref()
+        {
+            return Err(CodexUsageDiagnostic::ConflictingModel);
+        }
+        Ok(())
+    }
+
+    fn validate_last(
+        &self,
+        ev: &'a CodexUsageEvent,
+        last: CodexCounters,
+    ) -> Result<(CodexCounters, CodexPartitionedUsage), CodexUsageDiagnostic> {
+        last.partition()?;
+        self.validate_exec_model(ev)?;
+        let delta = match ev
+            .execution_id
+            .as_deref()
+            .and_then(|id| self.seen_exec.get(id).and_then(|(_, prev)| *prev))
+        {
+            None => last,
+            Some(prev_last) => last
+                .checked_delta(prev_last)
+                .ok_or(CodexUsageDiagnostic::RegressingRevision)?,
+        };
+        let part = delta.partition()?;
+        Ok((delta, part))
+    }
+
+    fn validate_optional_last(&self, ev: &'a CodexUsageEvent) -> Result<(), CodexUsageDiagnostic> {
+        match ev.last {
+            Some(last) => self.validate_last(ev, last).map(|_| ()),
+            None => self.validate_exec_model(ev),
+        }
+    }
+
+    fn commit_exec(&mut self, ev: &'a CodexUsageEvent, last: Option<CodexCounters>) {
+        if let Some(id) = ev.execution_id.as_deref() {
+            let prev_last = self.seen_exec.get(id).and_then(|(_, l)| *l);
+            self.seen_exec
+                .insert(id, (ev.model.as_deref(), last.or(prev_last)));
+        }
+    }
+
+    fn apply_fork_prefix(&mut self, ev: &'a CodexUsageEvent) {
+        if let Some(cum) = ev.cumulative
+            && cum.partition().is_err()
+        {
+            self.summary
                 .diagnostics
                 .push(CodexUsageDiagnostic::ImpossibleSubset);
-        }
-    }
-    if let (Some(id), Some(last)) = (ev.execution_id.as_deref(), ev.last) {
-        seen_exec.entry(id).or_insert((ev.model.as_deref(), last));
-    }
-}
-
-fn apply_cumulative(
-    cum: CodexCounters,
-    fresh_origin: bool,
-    prev_cum: &mut Option<CodexCounters>,
-    summary: &mut CodexUsageSummary,
-) {
-    if cum.partition().is_err() {
-        summary
-            .diagnostics
-            .push(CodexUsageDiagnostic::ImpossibleSubset);
-        return;
-    }
-    let delta = match *prev_cum {
-        None if fresh_origin => {
-            *prev_cum = Some(cum);
-            cum
-        }
-        None => {
-            *prev_cum = Some(cum);
             return;
         }
-        Some(prev) => match cum.checked_delta(prev) {
-            Some(d) => {
-                *prev_cum = Some(cum);
-                if d.is_zero() {
-                    return;
-                }
-                d
-            }
-            None => {
-                *prev_cum = Some(cum);
-                summary
-                    .diagnostics
-                    .push(CodexUsageDiagnostic::CounterRegression);
+        if let Err(diag) = self.validate_optional_last(ev) {
+            self.summary.diagnostics.push(diag);
+            return;
+        }
+        if let Some(cum) = ev.cumulative {
+            self.prev_cum = Some(cum);
+            self.pending_last = CodexCounters::default();
+        }
+        self.commit_exec(ev, ev.last);
+    }
+
+    fn apply_cumulative(&mut self, ev: &'a CodexUsageEvent, cum: CodexCounters) {
+        if cum.partition().is_err() {
+            self.summary
+                .diagnostics
+                .push(CodexUsageDiagnostic::ImpossibleSubset);
+            return;
+        }
+        if let Err(diag) = self.validate_optional_last(ev) {
+            self.summary.diagnostics.push(diag);
+            return;
+        }
+        let baseline = match self.prev_cum {
+            None if !ev.fresh_origin => {
+                self.prev_cum = Some(cum);
+                self.pending_last = CodexCounters::default();
+                self.commit_exec(ev, ev.last);
                 return;
             }
-        },
-    };
-    match delta.partition() {
-        Ok(part) => summary.usage.add_assign(part),
-        Err(diag) => summary.diagnostics.push(diag),
+            None => self.pending_last,
+            Some(prev) => match prev.checked_add(self.pending_last) {
+                Some(eff) => eff,
+                None => {
+                    self.summary
+                        .diagnostics
+                        .push(CodexUsageDiagnostic::CounterOverflow);
+                    return;
+                }
+            },
+        };
+        let Some(delta) = cum.checked_delta(baseline) else {
+            self.prev_cum = Some(cum);
+            self.pending_last = CodexCounters::default();
+            self.commit_exec(ev, ev.last);
+            self.summary
+                .diagnostics
+                .push(CodexUsageDiagnostic::CounterRegression);
+            return;
+        };
+        let part = match delta.partition() {
+            Ok(p) => p,
+            Err(diag) => {
+                self.summary.diagnostics.push(diag);
+                return;
+            }
+        };
+        self.prev_cum = Some(cum);
+        self.pending_last = CodexCounters::default();
+        self.commit_exec(ev, ev.last);
+        if !delta.is_zero() {
+            self.record_usage(part);
+        }
+    }
+
+    fn apply_last(&mut self, ev: &'a CodexUsageEvent, last: CodexCounters) {
+        let (delta, part) = match self.validate_last(ev, last) {
+            Ok(v) => v,
+            Err(diag) => {
+                self.summary.diagnostics.push(diag);
+                return;
+            }
+        };
+        let Some(next_pending) = self.pending_last.checked_add(delta) else {
+            self.summary
+                .diagnostics
+                .push(CodexUsageDiagnostic::CounterOverflow);
+            return;
+        };
+        self.commit_exec(ev, Some(last));
+        self.pending_last = next_pending;
+        if !delta.is_zero() {
+            self.record_usage(part);
+        }
     }
 }
 
-fn apply_last<'a>(
-    ev: &'a CodexUsageEvent,
-    last: CodexCounters,
-    seen_exec: &mut HashMap<&'a str, (Option<&'a str>, CodexCounters)>,
-    summary: &mut CodexUsageSummary,
-) {
-    if last.partition().is_err() {
-        summary
-            .diagnostics
-            .push(CodexUsageDiagnostic::ImpossibleSubset);
-        return;
-    }
-    let delta = if let Some(id) = ev.execution_id.as_deref() {
-        match seen_exec.get(id).copied() {
-            None => {
-                seen_exec.insert(id, (ev.model.as_deref(), last));
-                last
-            }
-            Some((prev_model, prev_last)) => {
-                if prev_model != ev.model.as_deref() {
-                    summary
-                        .diagnostics
-                        .push(CodexUsageDiagnostic::ConflictingModel);
-                    return;
-                }
-                let Some(d) = last.checked_delta(prev_last) else {
-                    summary
-                        .diagnostics
-                        .push(CodexUsageDiagnostic::RegressingRevision);
-                    return;
-                };
-                seen_exec.insert(id, (ev.model.as_deref(), last));
-                if d.is_zero() {
-                    return;
-                }
-                d
-            }
+/// Accounts a Codex usage stream enforcing:
+/// - subset partitioning (`cached <= input`, `reasoning <= output`),
+/// - cumulative delta precedence reconciled with `last_token_usage`,
+/// - unexplained initial & reset baselines (0 counted) and fork prefix exclusion,
+/// - stable execution-ID deduplication with monotonic revision replacement,
+/// - explicit overflow diagnostics without wrapping or panicking.
+#[must_use]
+pub fn account_codex_stream(events: &[CodexUsageEvent]) -> CodexUsageSummary {
+    let mut state = StreamState::new();
+    for ev in events {
+        if ev.inherited_fork_prefix {
+            state.apply_fork_prefix(ev);
+        } else if let Some(cum) = ev.cumulative {
+            state.apply_cumulative(ev, cum);
+        } else if let Some(last) = ev.last {
+            state.apply_last(ev, last);
         }
-    } else {
-        last
-    };
-    match delta.partition() {
-        Ok(part) => summary.usage.add_assign(part),
-        Err(diag) => summary.diagnostics.push(diag),
     }
+    state.summary
 }
 
 #[cfg(test)]
