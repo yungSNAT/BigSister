@@ -48,8 +48,17 @@ pub struct AppSession {
 }
 
 #[derive(Default)]
+struct CounterStamps {
+    record: Option<Timestamp>,
+    input: Option<Timestamp>,
+    output: Option<Timestamp>,
+    cache_read: Option<Timestamp>,
+    cache_write: Option<Timestamp>,
+}
+
+#[derive(Default)]
 struct ReconcileState {
-    merged: HashMap<(String, String), (Option<Timestamp>, MergedRecord)>,
+    merged: HashMap<(String, String), (CounterStamps, MergedRecord)>,
     order: Vec<(String, String)>,
     skipped: u64,
     seq: usize,
@@ -254,26 +263,71 @@ fn fold_row(
             return 1;
         }
         state.order.push(key.clone());
-        state
-            .merged
-            .insert(key.clone(), (None, MergedRecord::default()));
+        state.merged.insert(
+            key.clone(),
+            (CounterStamps::default(), MergedRecord::default()),
+        );
     }
     let model = extract_model(&v);
     let ts = row_timestamp(&v, created_at);
     let parsed_ts = ts.as_str().and_then(|s| s.parse::<Timestamp>().ok());
     let usage = extract_row_usage(&v);
     let tools = extract_tool_uses(&v, idx, "copilot_app");
-    let (prev_ts, rec) = state.merged.get_mut(&key).expect("inserted");
-    let is_older = matches!((*prev_ts, parsed_ts), (Some(p), Some(n)) if n < p);
-    if is_older {
-        rec.update(idx, model, Value::Null, None, tools);
+    let (stamps, rec) = state.merged.get_mut(&key).expect("inserted");
+    let is_older = matches!((stamps.record, parsed_ts), (Some(p), Some(n)) if n < p);
+    let rec_ts = if is_older {
+        Value::Null
     } else {
         if parsed_ts.is_some() {
-            *prev_ts = parsed_ts;
+            stamps.record = parsed_ts;
         }
-        rec.update(idx, model, ts, usage, tools);
+        ts
+    };
+    rec.update(idx, model, rec_ts, None, tools);
+    if let Some(u) = usage {
+        merge_usage(&mut rec.usage, stamps, u, parsed_ts);
     }
     0
+}
+
+fn merge_usage(
+    dst: &mut TokenCounts,
+    stamps: &mut CounterStamps,
+    u: TokenCounts,
+    ts: Option<Timestamp>,
+) {
+    merge_counter(&mut dst.input, &mut stamps.input, u.input, ts);
+    merge_counter(&mut dst.output, &mut stamps.output, u.output, ts);
+    merge_counter(
+        &mut dst.cache_read,
+        &mut stamps.cache_read,
+        u.cache_read,
+        ts,
+    );
+    merge_counter(
+        &mut dst.cache_write,
+        &mut stamps.cache_write,
+        u.cache_write,
+        ts,
+    );
+}
+
+fn merge_counter(
+    slot: &mut Option<u64>,
+    slot_ts: &mut Option<Timestamp>,
+    val: Option<u64>,
+    ts: Option<Timestamp>,
+) {
+    let Some(v) = val else {
+        return;
+    };
+    let older = matches!((*slot_ts, ts), (Some(p), Some(n)) if n < p);
+    if slot.is_none() || !older {
+        *slot = Some(v);
+        if ts.is_some() {
+            *slot_ts = ts;
+        }
+    }
 }
 
 fn row_timestamp(v: &Value, created_at: Option<i64>) -> Value {

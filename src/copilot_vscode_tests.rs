@@ -102,7 +102,7 @@ fn vscode_enforces_caps_depth_blank_jsonl_and_tool_round_edges() {
     );
     assert!(read_file(&big).is_ok());
 
-    let blank_jsonl = "\n{\"usage\":{\"inputTokens\":5}}\n\nnot-json\n";
+    let blank_jsonl = "\n{\"requestId\":\"b1\",\"usage\":{\"inputTokens\":5}}\n\nnot-json\n";
     let parsed = parse_session_document(blank_jsonl);
     assert_eq!(parsed.lines.len(), 1);
     assert_eq!(parsed.skipped, 1);
@@ -180,4 +180,53 @@ fn vscode_keeps_unidentified_requests_and_sessionless_files_separate() {
     let merged = read_root(&tmp).into_iter().next().unwrap().expect("ok");
     let _ = std::fs::remove_dir_all(&tmp);
     assert_eq!(merged.lines.len(), 2);
+}
+
+#[test]
+fn vscode_bounds_ids_memory_and_ignores_unrelated_workspace_json() {
+    // Oversized UTF-8 sessionId bounded cleanly (landing inside multi-byte char) and aggregate memory budget enforced.
+    let big_sid = format!("a{}", "é".repeat(200));
+    let bounded = bound_id(&big_sid);
+    assert!(bounded.len() <= MAX_ID_BYTES);
+    assert!(!is_copilot_session_doc(&json!(123)));
+    let docs = vec![json!({
+        "sessionId": big_sid,
+        "requests": [
+            {"requestId": "r1", "usage": {"inputTokens": 10}},
+            {"requestId": "r2", "usage": {"inputTokens": 20}}
+        ]
+    })];
+    let tight = reconcile_requests_bounded(&docs, 100, 500);
+    assert!(tight.lines.len() <= 1);
+    assert!(tight.skipped >= 1);
+
+    // Unrelated JSON in workspaceStorage outside chatSessions is ignored; generic doc without Copilot markers skipped.
+    let tmp = temp_dir("ws-filter");
+    let ws = tmp.join("workspaceStorage").join("hash1");
+    std::fs::create_dir_all(ws.join("chatSessions")).expect("mkdir");
+    std::fs::write(
+        ws.join("unrelated.json"),
+        r#"{"usage":{"inputTokens":99999}}"#,
+    )
+    .expect("write unrelated");
+    std::fs::write(
+        ws.join("chatSessions").join("generic.json"),
+        r#"{"usage":{"inputTokens":77777}}"#,
+    )
+    .expect("write generic");
+    std::fs::write(
+        ws.join("chatSessions").join("real.json"),
+        r#"{"sessionId":"s-real","requests":[{"requestId":"r1","modelId":"gpt-4o","usage":{"inputTokens":55}}]}"#,
+    )
+    .expect("write real");
+    let res = read_root(&tmp.join("workspaceStorage"))
+        .into_iter()
+        .next()
+        .unwrap()
+        .expect("ok");
+    let _ = std::fs::remove_dir_all(&tmp);
+    assert_eq!(res.lines.len(), 1);
+    assert!(res.lines[0].contains("\"input_tokens\":55"));
+    assert!(!res.lines[0].contains("99999"));
+    assert!(!res.lines[0].contains("77777"));
 }

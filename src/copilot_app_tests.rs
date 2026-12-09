@@ -225,3 +225,31 @@ fn copilot_app_skips_symlink_directories() {
     }
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn copilot_app_reconciles_complementary_counters_independent_of_filename_order() {
+    let tmp = temp_dir("comp-order");
+    // Newer snapshot in "0_newer.db" (missing outputTokens), older in "9_older.db" (has outputTokens).
+    Connection::open(tmp.join("0_newer.db"))
+        .expect("open")
+        .execute_batch(
+            "CREATE TABLE chat_turns (session_id TEXT, turn_id TEXT, created_at INTEGER, data TEXT);
+             INSERT INTO chat_turns VALUES ('s1', 't1', 1765000200, '{\"model\":\"gpt-4o\",\"usage\":{\"inputTokens\":900}}');",
+        )
+        .expect("seed newer");
+    Connection::open(tmp.join("9_older.db"))
+        .expect("open")
+        .execute_batch(
+            "CREATE TABLE chat_turns (session_id TEXT, turn_id TEXT, created_at INTEGER, data TEXT);
+             INSERT INTO chat_turns VALUES ('s1', 't1', 1765000100, '{\"model\":\"gpt-4o\",\"usage\":{\"inputTokens\":100,\"outputTokens\":40}}');
+             INSERT INTO chat_turns VALUES ('s1', 't1', NULL, '{\"usage\":{\"cacheReadInputTokens\":15}}');",
+        )
+        .expect("seed older");
+    let sess = read_root(&tmp).into_iter().next().unwrap().expect("ok");
+    let _ = std::fs::remove_dir_all(&tmp);
+    assert_eq!(sess.lines.len(), 1);
+    let v: Value = serde_json::from_str(&sess.lines[0]).expect("json");
+    assert_eq!(v["message"]["usage"]["input_tokens"], 900);
+    assert_eq!(v["message"]["usage"]["output_tokens"], 40);
+    assert_eq!(v["message"]["usage"]["cache_read_input_tokens"], 15);
+}

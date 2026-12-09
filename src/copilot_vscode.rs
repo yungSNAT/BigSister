@@ -25,6 +25,10 @@ mod tests;
 
 /// Maximum single VS Code chat-session JSON file size read into memory (16 MiB).
 const MAX_VSCODE_JSON_BYTES: u64 = 16 * 1024 * 1024;
+/// Maximum byte length retained for a single session or request identifier.
+const MAX_ID_BYTES: usize = 256;
+/// Aggregate retained key/state memory budget across reconciled VS Code sessions (4 MiB).
+const MAX_RETAINED_BYTES: usize = 4 * 1024 * 1024;
 
 /// A reconciled VS Code Copilot session ready for BigSister's detectors.
 pub struct VscodeSession {
@@ -36,23 +40,37 @@ pub struct VscodeSession {
 struct VscodeState {
     merged: HashMap<(String, String), (usize, MergedRecord)>,
     order: Vec<(String, String)>,
+    retained_bytes: usize,
     skipped: u64,
     seq: usize,
 }
 
 impl VscodeState {
-    fn fold_docs(&mut self, docs: &[Value], default_session: &str, max_keys: usize) {
+    fn fold_docs(
+        &mut self,
+        docs: &[Value],
+        default_session: &str,
+        max_keys: usize,
+        max_retained: usize,
+    ) {
         for doc in docs {
-            let session_id = first_non_empty_str(doc, &["sessionId", "session_id", "id"])
-                .unwrap_or(default_session)
-                .to_owned();
+            if !is_copilot_session_doc(doc) {
+                self.skipped += 1;
+                continue;
+            }
+            let session_id = bound_id(
+                first_non_empty_str(doc, &["sessionId", "session_id", "id"])
+                    .unwrap_or(default_session),
+            );
             let fallback_ts = doc_timestamp(doc);
             let Some(reqs) = doc.get("requests").and_then(Value::as_array) else {
-                self.skipped += self.observe_request(&session_id, doc, &fallback_ts, max_keys);
+                self.skipped +=
+                    self.observe_request(&session_id, doc, &fallback_ts, max_keys, max_retained);
                 continue;
             };
             for req in reqs {
-                self.skipped += self.observe_request(&session_id, req, &fallback_ts, max_keys);
+                self.skipped +=
+                    self.observe_request(&session_id, req, &fallback_ts, max_keys, max_retained);
             }
         }
     }
@@ -63,6 +81,7 @@ impl VscodeState {
         req: &Value,
         fallback_ts: &Value,
         max_keys: usize,
+        max_retained: usize,
     ) -> u64 {
         let n = self.seq;
         self.seq += 1;
@@ -76,12 +95,18 @@ impl VscodeState {
         } else {
             own_ts.clone()
         };
-        let req_id = stable_request_id(req, &own_ts, model, n);
+        let req_id = bound_id(&stable_request_id(req, &own_ts, model, n));
         let key = (session.to_owned(), req_id);
         if !self.merged.contains_key(&key) {
-            if self.merged.len() >= max_keys {
+            let cost = (key.0.len() + key.1.len())
+                .saturating_mul(2)
+                .saturating_add(128);
+            if self.merged.len() >= max_keys
+                || self.retained_bytes.saturating_add(cost) > max_retained
+            {
                 return 1;
             }
+            self.retained_bytes = self.retained_bytes.saturating_add(cost);
             self.order.push(key.clone());
             self.merged
                 .insert(key.clone(), (n, MergedRecord::default()));
@@ -111,7 +136,8 @@ impl VscodeState {
 /// reconciling each file incrementally into bounded shared state.
 pub fn read_root(root: &Path) -> Vec<Result<VscodeSession, String>> {
     let mut files = Vec::new();
-    collect_json_files(root, 0, &mut files);
+    let require_chat_dir = is_workspace_storage_root(root);
+    collect_json_files(root, 0, !require_chat_dir, &mut files);
     files.sort();
     let mut state = VscodeState::default();
     let mut results = Vec::new();
@@ -122,7 +148,12 @@ pub fn read_root(root: &Path) -> Vec<Result<VscodeSession, String>> {
                 any_ok = true;
                 state.skipped += skipped;
                 let default_session = format!("vscode-file-{file_idx}");
-                state.fold_docs(&file_docs, &default_session, MAX_TRACKED_KEYS);
+                state.fold_docs(
+                    &file_docs,
+                    &default_session,
+                    MAX_TRACKED_KEYS,
+                    MAX_RETAINED_BYTES,
+                );
             }
             Err(e) => results.push(Err(e)),
         }
@@ -133,7 +164,18 @@ pub fn read_root(root: &Path) -> Vec<Result<VscodeSession, String>> {
     results
 }
 
-fn collect_json_files(dir: &Path, depth: usize, out: &mut Vec<std::path::PathBuf>) {
+fn is_workspace_storage_root(root: &Path) -> bool {
+    root.file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case("workspaceStorage"))
+}
+
+fn collect_json_files(
+    dir: &Path,
+    depth: usize,
+    in_chat_dir: bool,
+    out: &mut Vec<std::path::PathBuf>,
+) {
     if depth > 4 {
         return;
     }
@@ -149,11 +191,38 @@ fn collect_json_files(dir: &Path, depth: usize, out: &mut Vec<std::path::PathBuf
             continue;
         };
         if meta.is_dir() {
-            collect_json_files(&path, depth + 1, out);
-        } else if meta.is_file() && is_session_json(&path) {
+            let next_in_chat = in_chat_dir
+                || path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.eq_ignore_ascii_case("chatSessions"));
+            collect_json_files(&path, depth + 1, next_in_chat, out);
+        } else if in_chat_dir && meta.is_file() && is_session_json(&path) {
             out.push(path);
         }
     }
+}
+
+fn bound_id(raw: &str) -> String {
+    if raw.len() <= MAX_ID_BYTES {
+        return raw.to_owned();
+    }
+    let mut end = MAX_ID_BYTES;
+    while !raw.is_char_boundary(end) {
+        end -= 1;
+    }
+    raw[..end].to_owned()
+}
+
+fn is_copilot_session_doc(doc: &Value) -> bool {
+    let Some(obj) = doc.as_object() else {
+        return false;
+    };
+    obj.get("requests").is_some_and(Value::is_array)
+        || obj.contains_key("sessionId")
+        || obj.contains_key("requestId")
+        || obj.contains_key("responderUsername")
+        || obj.contains_key("requesterUsername")
 }
 
 fn is_session_json(path: &Path) -> bool {
@@ -221,8 +290,16 @@ fn parse_docs(raw: &str) -> (Vec<Value>, u64) {
 }
 
 fn reconcile_requests_capped(docs: &[Value], max_keys: usize) -> VscodeSession {
+    reconcile_requests_bounded(docs, max_keys, MAX_RETAINED_BYTES)
+}
+
+fn reconcile_requests_bounded(
+    docs: &[Value],
+    max_keys: usize,
+    max_retained: usize,
+) -> VscodeSession {
     let mut state = VscodeState::default();
-    state.fold_docs(docs, "vscode", max_keys);
+    state.fold_docs(docs, "vscode", max_keys, max_retained);
     state.finish()
 }
 

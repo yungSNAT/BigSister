@@ -9,10 +9,19 @@
 
 use std::io::{ErrorKind, Read};
 use std::path::Path;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::SystemTime;
 
 use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+use rusqlite::limits::Limit;
 use rusqlite::{Connection, MAIN_DB};
+
+/// Hard SQLite string/blob allocation cap during integrity checks and queries (1 MiB).
+const SQLITE_MAX_VALUE_BYTES: i32 = 1_048_576;
+/// Maximum expression nesting depth permitted in untrusted schemas.
+const SQLITE_MAX_EXPR_DEPTH: i32 = 64;
+/// Maximum progress-handler ticks (x100 VM ops = 5M ops) per connection.
+const SQLITE_MAX_VM_TICKS: u32 = 50_000;
 
 /// Maximum database file size copied into memory when bounded (64 MiB).
 pub(crate) const MAX_SQLITE_BYTES: u64 = 64 * 1024 * 1024;
@@ -168,8 +177,20 @@ fn deserialize_and_harden(
     let mut conn = Connection::open_in_memory().map_err(|e| e.to_string())?;
     conn.deserialize_read_exact(MAIN_DB, copy, copy.len(), true)
         .map_err(|e| e.to_string())?;
-    conn.execute_batch("PRAGMA temp_store = MEMORY; PRAGMA query_only = ON;")
+    conn.execute_batch(
+        "PRAGMA trusted_schema = OFF; PRAGMA temp_store = MEMORY; PRAGMA query_only = ON;",
+    )
+    .map_err(|e| e.to_string())?;
+    conn.set_limit(Limit::SQLITE_LIMIT_LENGTH, SQLITE_MAX_VALUE_BYTES)
         .map_err(|e| e.to_string())?;
+    conn.set_limit(Limit::SQLITE_LIMIT_EXPR_DEPTH, SQLITE_MAX_EXPR_DEPTH)
+        .map_err(|e| e.to_string())?;
+    let ticks = AtomicU32::new(0);
+    conn.progress_handler(
+        100,
+        Some(move || ticks.fetch_add(1, Ordering::Relaxed) >= SQLITE_MAX_VM_TICKS),
+    )
+    .map_err(|e| e.to_string())?;
     let check: String = conn
         .query_row("PRAGMA quick_check(1)", [], |r| r.get(0))
         .map_err(|e| e.to_string())?;
@@ -285,6 +306,26 @@ mod tests {
         let j_err = open_snapshot(&db, &["allowed"], "Test", Some(MAX_SQLITE_BYTES))
             .expect_err("journal refused");
         assert!(j_err.contains("rollback journal"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn snapshot_rejects_resource_intensive_schema_check_during_quick_check() {
+        let dir = std::env::temp_dir().join(format!("bs-snap-chk-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let db = dir.join("bomb.db");
+        let c = Connection::open(&db).expect("open");
+        c.execute_batch(
+            "CREATE TABLE t (x INTEGER CHECK(length(zeroblob(2000000)) > 0));
+             INSERT INTO t VALUES (1);",
+        )
+        .expect("seed check bomb");
+        drop(c);
+
+        let err = open_snapshot(&db, &["t"], "Test", Some(MAX_SQLITE_BYTES))
+            .expect_err("oversized CHECK allocation must be rejected");
+        assert!(!err.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

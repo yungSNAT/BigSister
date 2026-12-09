@@ -171,11 +171,32 @@ fn copilot_app_e2e_sqlite_snapshot_isolates_wal_and_supports_diff() {
     assert_eq!(opus["input_tokens"], 4000);
     assert!(opus["input_usd_est"].as_f64().unwrap_or(0.0) > 0.0);
 
+    assert_copilot_app_diff(&left, &right);
+}
+
+fn assert_copilot_app_diff(left: &std::path::Path, right: &std::path::Path) {
     let diff_json = run_bigsister(&[
         "diff",
         "--json",
         left.to_str().unwrap(),
         right.to_str().unwrap(),
     ]);
-    assert!(diff_json.is_object());
+    assert_eq!(diff_json["records_scanned"], true);
+    let diff_rows = diff_json["detectors"]["diff"]["tables"][0]["rows"]
+        .as_array()
+        .expect("diff rows");
+    let metric = |name: &str| {
+        diff_rows
+            .iter()
+            .find(|r| r["metric"] == name)
+            .expect("metric row")
+    };
+    assert_eq!(metric("turns")["before"], 1);
+    assert_eq!(metric("turns")["after"], 1);
+    assert_eq!(metric("input_tokens")["before"], 4000);
+    assert_eq!(metric("input_tokens")["after"], 6000);
+    assert_eq!(metric("input_tokens")["delta"], 2000);
+    assert_eq!(metric("output_tokens")["before"], 200);
+    assert_eq!(metric("output_tokens")["after"], 300);
+    assert_eq!(metric("output_tokens")["delta"], 100);
 }
