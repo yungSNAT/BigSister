@@ -25,7 +25,17 @@ thread_local! {
             .expect("fuzz antigravity folder");
         std::fs::create_dir_all(dir.join("cline/s")).expect("fuzz cline folder");
         for sub in ["before", "after"] {
-            for agent in ["claude", "codex", "pi", "gemini", "qwen", "opencode", "cline"] {
+            for agent in [
+                "claude",
+                "codex",
+                "pi",
+                "gemini",
+                "qwen",
+                "opencode",
+                "cline",
+                "cursor",
+                "copilot-cli",
+            ] {
                 std::fs::create_dir_all(dir.join(sub).join(agent)).expect("fuzz diff folder");
             }
         }
@@ -48,6 +58,8 @@ fn diff_cli(before: String, after: String, json: bool, csv: bool) -> Cli {
         antigravity_root: Vec::new(),
         antigravity_cli_root: Vec::new(),
         cline_root: Vec::new(),
+        cursor_root: Vec::new(),
+        copilot_cli_root: Vec::new(),
         otlp_root: Vec::new(),
         json,
         csv,
@@ -91,6 +103,8 @@ fuzz_target!(|data: &[u8]| {
         (Agent::Qwen, scan_dir.clone()),
         (Agent::Antigravity, antigravity),
         (Agent::Cline, cline),
+        (Agent::Cursor, scan_dir.clone()),
+        (Agent::CopilotCli, scan_dir.clone()),
         (Agent::Otlp, scan_dir.clone()),
         (Agent::OpenCode, scan_dir),
     ];

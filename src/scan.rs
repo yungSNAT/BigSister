@@ -36,6 +36,8 @@ pub enum Agent {
     Antigravity,
     AntigravityCli,
     Cline,
+    Cursor,
+    CopilotCli,
     /// GenAI spans in OTLP/JSON trace files ([`crate::otlp`]).
     Otlp,
 }
@@ -53,6 +55,8 @@ impl Agent {
             Agent::Antigravity => "antigravity-desktop",
             Agent::AntigravityCli => "antigravity-cli",
             Agent::Cline => "cline",
+            Agent::Cursor => "cursor",
+            Agent::CopilotCli => "copilot-cli",
             Agent::Otlp => "otlp",
         }
     }
@@ -77,6 +81,8 @@ impl Agent {
                 | Agent::Antigravity
                 | Agent::AntigravityCli
                 | Agent::Cline
+                | Agent::Cursor
+                | Agent::CopilotCli
                 | Agent::Otlp
         )
     }

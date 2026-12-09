@@ -30,6 +30,8 @@ pub struct Cli {
             "antigravity_root",
             "antigravity_cli_root",
             "cline_root",
+            "cursor_root",
+            "copilot_cli_root",
             "otlp_root",
         ]
     )]
@@ -77,6 +79,12 @@ pub struct Cli {
     /// Cline transcript folder, repeatable [default: ~/.cline/data/sessions, ~/.cline/data/tasks, VS Code tasks]
     #[arg(long, global = true, value_name = "DIR")]
     pub cline_root: Vec<PathBuf>,
+    /// Cursor project transcript folder, repeatable [default: ~/.cursor/projects]
+    #[arg(long, global = true, value_name = "DIR")]
+    pub cursor_root: Vec<PathBuf>,
+    /// Copilot CLI session folder, repeatable [default: ~/.copilot/session-state]
+    #[arg(long, global = true, value_name = "DIR")]
+    pub copilot_cli_root: Vec<PathBuf>,
     /// Folder of OTLP/JSON trace files holding GenAI spans (*.json, *.jsonl, *.jsonl.zst), repeatable; read only when given. A session also read from transcripts counts twice
     #[arg(long, global = true, value_name = "DIR")]
     pub otlp_root: Vec<PathBuf>,
@@ -212,6 +220,8 @@ pub enum AgentChoice {
     AntigravityDesktop,
     AntigravityCli,
     Cline,
+    Cursor,
+    CopilotCli,
     Otlp,
     All,
 }
