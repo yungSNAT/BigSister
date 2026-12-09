@@ -7,9 +7,10 @@
 //! - Call-to-turn associations are preserved across both per-call and
 //!   cumulative records regardless of ordering.
 //! - Per-turn and per-session aggregates are precomputed once before emission
-//!   (O(N) total). All tracking maps are strictly bounded by `max_keys`; lines
-//!   that cannot be tracked past `max_keys` fail closed as skipped lines rather
-//!   than emitting unreconciled duplicates.
+//!   (O(N) total). Each indexing map holds at most `max_keys` entries (derived
+//!   aggregates hold at most `2 * max_keys` entries); lines or turn buckets
+//!   affected by `max_keys` saturation fail closed as skipped lines rather than
+//!   emitting unreconciled duplicates.
 //! - Turn cumulative snapshots emit only the residual above per-call usage in
 //!   that `(session, turn)`; session cumulative snapshots emit only the
 //!   residual above all per-call + turn-residual usage in that session.
@@ -48,6 +49,7 @@ struct CumBucket {
     timestamp: Value,
     high_water: TokenCounts,
     tools: Vec<Value>,
+    tainted: bool,
 }
 
 impl CumBucket {
@@ -158,6 +160,22 @@ impl CopilotCli {
             let ck = (session.clone(), cid.clone());
             if self.call_turn.contains_key(&ck) || self.call_turn.len() < self.max_keys {
                 self.call_turn.entry(ck).or_insert_with(|| t.clone());
+            } else {
+                // Fail closed on the affected turn bucket (inserting a tombstone if space
+                // allows) so later untagged cumulative records cannot create a fresh bucket.
+                let tk = (session, t.clone());
+                if let Some(b) = self.turn_cum.get_mut(&tk) {
+                    b.tainted = true;
+                } else if self.turn_cum.len() < self.max_keys {
+                    self.turn_cum.insert(
+                        tk,
+                        CumBucket {
+                            tainted: true,
+                            ..CumBucket::default()
+                        },
+                    );
+                }
+                return;
             }
         }
         let model = extract_model(&v);
@@ -236,6 +254,9 @@ impl CopilotCli {
             }
         }
         for ((s, turn), b) in &self.turn_cum {
+            if b.tainted {
+                continue;
+            }
             let turn_pc = agg
                 .per_call_by_turn
                 .get(&(s.clone(), turn.clone()))
@@ -295,6 +316,9 @@ impl CopilotCli {
             let Some(b) = self.turn_cum.get(&key) else {
                 return 1;
             };
+            if b.tainted {
+                return 1;
+            }
             if b.last_line == n {
                 let covered = agg.per_call_by_turn.get(&key).copied().unwrap_or_default();
                 let delta = sub_counts(b.high_water, covered, covered.is_empty());

@@ -76,7 +76,7 @@ fn explicit_zero_cumulative_and_overflow_reconciliation_stay_exact() {
     let mut capped = CopilotCli::with_max_keys(1);
     let cap_lines = [
         r#"{"sessionId":"a","callId":"c1","turnId":"t1","usage":{"inputTokens":5}}"#,
-        r#"{"sessionId":"a","callId":"c2","turnId":"t1","usage":{"inputTokens":6}}"#,
+        r#"{"sessionId":"a","callId":"c2","usage":{"inputTokens":6}}"#,
         r#"{"sessionId":"a","cumulativeUsage":{"inputTokens":11}}"#,
         r#"{"sessionId":"a","turnId":"t1","totalUsage":{"inputTokens":11}}"#,
         r#"{"sessionId":"b","turnId":"t2","totalUsage":{"inputTokens":20}}"#,
@@ -93,4 +93,40 @@ fn explicit_zero_cumulative_and_overflow_reconciliation_stay_exact() {
     );
     assert_eq!(sum_input(&cap_out, "a"), 11);
     assert_eq!(sum_input(&cap_out, "b"), 0);
+}
+
+#[test]
+fn call_turn_saturation_taints_turn_bucket_and_fails_closed() {
+    let mut ct_cap = CopilotCli::with_max_keys(1);
+    let ct_lines = [
+        r#"{"sessionId":"s","callId":"c1","usage":{"inputTokens":10}}"#,
+        r#"{"sessionId":"s","callId":"c2","turnId":"t1","totalUsage":{"inputTokens":10}}"#,
+        r#"{"sessionId":"s","callId":"c1","turnId":"t1","totalUsage":{"inputTokens":10}}"#,
+        r#"{"sessionId":"s","callId":"c3","turnId":"t2","totalUsage":{"inputTokens":10}}"#,
+    ];
+    for l in ct_lines {
+        ct_cap.index(l);
+    }
+    let mut ct_out = Vec::new();
+    let ct_skipped: u64 = ct_lines.iter().map(|l| ct_cap.read(l, &mut ct_out)).sum();
+    assert_eq!(
+        ct_skipped, 3,
+        "tainted and rejected turn buckets must fail closed"
+    );
+    assert_eq!(sum_input(&ct_out, "s"), 10);
+
+    // Tombstone prevents a later untagged cumulative line from creating an untainted bucket.
+    let mut tomb = CopilotCli::with_max_keys(1);
+    let tomb_lines = [
+        r#"{"sessionId":"s","callId":"c1","turnId":"t0","usage":{"inputTokens":10}}"#,
+        r#"{"sessionId":"s","callId":"c2","turnId":"t1","totalUsage":{"inputTokens":10}}"#,
+        r#"{"sessionId":"s","turnId":"t1","totalUsage":{"inputTokens":10}}"#,
+    ];
+    for l in tomb_lines {
+        tomb.index(l);
+    }
+    let mut tomb_out = Vec::new();
+    let tomb_skipped: u64 = tomb_lines.iter().map(|l| tomb.read(l, &mut tomb_out)).sum();
+    assert_eq!(tomb_skipped, 2, "tombstoned turn bucket must fail closed");
+    assert_eq!(sum_input(&tomb_out, "s"), 10);
 }
