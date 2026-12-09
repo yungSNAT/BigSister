@@ -374,3 +374,49 @@ fn overflow_dropped_timestamp_does_not_hide_a_valid_copy() {
     assert_eq!(out[0]["id"], "t1/s3");
     assert_eq!(out[0]["timestamp"], "2026-11-10T01:00:00Z");
 }
+
+#[test]
+fn reformed_agent_genai_span_preserves_session_model_usage_and_pricing() {
+    let span = inference(
+        "turn-1",
+        "1796800000000000000",
+        vec![
+            attr("gen_ai.system", json!({"stringValue": "reformed-agent"})),
+            attr(
+                "gen_ai.conversation.id",
+                json!({"stringValue": "ra-session-01"}),
+            ),
+            attr(
+                "gen_ai.request.model",
+                json!({"stringValue": "gemini-4-neon"}),
+            ),
+            attr(
+                "gen_ai.response.model",
+                json!({"stringValue": "gemini-4-neon"}),
+            ),
+            attr("gen_ai.usage.input_tokens", json!({"intValue": "2500"})),
+            attr(
+                "gen_ai.usage.cache_read.input_tokens",
+                json!({"intValue": "500"}),
+            ),
+            attr("gen_ai.usage.output_tokens", json!({"intValue": "400"})),
+        ],
+    );
+    let (out, bad) = records(&export(&[span]));
+    assert_eq!(bad, 0);
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0]["sessionId"], "ra-session-01");
+    assert_eq!(out[0]["message"]["id"], "t1/turn-1");
+    assert_eq!(out[0]["message"]["model"], "gemini-4-neon");
+    assert_eq!(
+        out[0]["message"]["usage"],
+        json!({
+            "input_tokens": 2000,
+            "cache_read_input_tokens": 500,
+            "cache_creation_input_tokens": 0,
+            "output_tokens": 400
+        })
+    );
+    let prices = crate::prices::Prices::bundled();
+    assert_eq!(prices.base_usd_per_mtok("gemini-4-neon"), Some(3.0));
+}
