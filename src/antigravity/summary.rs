@@ -95,7 +95,7 @@ fn discover_root_conversations(root: &Path, files: &[PathBuf]) -> BTreeSet<Strin
             }
             if let Some(name) = entry.file_name().to_str()
                 && is_safe_conversation_id(name)
-                && entry.path().join(".system_generated").join("logs").is_dir()
+                && entry.path().join(".system_generated").is_dir()
             {
                 ids.insert(name.to_owned());
             }
@@ -290,31 +290,31 @@ mod tests {
     #[test]
     fn tally_log_usage_skips_oversized_and_invalid_utf8_lines_without_aborting() {
         let mut raw = Vec::new();
-        raw.extend_from_slice(&[b'x'; 128]); // > cap=64, skipped
-        raw.push(b'\n');
-        raw.extend_from_slice(b"\xff\xfe invalid utf8\n");
+        let oversized = format!(
+            "{{\"type\":\"PLANNER_RESPONSE\",\"input_tokens\":9999,\"pad\":\"{}\"}}\n",
+            "x".repeat(160)
+        );
+        raw.extend_from_slice(oversized.as_bytes());
+        raw.extend_from_slice(b"{\"type\":\"PLANNER_RESPONSE\",\"input_tokens\":5,\"note\":\"");
+        raw.extend_from_slice(b"\xff\xfe");
+        raw.extend_from_slice(b"\"}\n");
         raw.extend_from_slice(
             b"{\"type\":\"PLANNER_RESPONSE\",\"input_tokens\":11,\"output_tokens\":4}\n",
         );
         let usage =
-            tally_log_usage_from_reader(Box::new(std::io::Cursor::new(raw)), 64, None, None);
-        assert_eq!((usage.input_tokens, usage.output_tokens), (11, 4));
+            tally_log_usage_from_reader(Box::new(std::io::Cursor::new(raw)), 128, None, None);
+        assert_eq!((usage.input_tokens, usage.output_tokens), (16, 4));
     }
 
     #[test]
-    fn summarize_root_discovers_out_of_window_parent_so_child_stays_subagent() {
+    fn summarize_root_discovers_metadata_only_parent_so_child_stays_subagent() {
         let base = std::env::temp_dir().join(format!("bigsister-a1-oow-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let root = base.join("brain");
-        let p_logs = root
-            .join("parent-old")
-            .join(".system_generated")
-            .join("logs");
         let c_logs = root
             .join("child-new")
             .join(".system_generated")
             .join("logs");
-        std::fs::create_dir_all(&p_logs).expect("p");
         std::fs::create_dir_all(&c_logs).expect("c");
         let c_file = c_logs.join("t.jsonl");
         std::fs::write(
