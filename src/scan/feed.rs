@@ -407,7 +407,7 @@ impl<'a, 'b> Feed<'a, 'b> {
                 self.read_by(price, in_window);
             }
             Some("turn_context") => {
-                let ended = self.codex_price(event_ts, || None);
+                let ended = self.codex_price(None, || None);
                 self.read_by(ended, in_window);
                 self.codex_model = v
                     .pointer("/payload/model")

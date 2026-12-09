@@ -521,13 +521,12 @@ fn effective_schedules_are_validated_and_pruned_by_updater() {
         d["claude-opus-5-5"]["effective_schedules"] = json!([{
             "effective_from": "2026-01-01T00:00:00Z",
             "input_cost_per_token": 4e-6,
-            "input_cost_per_token_above_200k_tokens": 8e-6,
             "extra_meta": "strip-me"
         }]);
         d["claude-haiku-5-5"]["effective_schedules"] = json!([{
             "effective_from": "2026-01-01T00:00:00Z",
             "input_cost_per_token": 1e-7,
-            "input_cost_per_token_above_200k_tokens": 2e-7
+            "input_cost_per_token_above_100k_tokens": 2e-7
         }]);
         d.insert(
             "dated-only-ok".into(),
@@ -563,4 +562,21 @@ fn updater_rejects_bundled_models_with_invalid_or_dated_only_schedules() {
         }]);
     });
     assert!(checked(&extreme_schedule).is_err());
+
+    let omitted_tier = bundled_with(|d| {
+        d["claude-haiku-5-5"]["effective_schedules"] = json!([{
+            "effective_from": "2026-01-01T00:00:00Z",
+            "input_cost_per_token": 1e-7
+        }]);
+    });
+    assert!(checked(&omitted_tier).is_err());
+
+    let shifted_tier = bundled_with(|d| {
+        d["claude-haiku-5-5"]["effective_schedules"] = json!([{
+            "effective_from": "2026-01-01T00:00:00Z",
+            "input_cost_per_token": 1e-7,
+            "input_cost_per_token_above_200k_tokens": 2e-7
+        }]);
+    });
+    assert!(checked(&shifted_tier).is_err());
 }

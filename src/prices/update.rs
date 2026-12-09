@@ -258,50 +258,44 @@ fn checked(bytes: &[u8]) -> Result<HashMap<String, Price>, String> {
     Ok(models)
 }
 
+fn check_ratio(model: &str, prompt: &str, want: f64, usd: f64) -> Result<(), String> {
+    if usd < want / 10.0 || usd > want * 10.0 {
+        return Err(format!(
+            "{model} is priced{prompt} at US${usd} per million tokens, over 10 times off the bundled US${want}"
+        ));
+    }
+    Ok(())
+}
+
 fn check_bundled_model(model: &str, bundled: &Price, got: &Price) -> Result<(), String> {
-    let tiers = |p: &Price| p.above.iter().map(|&(most, _)| most).collect::<Vec<_>>();
+    let tiers = |p: &[(u64, f64)]| p.iter().map(|&(most, _)| most).collect::<Vec<_>>();
     let Some(got_base) = got.usd_per_mtok else {
         return Err(format!("{model}, a bundled model, has no usable price"));
     };
-    if tiers(got) != tiers(bundled) {
+    let want_tiers = tiers(&bundled.above);
+    if tiers(&got.above) != want_tiers {
         return Err(format!(
-            "{model} has prompt-size tiers above {:?} tokens, not the bundled {:?}",
-            tiers(got),
-            tiers(bundled)
+            "{model} has prompt-size tiers above {:?} tokens, not the bundled {want_tiers:?}",
+            tiers(&got.above),
         ));
     }
     let want_base = bundled.usd_per_mtok.unwrap_or(0.0);
-    let base = std::iter::once((String::new(), want_base, got_base));
-    let above = bundled
-        .above
-        .iter()
-        .zip(&got.above)
-        .map(|(&(most, want), &(_, usd))| (format!(" above {most} tokens"), want, usd));
-    let dated = got.effective.iter().flat_map(|s| {
-        let sched_base = std::iter::once((
-            format!(" effective {}", s.effective_from),
-            want_base,
-            s.usd_per_mtok,
-        ));
-        let sched_above = s.above.iter().map(|&(most, usd)| {
-            let want = bundled
-                .above
-                .iter()
-                .find_map(|&(b_most, b_want)| (b_most == most).then_some(b_want))
-                .unwrap_or(want_base);
-            (
-                format!(" effective {} above {most} tokens", s.effective_from),
-                want,
-                usd,
-            )
-        });
-        sched_base.chain(sched_above)
-    });
-    for (prompt, want, usd) in base.chain(above).chain(dated) {
-        if usd < want / 10.0 || usd > want * 10.0 {
+    check_ratio(model, "", want_base, got_base)?;
+    for (&(most, want), &(_, usd)) in bundled.above.iter().zip(&got.above) {
+        check_ratio(model, &format!(" above {most} tokens"), want, usd)?;
+    }
+    for s in &got.effective {
+        let sched_tiers = tiers(&s.above);
+        if sched_tiers != want_tiers {
             return Err(format!(
-                "{model} is priced{prompt} at US${usd} per million tokens, over 10 times off the bundled US${want}"
+                "{model} effective {} has prompt-size tiers above {sched_tiers:?} tokens, not the bundled {want_tiers:?}",
+                s.effective_from
             ));
+        }
+        let eff = format!(" effective {}", s.effective_from);
+        check_ratio(model, &eff, want_base, s.usd_per_mtok)?;
+        for (&(most, want), &(_, usd)) in bundled.above.iter().zip(&s.above) {
+            check_ratio(model, &format!("{eff} above {most} tokens"), want, usd)?;
         }
     }
     Ok(())

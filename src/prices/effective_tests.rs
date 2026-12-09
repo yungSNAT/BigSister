@@ -307,3 +307,52 @@ fn scan_uses_effective_date_schedules_for_claude_and_codex() {
     assert!(spy.0.contains(&(Agent::Claude, None)), "{:?}", spy.0);
     assert!(spy.0.contains(&(Agent::Codex, Some(3.0))), "{:?}", spy.0);
 }
+
+#[test]
+fn codex_turn_boundary_uses_previous_turn_timestamp_not_incoming() {
+    use crate::scan::{Agent, Detector, scan_range_dyn};
+
+    let prices = Prices::from_file(
+        r#"{"dated-flat":{"effective_schedules":[{"effective_from":"2026-01-01T00:00:00Z","input_cost_per_token":5e-6},{"effective_from":"2026-06-01T00:00:00Z","input_cost_per_token":3e-6}]}}"#,
+        "flat.json",
+    )
+    .expect("valid flat schedules");
+    let dir = std::env::temp_dir().join(format!("bs-eff-turn-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let cases = [
+        (
+            "c1",
+            "{\"timestamp\":\"2026-02-01T00:00:00Z\",\"type\":\"turn_context\",\"payload\":{\"model\":\"dated-flat\"}}\n{\"timestamp\":\"2026-06-15T00:00:00Z\",\"type\":\"turn_context\",\"payload\":{\"model\":\"dated-flat\"}}\n",
+            vec![
+                (Agent::Codex, None),
+                (Agent::Codex, Some(5.0)),
+                (Agent::Codex, Some(3.0)),
+            ],
+        ),
+        (
+            "c2",
+            "{\"type\":\"turn_context\",\"payload\":{\"model\":\"dated-flat\"}}\n{\"timestamp\":\"2026-06-15T00:00:00Z\",\"type\":\"turn_context\",\"payload\":{\"model\":\"dated-flat\"}}\n",
+            vec![
+                (Agent::Codex, None),
+                (Agent::Codex, None),
+                (Agent::Codex, Some(3.0)),
+            ],
+        ),
+    ];
+    for (name, body, expected) in cases {
+        let sub = dir.join(name);
+        std::fs::create_dir_all(&sub).expect("dir");
+        std::fs::write(sub.join("r.jsonl"), body).expect("write");
+        let mut spy = PriceSpy::default();
+        let mut dets: [&mut dyn Detector; 1] = [&mut spy];
+        scan_range_dyn(
+            &[(Agent::Codex, sub)],
+            Some(ts("2026-01-01T00:00:00Z")),
+            None,
+            &prices,
+            &mut dets,
+        );
+        assert_eq!(spy.0, expected, "case {name}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
