@@ -295,6 +295,10 @@ impl CopilotCli {
             // Unindexed due to `max_keys` cap: fail closed as skipped rather than double-count.
             return 1;
         };
+        if n > rec.last_line {
+            // Update was rejected during `index()` due to `call_turn` saturation: fail closed.
+            return 1;
+        }
         if rec.last_line == n {
             let mut cloned = MergedRecord::default();
             cloned.update(
