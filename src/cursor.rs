@@ -267,7 +267,14 @@ pub(crate) fn extract_timestamp(v: &Value) -> Value {
             return Value::String(s.to_owned());
         }
         if let Some(i) = ts.as_i64() {
-            return json!(i);
+            let parsed = if i.abs() >= 100_000_000_000 {
+                jiff::Timestamp::from_millisecond(i)
+            } else {
+                jiff::Timestamp::from_second(i)
+            };
+            if let Ok(t) = parsed {
+                return Value::String(t.to_string());
+            }
         }
     }
     Value::Null
@@ -325,7 +332,9 @@ pub(crate) fn extract_counts_from_obj(u: &Map<String, Value>) -> Option<TokenCou
                 "cache_read_input_tokens",
                 "cacheReadInputTokens",
                 "cache_read_tokens",
+                "cacheReadTokens",
                 "cached_tokens",
+                "cachedTokens",
             ],
         ),
         cache_write: first_u64(
@@ -334,6 +343,7 @@ pub(crate) fn extract_counts_from_obj(u: &Map<String, Value>) -> Option<TokenCou
                 "cache_creation_input_tokens",
                 "cacheCreationInputTokens",
                 "cache_write_tokens",
+                "cacheWriteTokens",
             ],
         ),
     };
@@ -427,6 +437,7 @@ mod tests {
         assert_eq!(v0["message"]["content"][0]["name"], json!("Read"));
         let v1: Value = serde_json::from_str(&out[1]).expect("json");
         assert_eq!(v1["sessionId"], json!("s2"));
+        assert_eq!(v1["timestamp"], json!("2024-12-05T00:00:03Z"));
         assert_eq!(v1["message"]["usage"]["input_tokens"], json!(50));
         assert!(v1["message"]["usage"].get("output_tokens").is_none());
         assert_eq!(v1["message"]["model"], json!("unknown"));
@@ -460,5 +471,6 @@ mod tests {
         assert_eq!(v1["message"]["id"], json!("14:cursor-session:cursor-msg-1"));
         assert_eq!(v1["message"]["usage"]["input_tokens"], json!(10));
         assert!(v1["message"]["usage"].get("output_tokens").is_none());
+        assert!(extract_timestamp(&json!({"timestamp": i64::MAX})).is_null());
     }
 }

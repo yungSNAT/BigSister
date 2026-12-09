@@ -19,13 +19,10 @@
 //! without its state, counts as a skipped line.
 
 use std::collections::HashMap;
-use std::io::Read;
 use std::path::Path;
-use std::time::SystemTime;
 
 use jiff::Timestamp;
-use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
-use rusqlite::{Connection, MAIN_DB, params};
+use rusqlite::{Connection, params};
 use serde_json::{Map, Value, json};
 
 /// One OpenCode session, as Claude Code records.
@@ -106,144 +103,20 @@ fn sessions(conn: &Connection, since: Option<Timestamp>) -> rusqlite::Result<Vec
     Ok(out)
 }
 
-/// What the database file and the files beside it were before it was copied.
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct Stamp {
-    len: u64,
-    modified: SystemTime,
-    /// The write-ahead log's length, if there is one.
-    wal: Option<u64>,
-    /// The rollback journal's length, if there is one.
-    journal: Option<u64>,
-    shm: bool,
-}
-
-impl Stamp {
-    fn of(db: &Path) -> Option<Self> {
-        let m = std::fs::metadata(db).ok()?;
-        let beside = |suffix: &str| {
-            let mut name = db.as_os_str().to_owned();
-            name.push(suffix);
-            std::fs::metadata(Path::new(&name))
-        };
-        Some(Self {
-            len: m.len(),
-            modified: m.modified().ok()?,
-            wal: beside("-wal").ok().map(|w| w.len()),
-            journal: beside("-journal").ok().map(|j| j.len()),
-            shm: beside("-shm").is_ok(),
-        })
-    }
-}
-
-/// Copies database `db` into memory and opens the copy read-only, with reads of tables
-/// other than `TABLES` refused.
-///
-/// No lock is taken and no file beside the database is opened, so another program,
-/// OpenCode included, opens, writes and checkpoints as it would were `bigsister` not
-/// running. SQLite's own read-only reader is not used, because SQLite 3.54.1 creates the
-/// write-ahead log (`-wal`) when it is missing, and on Windows the log's index (`-shm`)
-/// too (`sqlite3WalOpen` and `winHandleOpen` in `sqlite3.c`). Instead the file is read
-/// twice with ordinary reads, sharing it fully, and the copy counts only if both reads
-/// match, the file's size and time, the log's and the journal's lengths and whether the
-/// index exists are unchanged, and SQLite's quick check passes on the copy. The queries
-/// then read the copy, which nothing else changes. A log holding records, which only a
-/// connection sharing its index can read, fails, so committed records still in the log
-/// are not read. Once OpenCode has written since it started, its log holds records until
-/// it is emptied, as on a clean stop, so the database is read only then; after OpenCode
-/// is killed, only once it has next started and stopped cleanly. A journal holding a
-/// write under way or cut short fails too. The second read and the second stamp each
-/// refuse with their own reason.
-///
-/// shortcut: consistency is detected, not enforced. For OpenCode's database, which uses
-/// the log, a copy holding pages from 2 states passes every check only if a checkpoint
-/// rewrites pages in place, stalls across both reads and empties or removes the log
-/// before the second stamp without moving the file's time: within the file clock's
-/// resolution, or on Windows, which need not move the time whilst a writer holds the
-/// file open. OpenCode asks only for `PASSIVE` checkpoints and sets no
-/// `journal_size_limit` (its `packages/core/src/database/database.ts` at v1.19.6), and
-/// SQLite's automatic checkpoints leave the log's length alone, so the one checkpoint
-/// that does this is SQLite's last on a clean close, which then deletes the log. A writer with no journal on disk (`journal_mode` `OFF` or `MEMORY`) that
-/// stalls across both reads passes too. The upgrade is SQLite's own read-only reader
-/// once it can open without creating a file. The whole database is also held in memory,
-/// twice whilst the copy is opened (OpenCode's on this machine is 1.1 MB, November
-/// 2026); copying and checking it a page at a time would be the upgrade there.
 fn open(db: &Path) -> Result<Connection, String> {
-    open_with(db, || {})
+    crate::sqlite_snapshot::open_snapshot(db, &TABLES, "OpenCode")
 }
 
-/// `open`, running `during` between the 2 reads of the file, as a test's other program
-/// does.
+#[cfg(test)]
+use crate::sqlite_snapshot::holds;
+#[cfg(test)]
+use rusqlite::MAIN_DB;
+#[cfg(test)]
+use std::time::SystemTime;
+
+#[cfg(test)]
 fn open_with(db: &Path, during: impl FnOnce()) -> Result<Connection, String> {
-    let stamp = Stamp::of(db).ok_or("the database's size and time cannot be read")?;
-    if stamp.wal.is_some_and(|len| len > 0) {
-        return Err("OpenCode's write-ahead log holds records, as it does from OpenCode's first write until the log is emptied, as on a clean stop: quit OpenCode (if it was killed, start and quit it again) and run again".to_owned());
-    }
-    if stamp.journal.is_some_and(|len| len > 0) {
-        return Err("the database's rollback journal holds records, so a write is under way or was cut short: quit OpenCode and run again (a journal kept after every write, as in PERSIST mode, always refuses the database)".to_owned());
-    }
-    let mut copy = std::fs::read(db).map_err(|e| e.to_string())?;
-    during();
-    if !holds(db, &copy) {
-        return Err(
-            "the database changed whilst it was copied: quit OpenCode and run again".to_owned(),
-        );
-    }
-    if Stamp::of(db) != Some(stamp) {
-        return Err("the database's time or a file beside it changed whilst it was copied: quit OpenCode and run again".to_owned());
-    }
-    // Bytes 18 and 19 of the header say whether the database uses a write-ahead log
-    // (2) or not (1). A copy in memory cannot use one and this log is empty, so the
-    // copy says not.
-    if let Some(versions) = copy.get_mut(18..20) {
-        versions.fill(1);
-    }
-    let mut conn = Connection::open_in_memory().map_err(|e| e.to_string())?;
-    let len = copy.len();
-    conn.deserialize_read_exact(MAIN_DB, copy.as_slice(), len, true)
-        .map_err(|e| e.to_string())?;
-    let check: String = conn
-        .query_row("PRAGMA quick_check(1)", [], |r| r.get(0))
-        .map_err(|e| e.to_string())?;
-    if check != "ok" {
-        return Err(
-            "the copy fails SQLite's quick check, so the database may be damaged".to_owned(),
-        );
-    }
-    conn.authorizer(Some(only_tables))
-        .map_err(|e| e.to_string())?;
-    Ok(conn)
-}
-
-/// Whether file `db` holds exactly `copy`, read again a piece at a time.
-fn holds(db: &Path, copy: &[u8]) -> bool {
-    let Ok(mut file) = std::fs::File::open(db) else {
-        return false;
-    };
-    let mut piece = vec![0; 1 << 16];
-    let mut at = 0;
-    loop {
-        match file.read(&mut piece) {
-            Ok(0) => return at == copy.len(),
-            Ok(n) => {
-                if copy.get(at..at + n) != Some(&piece[..n]) {
-                    return false;
-                }
-                at += n;
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(_) => return false,
-        }
-    }
-}
-
-/// Allows a query to read only `TABLES`.
-fn only_tables(ctx: AuthContext<'_>) -> Authorization {
-    match ctx.action {
-        AuthAction::Select => Authorization::Allow,
-        AuthAction::Read { table_name, .. } if TABLES.contains(&table_name) => Authorization::Allow,
-        _ => Authorization::Deny,
-    }
+    crate::sqlite_snapshot::open_snapshot_with(db, &TABLES, "OpenCode", during)
 }
 
 /// A part of a message: its id, time and parsed `data`, which is null when it is not a

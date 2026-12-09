@@ -72,6 +72,8 @@ impl Earlier {
             | Agent::Cline
             | Agent::Cursor
             | Agent::CopilotCli
+            | Agent::CopilotVscode
+            | Agent::CopilotApp
             | Agent::Otlp => {}
         }
     }
@@ -175,6 +177,8 @@ pub(super) fn is_subagent(agent: Agent, path: &Path, first: &str) -> bool {
         | Agent::Qwen
         | Agent::Cursor
         | Agent::CopilotCli
+        | Agent::CopilotVscode
+        | Agent::CopilotApp
         | Agent::Otlp => false,
         Agent::OpenCode | Agent::Cline | Agent::Antigravity | Agent::AntigravityCli => {
             serde_json::from_str::<Value>(first)

@@ -3,7 +3,9 @@
 pub mod antigravity;
 pub mod cli;
 pub mod cline;
+pub mod copilot_app;
 pub mod copilot_cli;
+pub mod copilot_vscode;
 pub mod cursor;
 pub mod detectors;
 pub mod diff;
@@ -18,6 +20,7 @@ pub mod report;
 pub mod sample;
 pub mod scan;
 pub mod shell;
+pub(crate) mod sqlite_snapshot;
 pub mod time;
 
 use std::path::PathBuf;
@@ -363,6 +366,8 @@ pub(crate) fn allows_agent(cli: &Cli, agent: Agent) -> bool {
         AgentChoice::Cline => agent == Agent::Cline,
         AgentChoice::Cursor => agent == Agent::Cursor,
         AgentChoice::CopilotCli => agent == Agent::CopilotCli,
+        AgentChoice::CopilotVscode => agent == Agent::CopilotVscode,
+        AgentChoice::CopilotApp => agent == Agent::CopilotApp,
         AgentChoice::Otlp => agent == Agent::Otlp,
     }
 }
@@ -382,12 +387,14 @@ pub(crate) fn single_agent(cli: &Cli) -> Option<Agent> {
         AgentChoice::Cline => Some(Agent::Cline),
         AgentChoice::Cursor => Some(Agent::Cursor),
         AgentChoice::CopilotCli => Some(Agent::CopilotCli),
+        AgentChoice::CopilotVscode => Some(Agent::CopilotVscode),
+        AgentChoice::CopilotApp => Some(Agent::CopilotApp),
         AgentChoice::Otlp => Some(Agent::Otlp),
     }
 }
 
 /// Each agent, the folders its option gives and its usual folder under the home folder.
-fn candidates(cli: &Cli) -> [(Agent, &[PathBuf], &'static str); 12] {
+fn candidates(cli: &Cli) -> [(Agent, &[PathBuf], &'static str); 14] {
     [
         (Agent::Claude, &cli.claude_root, ".claude/projects"),
         (Agent::Codex, &cli.codex_root, ".codex/sessions"),
@@ -412,6 +419,12 @@ fn candidates(cli: &Cli) -> [(Agent, &[PathBuf], &'static str); 12] {
             &cli.copilot_cli_root,
             ".copilot/session-state",
         ),
+        (
+            Agent::CopilotVscode,
+            &cli.copilot_vscode_root,
+            ".config/Code/User/workspaceStorage",
+        ),
+        (Agent::CopilotApp, &cli.copilot_app_root, ".copilot/app"),
         (Agent::Otlp, &cli.otlp_root, ""),
     ]
 }
@@ -700,6 +713,8 @@ mod codex_archive_tests {
             (AgentChoice::Cline, Some(Agent::Cline)),
             (AgentChoice::Cursor, Some(Agent::Cursor)),
             (AgentChoice::CopilotCli, Some(Agent::CopilotCli)),
+            (AgentChoice::CopilotVscode, Some(Agent::CopilotVscode)),
+            (AgentChoice::CopilotApp, Some(Agent::CopilotApp)),
             (AgentChoice::Otlp, Some(Agent::Otlp)),
         ];
         for (choice, expected) in cases {

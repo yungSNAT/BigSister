@@ -543,3 +543,58 @@ pub(super) fn scan_opencode(
         let _ = scan_file(reader, None, &db, window, dets, active, st, earlier);
     }
 }
+
+/// Reads Copilot VS Code workspace chat-session exports under `root`.
+pub(super) fn scan_copilot_vscode(
+    root: &Path,
+    window: &Window<'_>,
+    dets: &mut [&mut (dyn Detector + 'static)],
+    active: &[usize],
+    st: &mut RootStats,
+    earlier: &mut Earlier,
+) {
+    let items = crate::copilot_vscode::read_root(root)
+        .into_iter()
+        .map(|r| r.map(|s| (s.lines, s.skipped)))
+        .collect();
+    scan_synthetic_sessions(root, items, window, dets, active, st, earlier);
+}
+
+/// Reads Copilot App SQLite databases under `root` via read-only in-memory snapshots.
+pub(super) fn scan_copilot_app(
+    root: &Path,
+    window: &Window<'_>,
+    dets: &mut [&mut (dyn Detector + 'static)],
+    active: &[usize],
+    st: &mut RootStats,
+    earlier: &mut Earlier,
+) {
+    let items = crate::copilot_app::read_root(root)
+        .into_iter()
+        .map(|r| r.map(|s| (s.lines, s.skipped)))
+        .collect();
+    scan_synthetic_sessions(root, items, window, dets, active, st, earlier);
+}
+
+fn scan_synthetic_sessions(
+    root: &Path,
+    items: Vec<Result<(Vec<String>, u64), String>>,
+    window: &Window<'_>,
+    dets: &mut [&mut (dyn Detector + 'static)],
+    active: &[usize],
+    st: &mut RootStats,
+    earlier: &mut Earlier,
+) {
+    for item in items {
+        st.files += 1;
+        match item {
+            Ok((lines, skipped)) => {
+                st.bad_lines += skipped;
+                let text = lines.join("\n");
+                let reader = Box::new(io::Cursor::new(text.into_bytes()));
+                let _ = scan_file(reader, None, root, window, dets, active, st, earlier);
+            }
+            Err(reason) => st.count_unreadable(reason),
+        }
+    }
+}
