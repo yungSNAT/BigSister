@@ -1,8 +1,8 @@
 //! Validated Antigravity parent-child hierarchy graph and unique-usage rollups.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use super::metadata::ConversationMetadata;
+use super::metadata::{ConversationMetadata, MetadataSource};
 
 /// Observed token usage for a single conversation or rolled up across descendants.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -46,6 +46,16 @@ impl HierarchyStatus {
     pub const fn is_subagent(self) -> bool {
         !matches!(self, Self::Main)
     }
+
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Main => "main",
+            Self::Subagent => "subagent",
+            Self::OrphanedSubagent => "orphaned_subagent",
+            Self::MalformedCycle => "malformed_cycle",
+        }
+    }
 }
 
 /// Validated node in an Antigravity conversation hierarchy with direct and inclusive rollups.
@@ -63,6 +73,49 @@ pub struct SessionNode {
     pub conflict: Option<String>,
 }
 
+const fn source_rank(source: MetadataSource) -> u8 {
+    match source {
+        MetadataSource::Protobuf => 2,
+        MetadataSource::JsonFallback => 1,
+        MetadataSource::None => 0,
+    }
+}
+
+fn deduplicate_metadata(
+    metadata: &[ConversationMetadata],
+) -> BTreeMap<String, ConversationMetadata> {
+    let mut dedup: BTreeMap<String, ConversationMetadata> = BTreeMap::new();
+    for item in metadata {
+        if let Some(existing) = dedup.get_mut(&item.conversation_id) {
+            let parent_differs = existing.parent_conversation_id != item.parent_conversation_id;
+            let conflict_note = parent_differs.then(|| {
+                format!(
+                    "duplicate metadata parent mismatch: {:?} vs {:?}",
+                    existing.parent_conversation_id, item.parent_conversation_id
+                )
+            });
+            let prev_conflict = existing.conflict.take();
+            if source_rank(item.source) > source_rank(existing.source) {
+                *existing = item.clone();
+            }
+            let mut merged = prev_conflict;
+            for next in [existing.conflict.take(), conflict_note]
+                .into_iter()
+                .flatten()
+            {
+                merged = Some(match merged {
+                    Some(prev) => format!("{prev}; {next}"),
+                    None => next,
+                });
+            }
+            existing.conflict = merged;
+        } else {
+            dedup.insert(item.conversation_id.clone(), item.clone());
+        }
+    }
+    dedup
+}
+
 /// Builds the validated parent graph and computes separate direct and inclusive
 /// unique-usage rollups (each observed usage event counted once across the tree).
 #[must_use]
@@ -70,26 +123,24 @@ pub fn build_hierarchy(
     metadata: &[ConversationMetadata],
     direct_usage: &HashMap<String, UsageCount>,
 ) -> BTreeMap<String, SessionNode> {
-    let by_id: HashMap<&str, &ConversationMetadata> = metadata
-        .iter()
-        .map(|m| (m.conversation_id.as_str(), m))
-        .collect();
+    let dedup = deduplicate_metadata(metadata);
     let mut nodes = BTreeMap::new();
-    let mut children: HashMap<String, Vec<String>> = HashMap::new();
+    let mut children: HashMap<String, BTreeSet<String>> = HashMap::new();
 
-    for meta in metadata {
-        let (status, depth) = classify_node(meta, &by_id);
+    for meta in dedup.values() {
+        let (status, depth) = classify_node(meta, &dedup);
         let usage = direct_usage
             .get(&meta.conversation_id)
             .copied()
             .unwrap_or_default();
-        if status == HierarchyStatus::Subagent
+        if status != HierarchyStatus::MalformedCycle
             && let Some(parent) = &meta.parent_conversation_id
+            && dedup.contains_key(parent)
         {
             children
                 .entry(parent.clone())
                 .or_default()
-                .push(meta.conversation_id.clone());
+                .insert(meta.conversation_id.clone());
         }
         nodes.insert(
             meta.conversation_id.clone(),
@@ -114,7 +165,7 @@ pub fn build_hierarchy(
 
 fn classify_node(
     meta: &ConversationMetadata,
-    by_id: &HashMap<&str, &ConversationMetadata>,
+    by_id: &BTreeMap<String, ConversationMetadata>,
 ) -> (HierarchyStatus, u32) {
     let Some(mut cur_parent) = meta.parent_conversation_id.as_deref() else {
         return if meta.is_subagent_hint() {
@@ -136,6 +187,10 @@ fn classify_node(
         };
         match parent_meta.parent_conversation_id.as_deref() {
             Some(next) => cur_parent = next,
+            None if parent_meta.is_subagent_hint() => {
+                // Hint-only orphan parent sits at depth 1; its descendants remain orphaned below it.
+                return (HierarchyStatus::OrphanedSubagent, depth.saturating_add(1));
+            }
             None => return (HierarchyStatus::Subagent, depth),
         }
     }
@@ -143,7 +198,7 @@ fn classify_node(
 
 fn rollup_inclusive(
     nodes: &mut BTreeMap<String, SessionNode>,
-    children: &HashMap<String, Vec<String>>,
+    children: &HashMap<String, BTreeSet<String>>,
 ) {
     let mut order: Vec<(u32, String)> = nodes.iter().map(|(id, n)| (n.depth, id.clone())).collect();
     // Process deepest nodes first so each parent aggregates validated descendants once.
@@ -166,5 +221,44 @@ fn rollup_inclusive(
             node.inclusive_usage = total_usage;
             node.descendants = total_descendants;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn status_labels_and_duplicate_metadata_precedence_and_conflicts() {
+        assert_eq!(HierarchyStatus::Main.as_str(), "main");
+        assert_eq!(HierarchyStatus::Subagent.as_str(), "subagent");
+        assert_eq!(
+            HierarchyStatus::OrphanedSubagent.as_str(),
+            "orphaned_subagent"
+        );
+        assert_eq!(HierarchyStatus::MalformedCycle.as_str(), "malformed_cycle");
+
+        let mk = |parent: &str, source: MetadataSource| ConversationMetadata {
+            conversation_id: "c1".into(),
+            parent_conversation_id: Some(parent.into()),
+            root_conversation_id: None,
+            subagent_type: None,
+            subagent_role: None,
+            advisory_nesting_depth: None,
+            source,
+            conflict: None,
+        };
+        let nodes = build_hierarchy(
+            &[
+                mk("p0", MetadataSource::None),
+                mk("p1", MetadataSource::JsonFallback),
+                mk("p2", MetadataSource::Protobuf),
+            ],
+            &HashMap::new(),
+        );
+        let c1 = &nodes["c1"];
+        assert_eq!(c1.parent_id.as_deref(), Some("p2"));
+        let conflict = c1.conflict.as_deref().expect("conflict recorded");
+        assert!(conflict.contains("p0") && conflict.contains("p1") && conflict.contains("p2"));
     }
 }

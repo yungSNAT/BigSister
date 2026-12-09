@@ -98,10 +98,14 @@ pub(super) fn scan_file(
     };
     let first = first.trim_start_matches('\u{feff}').trim_end().to_owned();
     let agent = st.agent;
-    let session = Session {
-        agent,
-        subagent: is_subagent(agent, path, &first),
+    let subagent = if agent.is_antigravity() {
+        st.antigravity_hierarchy
+            .as_ref()
+            .is_some_and(|h| h.is_subagent_path(&st.root, path))
+    } else {
+        is_subagent(agent, path, &first)
     };
+    let session = Session { agent, subagent };
     let prefilters: Option<Vec<Prefilter>> = (active.len() <= 64)
         .then(|| active.iter().map(|&i| dets[i].prefilter()).collect())
         .flatten();
@@ -115,6 +119,7 @@ pub(super) fn scan_file(
         prices: window.prices,
         max_events: usize::MAX,
         max_raw_bytes: usize::MAX,
+        antigravity_hierarchy: None,
     };
     let mut prep = Prep::new(session, &opts, rewrite);
     let mut feed = Feed::new(session, window, earlier, dets, active, st);

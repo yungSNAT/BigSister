@@ -343,13 +343,19 @@ pub fn json(meta: &Meta<'_>, sections: &[Section]) -> String {
         .roots
         .iter()
         .map(|r| {
-            json!({"agent": r.agent.name(), "root": meta.root(r), "files": r.files,
+            let mut obj = json!({"agent": r.agent.name(), "root": meta.root(r), "files": r.files,
                    "unreadable": r.unreadable, "lines_skipped": r.bad_lines,
                    "compressed_skipped": r.compressed,
                    "files_with_records": r.files_with_records,
                    "unreadable_reasons": r.unreadable_reasons.iter()
                        .map(|(reason, n)| json!({"reason": reason, "count": n}))
-                       .collect::<Vec<_>>()})
+                       .collect::<Vec<_>>()});
+            if let Some(h) = &r.antigravity_hierarchy
+                && let Some(map) = obj.as_object_mut()
+            {
+                map.insert("hierarchy".to_owned(), h.to_json());
+            }
+            obj
         })
         .collect();
     let mut detectors = Map::new();

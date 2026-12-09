@@ -295,48 +295,113 @@ fn a1_cli_distinguishes_desktop_and_cli_labels_and_system_message() {
             "--json",
         ],
     );
-    let agents: Vec<&str> = doc["roots"]
-        .as_array()
-        .expect("roots")
-        .iter()
-        .filter_map(|r| r["agent"].as_str())
-        .collect();
+    let roots = doc["roots"].as_array().expect("roots");
+    let agents: Vec<&str> = roots.iter().filter_map(|r| r["agent"].as_str()).collect();
     assert!(agents.contains(&"antigravity-desktop"), "{agents:?}");
     assert!(agents.contains(&"antigravity-cli"), "{agents:?}");
+    let cli_root = roots
+        .iter()
+        .find(|r| r["agent"] == "antigravity-cli")
+        .expect("cli");
+    // Production hierarchy rollup: cli-sub is orphaned_subagent, SYSTEM_MESSAGE contributes 0 tokens.
+    assert_eq!(cli_root["hierarchy"]["orphaned_subagents"], json!(1));
+    assert_eq!(cli_root["hierarchy"]["unique_total_tokens"], json!(120));
 }
 
 #[test]
-fn a1_configure_session_skips_bad_paths_and_hint_orphan_stays_subagent() {
-    let mut ag = bigsister::antigravity::Antigravity::default();
-    ag.configure_session(Path::new("/root-a"), Path::new("/root-b/c/log"));
-    ag.configure_session(Path::new("/root-a"), Path::new("/root-a/bad id/log"));
+fn a1_duplicate_ids_conflicting_json_parents_hint_descendants_and_combined_diff() {
+    // 1. Duplicate conversation IDs in build_hierarchy must never double-count descendants/usage.
+    let mut dup_sub = meta_node("sub-1", Some("main-1"), Some(1));
+    dup_sub.source = MetadataSource::JsonFallback;
+    let metas = vec![
+        meta_node("main-1", None, None),
+        meta_node("sub-1", Some("main-1"), Some(1)),
+        dup_sub,
+    ];
+    let usage = HashMap::from([
+        ("main-1".to_owned(), usage_in(1_000)),
+        ("sub-1".to_owned(), usage_in(500)),
+    ]);
+    let tree = build_hierarchy(&metas, &usage);
+    assert_eq!(tree["main-1"].descendants, 1);
+    assert_eq!(tree["main-1"].inclusive_usage.total(), 1_500);
 
+    // 2. Descendant of a hint-only orphan stays OrphanedSubagent at depth 2.
     let mut hint_orphan = meta_node("hint-only", None, None);
     hint_orphan.subagent_role = Some("orphan-role".to_owned());
-    let tree = build_hierarchy(&[hint_orphan], &HashMap::new());
-    assert_eq!(tree["hint-only"].status, HierarchyStatus::OrphanedSubagent);
+    let hint_child = meta_node("hint-child", Some("hint-only"), Some(2));
+    let otree = build_hierarchy(
+        &[hint_orphan, hint_child],
+        &HashMap::from([
+            ("hint-only".to_owned(), usage_in(100)),
+            ("hint-child".to_owned(), usage_in(50)),
+        ]),
+    );
+    assert_eq!(
+        (otree["hint-only"].status, otree["hint-only"].depth),
+        (HierarchyStatus::OrphanedSubagent, 1)
+    );
+    assert_eq!(
+        (otree["hint-child"].status, otree["hint-child"].depth),
+        (HierarchyStatus::OrphanedSubagent, 2)
+    );
+    assert_eq!(otree["hint-only"].inclusive_usage.total(), 150);
 
-    // Exercise diff `--agent antigravity-desktop` and `--agent antigravity-cli` (`chosen()`).
-    let base = Path::new(env!("CARGO_TARGET_TMPDIR")).join("a1-diff-chosen");
+    // 3. Conflicting JSON parents resolve deterministically (lexicographical) with explicit conflict.
+    let base = Path::new(env!("CARGO_TARGET_TMPDIR")).join("a1-r2-regressions");
     let _ = std::fs::remove_dir_all(&base);
-    let d1 = base.join("before");
-    let d2 = base.join("after");
-    write_transcript(&d1, "s1", &sample_steps("cargo test | tail -n 5"));
-    write_transcript(&d2, "s2", &sample_steps("cargo test | tail -n 5"));
-    for agent in ["antigravity-desktop", "antigravity-cli"] {
-        let doc = run_tools_json(
-            &base.join("home"),
-            &[
-                "diff",
-                d1.to_str().expect("utf8"),
-                d2.to_str().expect("utf8"),
-                "--agent",
-                agent,
-                "--since",
-                SINCE,
-                "--json",
-            ],
-        );
-        assert!(doc.is_object());
+    let brain = base.join("brain");
+    for p in ["parent-b", "parent-a"] {
+        let sd = brain.join(p).join(".system_generated").join("subagents");
+        std::fs::create_dir_all(&sd).expect("sd");
+        std::fs::write(sd.join("shared.json"), r#"{"conversationId":"shared"}"#).expect("j");
     }
+    let jmap = read_subagent_json_fallback(&brain);
+    let resolved = resolve_metadata(&brain, "shared", &jmap);
+    assert_eq!(resolved.parent_conversation_id.as_deref(), Some("parent-a"));
+    assert!(
+        resolved
+            .conflict
+            .as_deref()
+            .is_some_and(|c| c.contains("parent-a") && c.contains("parent-b"))
+    );
+}
+
+fn assert_diff_ok(home: &Path, before: &Path, after: &Path, agent: &str) {
+    let args = [
+        "diff",
+        before.to_str().expect("utf8"),
+        after.to_str().expect("utf8"),
+        "--agent",
+        agent,
+        "--since",
+        SINCE,
+        "--json",
+    ];
+    assert!(run_tools_json(home, &args).is_object());
+}
+
+#[test]
+fn a1_combined_antigravity_diff_scans_both_desktop_and_cli_subdirs() {
+    let base = Path::new(env!("CARGO_TARGET_TMPDIR")).join("a1-diff-combined");
+    let _ = std::fs::remove_dir_all(&base);
+    let before = base.join("before");
+    let after = base.join("after");
+    let steps = sample_steps("cargo test | tail -n 5");
+    for (dir, id) in [
+        (before.join("antigravity-desktop"), "d1"),
+        (before.join("antigravity-cli"), "c1"),
+        (after.join("antigravity-desktop"), "d2"),
+        (after.join("antigravity-cli"), "c2"),
+    ] {
+        write_transcript(&dir, id, &steps);
+    }
+    let home = base.join("home");
+    for agent in ["antigravity", "antigravity-desktop", "antigravity-cli"] {
+        assert_diff_ok(&home, &before, &after, agent);
+    }
+    // Also exercise fallback when `--agent antigravity` points directly at a flat brain dir.
+    let flat = base.join("flat");
+    write_transcript(&flat, "f1", &steps);
+    assert_diff_ok(&home, &flat, &flat, "antigravity");
 }

@@ -2,7 +2,8 @@
 //! for Antigravity desktop and CLI conversations.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::io::Read;
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
@@ -40,6 +41,7 @@ pub struct JsonSubagentMeta {
     pub parent_conversation_id: String,
     pub subagent_type: Option<String>,
     pub subagent_role: Option<String>,
+    pub conflict: Option<String>,
 }
 
 /// Resolved hierarchy metadata for one Antigravity conversation.
@@ -245,6 +247,18 @@ pub fn read_sqlite_metadata(db: &Path) -> Result<Option<ProtobufMetadata>, Strin
     read_sqlite_metadata_with(db, MAX_DB_BYTES, || {})
 }
 
+fn read_bounded(path: &Path, max_bytes: u64) -> Result<Vec<u8>, String> {
+    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let mut buf = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|e| e.to_string())?;
+    if buf.len() as u64 > max_bytes {
+        return Err(format!("file exceeds {max_bytes} byte cap"));
+    }
+    Ok(buf)
+}
+
 fn read_sqlite_metadata_with(
     db: &Path,
     max_bytes: u64,
@@ -259,9 +273,9 @@ fn read_sqlite_metadata_with(
     if stamp.wal.is_some_and(|l| l > 0) || stamp.journal.is_some_and(|l| l > 0) {
         return Err("antigravity conversation db has active WAL or journal".to_owned());
     }
-    let copy = std::fs::read(db).map_err(|e| e.to_string())?;
+    let copy = read_bounded(db, max_bytes)?;
     during();
-    let second = std::fs::read(db).map_err(|e| e.to_string())?;
+    let second = read_bounded(db, max_bytes)?;
     if copy != second || DbStamp::of(db) != Some(stamp) {
         return Err("antigravity conversation db changed during copy".to_owned());
     }
@@ -321,20 +335,24 @@ fn query_trajectory_blob(conn: &Connection) -> Result<Option<ProtobufMetadata>, 
     }
 }
 
-/// Scans `brain/<parent>/.system_generated/subagents/<child>.json` as fallback metadata.
+/// Scans `brain/<parent>/.system_generated/subagents/<child>.json` in deterministic
+/// lexicographical order as fallback metadata, recording conflicting parent claims.
 #[must_use]
 pub fn read_subagent_json_fallback(brain_root: &Path) -> HashMap<String, JsonSubagentMeta> {
     let mut out = HashMap::new();
     let Ok(entries) = std::fs::read_dir(brain_root) else {
         return out;
     };
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let parent_id = name.to_string_lossy();
-        if !is_safe_conversation_id(&parent_id) {
-            continue;
-        }
-        let sub_dir = entry.path().join(".system_generated").join("subagents");
+    let mut parents: Vec<(String, PathBuf)> = entries
+        .flatten()
+        .filter_map(|e| {
+            let id = e.file_name().to_string_lossy().into_owned();
+            is_safe_conversation_id(&id).then(|| (id, e.path()))
+        })
+        .collect();
+    parents.sort_by(|a, b| a.0.cmp(&b.0));
+    for (parent_id, dir_path) in parents {
+        let sub_dir = dir_path.join(".system_generated").join("subagents");
         collect_subagent_dir(&sub_dir, &parent_id, &mut out);
     }
     out
@@ -348,8 +366,9 @@ fn collect_subagent_dir(
     let Ok(files) = std::fs::read_dir(sub_dir) else {
         return;
     };
-    for file in files.flatten() {
-        let path = file.path();
+    let mut paths: Vec<PathBuf> = files.flatten().map(|f| f.path()).collect();
+    paths.sort();
+    for path in paths {
         if path.extension().and_then(|e| e.to_str()) != Some("json") {
             continue;
         }
@@ -359,13 +378,35 @@ fn collect_subagent_dir(
             continue;
         }
         if let Some((child_id, item)) = parse_subagent_json(&path, parent_id) {
-            out.entry(child_id).or_insert(item);
+            record_json_meta(out, child_id, item);
         }
     }
 }
 
+fn record_json_meta(
+    out: &mut HashMap<String, JsonSubagentMeta>,
+    child_id: String,
+    item: JsonSubagentMeta,
+) {
+    if let Some(existing) = out.get_mut(&child_id) {
+        if existing.parent_conversation_id != item.parent_conversation_id {
+            let note = format!(
+                "conflicting json parents: {} vs {}",
+                existing.parent_conversation_id, item.parent_conversation_id
+            );
+            existing.conflict = Some(match existing.conflict.take() {
+                Some(prev) => format!("{prev}; {note}"),
+                None => note,
+            });
+        }
+    } else {
+        out.insert(child_id, item);
+    }
+}
+
 fn parse_subagent_json(path: &Path, parent_id: &str) -> Option<(String, JsonSubagentMeta)> {
-    let text = std::fs::read_to_string(path).ok()?;
+    let bytes = read_bounded(path, MAX_JSON_BYTES).ok()?;
+    let text = String::from_utf8(bytes).ok()?;
     let val: Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()?;
     let stem = path.file_stem()?.to_str()?;
     let child_id = val
@@ -392,6 +433,7 @@ fn parse_subagent_json(path: &Path, parent_id: &str) -> Option<(String, JsonSuba
             parent_conversation_id: parent_id.to_owned(),
             subagent_type,
             subagent_role,
+            conflict: None,
         },
     ))
 }
@@ -416,22 +458,28 @@ pub fn resolve_metadata(
     merge_metadata(conv_id, proto, json_meta)
 }
 
+fn proto_conflicts(pb: &ProtobufMetadata, json_meta: Option<&JsonSubagentMeta>) -> Option<String> {
+    let jm = json_meta?;
+    let mut conflicts = Vec::new();
+    if pb.parent_conversation_id.as_deref() != Some(jm.parent_conversation_id.as_str()) {
+        conflicts.push(format!(
+            "parent mismatch: protobuf={:?} vs json={}",
+            pb.parent_conversation_id, jm.parent_conversation_id
+        ));
+    }
+    if let Some(jc) = &jm.conflict {
+        conflicts.push(jc.clone());
+    }
+    (!conflicts.is_empty()).then(|| conflicts.join("; "))
+}
+
 fn merge_metadata(
     conv_id: &str,
     proto: Option<ProtobufMetadata>,
     json_meta: Option<&JsonSubagentMeta>,
 ) -> ConversationMetadata {
     if let Some(pb) = proto {
-        let conflict = json_meta.and_then(|jm| {
-            let disagrees =
-                pb.parent_conversation_id.as_deref() != Some(jm.parent_conversation_id.as_str());
-            disagrees.then(|| {
-                format!(
-                    "parent mismatch: protobuf={:?} vs json={}",
-                    pb.parent_conversation_id, jm.parent_conversation_id
-                )
-            })
-        });
+        let conflict = proto_conflicts(&pb, json_meta);
         return ConversationMetadata {
             conversation_id: conv_id.to_owned(),
             parent_conversation_id: pb.parent_conversation_id,
@@ -456,7 +504,7 @@ fn merge_metadata(
             subagent_role: jm.subagent_role.clone(),
             advisory_nesting_depth: None,
             source: MetadataSource::JsonFallback,
-            conflict: None,
+            conflict: jm.conflict.clone(),
         };
     }
     ConversationMetadata {

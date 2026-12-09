@@ -191,6 +191,34 @@ fn scan_file_cline_window_excludes_undated_and_keeps_until_exclusive() {
     assert_eq!(counted(&dets), serde_json::json!(1));
 }
 
+#[test]
+fn scan_file_uses_antigravity_hierarchy_subagent_flag() {
+    let prices = Prices::bundled();
+    let mut dets: Vec<Box<dyn Detector>> = vec![Box::new(ClineCount::default())];
+    let mut refs: Vec<&mut (dyn Detector + 'static)> = dets.iter_mut().map(Box::as_mut).collect();
+    let mut st = RootStats::new(Agent::Antigravity, PathBuf::from("brain"));
+    st.antigravity_hierarchy =
+        Some(crate::antigravity::summary::AntigravityRootHierarchy::default());
+    let reader = Box::new(std::io::Cursor::new(
+        b"{\"type\":\"PLANNER_RESPONSE\",\"created_at\":\"2026-11-09T06:00:05Z\"}\n".to_vec(),
+    ));
+    scan_file(
+        reader,
+        None,
+        Path::new("brain/c1/.system_generated/logs/transcript.jsonl"),
+        &Window {
+            since: None,
+            until: None,
+            prices: &prices,
+        },
+        &mut refs,
+        &[0],
+        &mut st,
+        &mut Earlier::default(),
+    )
+    .expect("scan");
+}
+
 #[cfg(unix)]
 #[test]
 fn cline_unreadable_file_counts_in_unreadable() {

@@ -38,14 +38,35 @@ fn sqlite_snapshot_error_and_authorizer_paths_fail_closed() {
     drop(conn);
     assert!(read_sqlite_metadata(&db).expect("no table").is_none());
     assert!(read_sqlite_metadata_with(&db, 1, || {}).is_err());
+    // File growing beyond max_bytes during second read is rejected by bounded read.
+    let small_len = std::fs::metadata(&db).expect("meta").len();
     assert!(
-        read_sqlite_metadata_with(&db, MAX_DB_BYTES, || {
-            let _ = std::fs::write(&db, b"mutated");
+        read_sqlite_metadata_with(&db, small_len, || {
+            let mut grown = std::fs::read(&db).expect("read");
+            grown.extend_from_slice(&[0u8; 64]);
+            let _ = std::fs::write(&db, grown);
         })
         .is_err()
     );
+    let db_mut = base.join("mut.db");
+    let cm = Connection::open(&db_mut).expect("open");
+    cm.execute("CREATE TABLE other (v TEXT)", []).expect("t");
+    drop(cm);
+    assert!(
+        read_sqlite_metadata_with(&db_mut, MAX_DB_BYTES, || {
+            let _ = std::fs::write(&db_mut, b"mutated");
+        })
+        .is_err()
+    );
+    assert!(read_bounded(&db_mut, 3).is_err());
+    let _ = std::fs::remove_dir_all(&base);
+}
 
-    // Authorizer denies reading any table other than trajectory_metadata_blob.
+#[test]
+fn sqlite_authorizer_denies_other_tables_and_rejects_bad_column_type() {
+    let base = std::env::temp_dir().join(format!("bigsister-a1-auth-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).expect("base");
     let db2 = base.join("auth.db");
     let c2 = Connection::open(&db2).expect("open");
     c2.execute("CREATE TABLE trajectory_metadata_blob (data BLOB)", [])
@@ -98,4 +119,31 @@ fn json_fallback_and_resolve_skip_unsafe_non_json_and_missing_dirs() {
     let unsafe_res = resolve_metadata(&base, "../bad", &HashMap::new());
     assert_eq!(unsafe_res.source, MetadataSource::None);
     let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn json_multi_parent_conflicts_propagate_through_proto_merge() {
+    let mut map = HashMap::new();
+    for parent in ["p1", "p2", "p3", "p1"] {
+        record_json_meta(
+            &mut map,
+            "c1".into(),
+            JsonSubagentMeta {
+                parent_conversation_id: parent.into(),
+                subagent_type: None,
+                subagent_role: None,
+                conflict: None,
+            },
+        );
+    }
+    let pb = ProtobufMetadata {
+        parent_conversation_id: Some("p1".into()),
+        root_conversation_id: None,
+        subagent_type: None,
+        subagent_role: None,
+        advisory_nesting_depth: None,
+    };
+    let merged = merge_metadata("c1", Some(pb), map.get("c1"));
+    let conflict = merged.conflict.as_deref().expect("conflict");
+    assert!(conflict.contains("p2") && conflict.contains("p3"));
 }

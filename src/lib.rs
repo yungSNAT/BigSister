@@ -254,7 +254,7 @@ fn read_transcripts(
     if cli.sample {
         let files: Vec<scan::Memory> = sample::FILES
             .iter()
-            .filter(|f| read.contains(&f.agent) && chosen(cli).is_none_or(|c| c == f.agent))
+            .filter(|f| read.contains(&f.agent) && allows_agent(cli, f.agent))
             .copied()
             .collect();
         return Ok((
@@ -363,17 +363,17 @@ pub(crate) fn allows_agent(cli: &Cli, agent: Agent) -> bool {
     }
 }
 
-/// The one agent `--agent` names, or `None` for all or multi-source choices.
-pub(crate) fn chosen(cli: &Cli) -> Option<Agent> {
+/// The single agent `--agent` names, or `None` for multi-source choices (`All`, `Antigravity`).
+pub(crate) fn single_agent(cli: &Cli) -> Option<Agent> {
     match cli.agent {
-        AgentChoice::All => None,
+        AgentChoice::All | AgentChoice::Antigravity => None,
         AgentChoice::Claude => Some(Agent::Claude),
         AgentChoice::Codex => Some(Agent::Codex),
         AgentChoice::Pi => Some(Agent::Pi),
         AgentChoice::Opencode => Some(Agent::OpenCode),
         AgentChoice::Gemini => Some(Agent::Gemini),
         AgentChoice::Qwen => Some(Agent::Qwen),
-        AgentChoice::Antigravity | AgentChoice::AntigravityDesktop => Some(Agent::Antigravity),
+        AgentChoice::AntigravityDesktop => Some(Agent::Antigravity),
         AgentChoice::AntigravityCli => Some(Agent::AntigravityCli),
         AgentChoice::Cline => Some(Agent::Cline),
         AgentChoice::Otlp => Some(Agent::Otlp),

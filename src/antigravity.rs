@@ -24,12 +24,12 @@
 //! Every session counts as a main session.
 
 use std::collections::HashMap;
-use std::path::Path;
 
 use serde_json::{Map, Value, json};
 
 pub mod hierarchy;
 pub mod metadata;
+pub mod summary;
 
 /// An Antigravity file read twice: first how many `GENERIC` steps follow each reply,
 /// then the lines, rewritten.
@@ -45,31 +45,9 @@ pub struct Antigravity {
     /// The ids awaiting the `GENERIC` steps after the latest reply, in order; `None`
     /// when those steps pair with nothing.
     pending: Option<Vec<String>>,
-    /// Whether hierarchy metadata classifies this conversation as a subagent.
-    subagent: bool,
-    /// Whether the leading `antigravity_session` scope header has been emitted.
-    header_emitted: bool,
 }
 
 impl Antigravity {
-    /// Resolves hierarchy metadata for `path` under `root` (Protobuf DB with JSON fallback)
-    /// so the session header marks subagents accurately.
-    pub fn configure_session(&mut self, root: &Path, path: &Path) {
-        let Some(conv_id) = path
-            .strip_prefix(root)
-            .ok()
-            .and_then(|rel| rel.components().next())
-            .and_then(|c| c.as_os_str().to_str())
-        else {
-            return;
-        };
-        if !metadata::is_safe_conversation_id(conv_id) {
-            return;
-        }
-        let json_map = metadata::read_subagent_json_fallback(root);
-        let meta = metadata::resolve_metadata(root, conv_id, &json_map);
-        self.subagent = meta.is_subagent_hint();
-    }
     /// Notes the file's next line in the first pass.
     pub fn index(&mut self, line: &str) {
         let n = self.indexed;
@@ -114,15 +92,6 @@ impl Antigravity {
             return 1;
         };
         let ts = v.get("created_at").cloned().unwrap_or(Value::Null);
-        if !self.header_emitted {
-            self.header_emitted = true;
-            if self.subagent {
-                out.push(
-                    json!({"type": "antigravity_session", "subagent": true, "timestamp": ts})
-                        .to_string(),
-                );
-            }
-        }
         match kind(&v) {
             "PLANNER_RESPONSE" => {
                 out.push(self.reply(n, &v, &ts));

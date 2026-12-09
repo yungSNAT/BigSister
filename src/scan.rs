@@ -179,6 +179,8 @@ pub struct RootStats {
     /// Why files or folders were unreadable, each reason with how many, summing to
     /// `unreadable`. A reason holds no file or table content.
     pub unreadable_reasons: BTreeMap<String, u64>,
+    /// Validated Antigravity hierarchy & unique-usage rollups for Antigravity roots.
+    pub antigravity_hierarchy: Option<crate::antigravity::summary::AntigravityRootHierarchy>,
 }
 
 impl RootStats {
@@ -192,6 +194,7 @@ impl RootStats {
             compressed: 0,
             files_with_records: 0,
             unreadable_reasons: BTreeMap::new(),
+            antigravity_hierarchy: None,
         }
     }
 
@@ -310,27 +313,44 @@ fn scan_roots(
             out.push(st);
             continue;
         }
-        let mut files = root_files(*agent, root, cutoff, &mut st);
-        // Antigravity's steps record `created_at`, not `timestamp`, and an OTLP line has
-        // no top-level time; neither copies another file, so their files are not sorted.
-        if agent.claude_shaped()
-            && !matches!(
-                agent,
-                Agent::Antigravity | Agent::AntigravityCli | Agent::Cline | Agent::Otlp
-            )
-        {
-            // A copied record keeps its time, so reading by each file's first time reads
-            // an original before a copy of part of it, whose first record is later. A pi
-            // fork's header is written when it is made, after the entries it copies.
-            let mut timed: Vec<(Option<Timestamp>, PathBuf)> =
-                files.into_par_iter().map(|p| (first_time(&p), p)).collect();
-            timed.sort_by_key(|(t, _)| *t);
-            files = timed.into_iter().map(|(_, p)| p).collect();
-        }
+        let files = prepare_root_files(*agent, root, cutoff, &window, &mut st);
         scan_files(files, &window, dets, &active, &mut st, &mut earlier);
         out.push(st);
     }
     out
+}
+
+fn prepare_root_files(
+    agent: Agent,
+    root: &Path,
+    cutoff: SystemTime,
+    window: &Window<'_>,
+    st: &mut RootStats,
+) -> Vec<PathBuf> {
+    let mut files = root_files(agent, root, cutoff, st);
+    // Antigravity's steps record `created_at`, not `timestamp`, and an OTLP line has
+    // no top-level time; neither copies another file, so their files are not sorted.
+    if agent.claude_shaped()
+        && !agent.is_antigravity()
+        && !matches!(agent, Agent::Cline | Agent::Otlp)
+    {
+        // A copied record keeps its time, so reading by each file's first time reads
+        // an original before a copy of part of it, whose first record is later. A pi
+        // fork's header is written when it is made, after the entries it copies.
+        let mut timed: Vec<(Option<Timestamp>, PathBuf)> =
+            files.into_par_iter().map(|p| (first_time(&p), p)).collect();
+        timed.sort_by_key(|(t, _)| *t);
+        files = timed.into_iter().map(|(_, p)| p).collect();
+    }
+    if agent.is_antigravity() {
+        st.antigravity_hierarchy = Some(crate::antigravity::summary::summarize_root(
+            root,
+            &files,
+            window.since,
+            window.until,
+        ));
+    }
+    files
 }
 
 fn root_files(agent: Agent, root: &Path, cutoff: SystemTime, st: &mut RootStats) -> Vec<PathBuf> {

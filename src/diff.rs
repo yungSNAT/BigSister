@@ -15,7 +15,8 @@ use crate::programs::Programs;
 use crate::report::{Meta, Opts, Section, display_path, rfc3339};
 use crate::scan::{Agent, Detector, Memory, RootStats, scan_memory_range_dyn, scan_range_dyn};
 use crate::{
-    chosen, folder_problem, price, read_prices, render_report, resolve_roots, sample, time,
+    allows_agent, folder_problem, price, read_prices, render_report, resolve_roots, sample,
+    single_agent, time,
 };
 use table::{Snapshot, build_section, round2};
 
@@ -226,7 +227,7 @@ fn scan_target(
             if cli.sample {
                 let files: Vec<Memory> = sample::FILES
                     .iter()
-                    .filter(|f| read.contains(&f.agent) && chosen(cli).is_none_or(|c| c == f.agent))
+                    .filter(|f| read.contains(&f.agent) && allows_agent(cli, f.agent))
                     .copied()
                     .collect();
                 return Ok((
@@ -258,7 +259,7 @@ fn scan_target(
 }
 
 fn dir_roots(cli: &Cli, path: &Path) -> Vec<(Agent, PathBuf)> {
-    if let Some(agent) = chosen(cli) {
+    if let Some(agent) = single_agent(cli) {
         return vec![(agent, path.to_path_buf())];
     }
     let subdirs = [
@@ -276,6 +277,7 @@ fn dir_roots(cli: &Cli, path: &Path) -> Vec<(Agent, PathBuf)> {
     ];
     let found: Vec<(Agent, PathBuf)> = subdirs
         .into_iter()
+        .filter(|(agent, _)| allows_agent(cli, *agent))
         .filter_map(|(agent, name)| {
             let sub = path.join(name);
             sub.is_dir().then_some((agent, sub))
@@ -283,6 +285,9 @@ fn dir_roots(cli: &Cli, path: &Path) -> Vec<(Agent, PathBuf)> {
         .collect();
     if !found.is_empty() {
         return found;
+    }
+    if cli.agent == crate::cli::AgentChoice::Antigravity {
+        return vec![(Agent::Antigravity, path.to_path_buf())];
     }
     if path.join("opencode.db").is_file() {
         return vec![(Agent::OpenCode, path.to_path_buf())];
