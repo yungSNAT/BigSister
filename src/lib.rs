@@ -472,18 +472,21 @@ pub(crate) fn folder_problem(path: &std::path::Path) -> Option<&'static str> {
     }
 }
 
-/// Codex moves older sessions out of `sessions` into `archived_sessions`, so the
-/// default reads both. A missing archive folder is normal and needs no note.
+/// Codex moves older sessions out of `sessions` into `archived_sessions` and
+/// `session-cleanup-archive`, so the default reads all three. Missing archive
+/// folders are normal and need no note.
 fn add_codex_archive(home: &str, roots: &mut Vec<(Agent, PathBuf)>, skipped: &mut Vec<String>) {
-    let path = PathBuf::from(home).join(".codex/archived_sessions");
-    if !path.is_dir() {
-        return;
-    }
-    if std::fs::read_dir(&path).is_ok() {
-        roots.push((Agent::Codex, path));
-    } else {
-        let shown = report::display_path(&path.display().to_string(), Some(home));
-        skipped.push(format!("codex transcript folder unreadable: {shown}"));
+    for rel in [".codex/archived_sessions", ".codex/session-cleanup-archive"] {
+        let path = PathBuf::from(home).join(rel);
+        if !path.is_dir() {
+            continue;
+        }
+        if std::fs::read_dir(&path).is_ok() {
+            roots.push((Agent::Codex, path));
+        } else {
+            let shown = report::display_path(&path.display().to_string(), Some(home));
+            skipped.push(format!("codex transcript folder unreadable: {shown}"));
+        }
     }
 }
 

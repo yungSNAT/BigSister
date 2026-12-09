@@ -46,7 +46,7 @@ pub struct Cli {
     #[arg(long, global = true, value_name = "DIR")]
     pub claude_root: Vec<PathBuf>,
 
-    /// Codex transcript folder, repeatable [default: ~/.codex/sessions and ~/.codex/archived_sessions]
+    /// Codex transcript folder, repeatable [default: ~/.codex/sessions, ~/.codex/archived_sessions and ~/.codex/session-cleanup-archive]
     #[arg(long, global = true, value_name = "DIR")]
     pub codex_root: Vec<PathBuf>,
 
