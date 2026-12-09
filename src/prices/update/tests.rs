@@ -55,7 +55,7 @@ fn the_cache_folder_is_absolute_and_bigsister_s_own() {
 #[test]
 fn fetched_prices_pass_whole_or_not_at_all() {
     let models = checked(&fetched()).expect("valid");
-    assert_eq!(models["claude-opus-5-5"].usd_per_mtok, 5.0);
+    assert_eq!(models["claude-opus-5-5"].usd_per_mtok, Some(5.0));
     for (bytes, err) in [
         (b"\xff".to_vec(), "not UTF-8 text"),
         (b"{\"a\": ".to_vec(), "not valid JSON"),
@@ -166,7 +166,7 @@ fn other_models_priced_0_or_above_1000_dollars_are_dropped() {
     assert!(!models.contains_key("free"));
     assert!(!models.contains_key("dear"));
     assert!(!models.contains_key("tiered"));
-    assert_eq!(models["top"].usd_per_mtok, 1000.0);
+    assert_eq!(models["top"].usd_per_mtok, Some(1000.0));
 }
 
 /// A price written as `1e400` in a fetched file is skipped for another model and

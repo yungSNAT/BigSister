@@ -1,0 +1,206 @@
+//! Effective-dated price schedule parsing and timestamp-aware schedule selection.
+//!
+//! Preserves BigSister's exact decimal-to-per-million-token arithmetic and
+//! context-threshold tier semantics (`input_cost_per_token_above_<N>k_tokens`),
+//! selecting the latest schedule whose inclusive `effective_from` instant is at
+//! or before a trustworthy execution timestamp.
+
+use std::collections::{BTreeMap, HashSet};
+use std::fmt;
+
+use jiff::Timestamp;
+use serde::de::{self, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
+use serde_json::value::RawValue;
+
+use crate::detectors::codex_usage::TimestampProvenance;
+
+use super::{BASE, parse_usd_mtok, thousands, tier};
+
+/// One effective-dated price schedule for a model.
+#[derive(Debug, PartialEq)]
+pub(super) struct EffectiveSchedule {
+    pub(super) effective_from: Timestamp,
+    pub(super) usd_per_mtok: f64,
+    pub(super) above: Vec<(u64, f64)>,
+}
+
+impl EffectiveSchedule {
+    pub(super) fn rate_for(&self, prompt_tokens: impl FnOnce() -> Option<u64>) -> Option<f64> {
+        rate_with_tiers(self.usd_per_mtok, &self.above, prompt_tokens)
+    }
+}
+
+/// Applies context-tier lookup (`tokens > threshold`) on a sorted `above` slice.
+pub(super) fn rate_with_tiers(
+    base_usd: f64,
+    above: &[(u64, f64)],
+    prompt_tokens: impl FnOnce() -> Option<u64>,
+) -> Option<f64> {
+    if above.is_empty() {
+        return Some(base_usd);
+    }
+    let tokens = prompt_tokens()?;
+    let below = above.partition_point(|&(most, _)| tokens > most);
+    Some(above[..below].last().map_or(base_usd, |&(_, usd)| usd))
+}
+
+/// Selects the applicable rate from sorted `schedules` at `(ts, provenance)`.
+///
+/// Returns `None` when the timestamp is absent or inferred (`FileMtime` / `Unknown`)
+/// so historical usage is never silently priced at contemporary rates, or when `ts`
+/// precedes the earliest known `effective_from` instant.
+pub(super) fn select_effective_rate(
+    schedules: &[EffectiveSchedule],
+    ts: Option<Timestamp>,
+    provenance: TimestampProvenance,
+    prompt_tokens: impl FnOnce() -> Option<u64>,
+) -> Option<f64> {
+    let trusted = matches!(
+        provenance,
+        TimestampProvenance::Event
+            | TimestampProvenance::StreamPrevious
+            | TimestampProvenance::SessionStart
+    );
+    let instant = if trusted { ts? } else { return None };
+    let idx = schedules.partition_point(|s| s.effective_from <= instant);
+    if idx == 0 {
+        return None;
+    }
+    schedules[idx - 1].rate_for(prompt_tokens)
+}
+
+#[derive(Default)]
+struct RawSchedule<'a> {
+    repeated: Option<String>,
+    effective_from: Option<&'a RawValue>,
+    prices: BTreeMap<String, &'a RawValue>,
+}
+
+struct ScheduleList;
+
+impl<'de> Visitor<'de> for ScheduleList {
+    type Value = Vec<RawSchedule<'de>>;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a JSON array of effective-dated price schedules")
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+        let mut out = Vec::new();
+        while let Some(item) = seq.next_element_seed(ScheduleObj)? {
+            out.push(item);
+        }
+        Ok(out)
+    }
+}
+
+struct ScheduleObj;
+
+impl<'de> DeserializeSeed<'de> for ScheduleObj {
+    type Value = RawSchedule<'de>;
+
+    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+        d.deserialize_map(self)
+    }
+}
+
+impl<'de> Visitor<'de> for ScheduleObj {
+    type Value = RawSchedule<'de>;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a JSON object for an effective schedule")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        let mut out = RawSchedule::default();
+        let mut keys = HashSet::new();
+        while let Some(key) = map.next_key::<String>()? {
+            if !keys.insert(key.clone()) && out.repeated.is_none() {
+                out.repeated = Some(format!("{key} appears twice in one object"));
+            }
+            if key == "effective_from" {
+                out.effective_from = Some(map.next_value()?);
+            } else if key == BASE || tier(&key).is_some() {
+                out.prices.insert(key, map.next_value()?);
+            } else {
+                let _ignored: &RawValue = map.next_value()?;
+            }
+        }
+        Ok(out)
+    }
+}
+
+fn parse_one_schedule(
+    model: &str,
+    idx: usize,
+    item: &RawSchedule<'_>,
+    seen_instants: &mut HashSet<Timestamp>,
+) -> Result<EffectiveSchedule, String> {
+    let label = format!("{model}: effective_schedules[{idx}]");
+    if let Some(rep) = &item.repeated {
+        return Err(format!("{label}: {rep}"));
+    }
+    let raw_ts = item
+        .effective_from
+        .ok_or_else(|| format!("{label}: missing effective_from"))?;
+    let ts_str: String = serde_json::from_str(raw_ts.get())
+        .map_err(|_| format!("{label}: effective_from must be an RFC 3339 string"))?;
+    let effective_from: Timestamp = ts_str
+        .parse()
+        .map_err(|_| format!("{label}: invalid RFC 3339 effective_from '{ts_str}'"))?;
+    if !seen_instants.insert(effective_from) {
+        return Err(format!(
+            "{label}: duplicate effective_from instant '{ts_str}'"
+        ));
+    }
+    let mut base = None;
+    let mut above = Vec::new();
+    for (field, written) in &item.prices {
+        let most = match tier(field) {
+            None => None,
+            Some(n) => Some(thousands(n).ok_or_else(|| {
+                format!("{label}: {field}: a tier is written input_cost_per_token_above_<N>k_tokens, N a whole number")
+            })?),
+        };
+        let usd = parse_usd_mtok(&label, field, written.get())?;
+        match most {
+            None => base = Some(usd),
+            Some(most) => above.push((most, usd)),
+        }
+    }
+    let usd_per_mtok = base.ok_or_else(|| format!("{label}: missing {BASE}"))?;
+    above.sort_by_key(|&(most, _)| most);
+    Ok(EffectiveSchedule {
+        effective_from,
+        usd_per_mtok,
+        above,
+    })
+}
+
+/// Parses and validates a model's `effective_schedules` array, sorting ascending
+/// by `effective_from` instant and rejecting malformed or duplicate instants.
+pub(super) fn parse_schedules(
+    model: &str,
+    raw: &RawValue,
+) -> Result<Vec<EffectiveSchedule>, String> {
+    let mut de = serde_json::Deserializer::from_str(raw.get());
+    let items = de::Deserializer::deserialize_seq(&mut de, ScheduleList)
+        .and_then(|v| de.end().map(|()| v))
+        .map_err(|_| format!("{model}: effective_schedules: must be a JSON array"))?;
+    if items.is_empty() {
+        return Err(format!(
+            "{model}: effective_schedules: must contain at least one schedule"
+        ));
+    }
+    let mut schedules = Vec::with_capacity(items.len());
+    let mut seen_instants = HashSet::with_capacity(items.len());
+    for (idx, item) in items.iter().enumerate() {
+        schedules.push(parse_one_schedule(model, idx, item, &mut seen_instants)?);
+    }
+    schedules.sort_by_key(|s| s.effective_from);
+    Ok(schedules)
+}
+
+#[cfg(test)]
+#[path = "effective_tests.rs"]
+mod tests;

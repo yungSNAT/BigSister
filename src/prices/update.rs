@@ -240,9 +240,11 @@ fn checked(bytes: &[u8]) -> Result<HashMap<String, Price>, String> {
     let bundled = Prices::bundled().models;
     let mut models = parse(text, |model| !bundled.contains_key(model))?;
     models.retain(|_, p| {
-        std::iter::once(p.usd_per_mtok)
-            .chain(p.above.iter().map(|&(_, usd)| usd))
-            .all(|usd| usd > 0.0 && usd <= MOST_USD_PER_MTOK)
+        p.usd_per_mtok.is_some()
+            && p.usd_per_mtok
+                .into_iter()
+                .chain(p.above.iter().map(|&(_, usd)| usd))
+                .all(|usd| usd > 0.0 && usd <= MOST_USD_PER_MTOK)
     });
     let tiers = |p: &Price| p.above.iter().map(|&(most, _)| most).collect::<Vec<_>>();
     for (model, bundled) in bundled {
@@ -256,11 +258,14 @@ fn checked(bytes: &[u8]) -> Result<HashMap<String, Price>, String> {
                 tiers(&bundled)
             ));
         }
-        let base = (String::new(), bundled.usd_per_mtok, got.usd_per_mtok);
+        let base = bundled
+            .usd_per_mtok
+            .zip(got.usd_per_mtok)
+            .map(|(want, usd)| (String::new(), want, usd));
         let above = bundled.above.iter().zip(&got.above);
         let above =
             above.map(|(&(most, want), &(_, usd))| (format!(" above {most} tokens"), want, usd));
-        for (prompt, want, usd) in std::iter::once(base).chain(above) {
+        for (prompt, want, usd) in base.into_iter().chain(above) {
             if usd < want / 10.0 || usd > want * 10.0 {
                 return Err(format!(
                     "{model} is priced{prompt} at US${usd} per million tokens, over 10 times off the bundled US${want}"

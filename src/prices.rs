@@ -13,11 +13,17 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 
+use jiff::Timestamp;
 use serde::de::{self, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::error::Category;
 use serde_json::value::RawValue;
 
+use crate::detectors::codex_usage::TimestampProvenance;
+
+mod effective;
 pub mod update;
+
+use effective::{EffectiveSchedule, parse_schedules, rate_with_tiers, select_effective_rate};
 
 /// When the bundled prices were read from Anthropic's, OpenAI's, Google's and xAI's pricing pages.
 pub const READ: &str = "9 December 2026";
@@ -39,9 +45,12 @@ pub const NOTE: &str = "Dollars (usd est) price the characters of each estimate,
 /// One model's price for uncached input, in US dollars per million tokens.
 #[derive(Debug, PartialEq)]
 struct Price {
-    usd_per_mtok: f64,
+    /// Undated base price per million tokens, if present.
+    usd_per_mtok: Option<f64>,
     /// For a prompt of more than so many tokens, the price instead, fewest tokens first.
     above: Vec<(u64, f64)>,
+    /// Optional effective-dated schedules, sorted ascending by `effective_from`.
+    effective: Vec<EffectiveSchedule>,
 }
 
 /// The prices in use: the bundled ones, a price file's or fetched ones.
@@ -97,24 +106,36 @@ impl Prices {
         prompt_tokens: impl FnOnce() -> Option<u64>,
     ) -> Option<f64> {
         let price = self.models.get(model)?;
-        if price.above.is_empty() {
-            return Some(price.usd_per_mtok);
+        rate_with_tiers(price.usd_per_mtok?, &price.above, prompt_tokens)
+    }
+
+    /// The price of `model`'s uncached input effective at `(ts, provenance)`.
+    ///
+    /// Models without `effective_schedules` use their undated price regardless of
+    /// timestamp. Models with `effective_schedules` select the latest schedule whose
+    /// inclusive `effective_from` instant is at or before a trustworthy execution
+    /// timestamp, returning `None` when the timestamp is missing, inferred
+    /// (`FileMtime`/`Unknown`) or precedes the earliest known schedule.
+    #[must_use]
+    pub fn usd_per_mtok_at(
+        &self,
+        model: &str,
+        ts: Option<Timestamp>,
+        provenance: TimestampProvenance,
+        prompt_tokens: impl FnOnce() -> Option<u64>,
+    ) -> Option<f64> {
+        let price = self.models.get(model)?;
+        if price.effective.is_empty() {
+            return rate_with_tiers(price.usd_per_mtok?, &price.above, prompt_tokens);
         }
-        let tokens = prompt_tokens()?;
-        // A binary search over the sorted tiers: a file can give a model very many.
-        let below = price.above.partition_point(|&(most, _)| tokens > most);
-        Some(
-            price.above[..below]
-                .last()
-                .map_or(price.usd_per_mtok, |&(_, usd)| usd),
-        )
+        select_effective_rate(&price.effective, ts, provenance, prompt_tokens)
     }
 
     /// The price of `model`'s uncached input for the shortest prompt, if it has one: a
     /// price that does not move with prompt size, to compare models by.
     #[must_use]
     pub fn base_usd_per_mtok(&self, model: &str) -> Option<f64> {
-        self.models.get(model).map(|p| p.usd_per_mtok)
+        self.models.get(model).and_then(|p| p.usd_per_mtok)
     }
 
     /// The prices in use as the report names them, unless they are the bundled ones.
@@ -229,34 +250,44 @@ fn price(model: &str, entry: &Entry) -> Result<Option<Price>, String> {
                 format!("{model}: {field}: a tier is written input_cost_per_token_above_<N>k_tokens, N a whole number")
             })?),
         };
-        // The decimal the file gives, shifted 6 places: `1e-7 * 1e6` would be
-        // 0.09999999999999999, a cent short on a 150,000-token estimate.
-        let usd = serde_json::from_str::<f64>(written.get())
-            .ok()
-            .and_then(|usd| format!("{usd}e6").parse::<f64>().ok())
-            .filter(|usd| usd.is_finite() && *usd >= 0.0)
-            .ok_or_else(|| format!("{model}: {field}: not a number of at least 0"))?;
-        if too_small(written.get()) {
-            return Err(format!(
-                "{model}: {field}: a price above 0 but too small to tell from 0 or from other such prices"
-            ));
-        }
+        let usd = parse_usd_mtok(model, field, written.get())?;
         match most {
             None => base = Some(usd),
             Some(most) => above.push((most, usd)),
         }
     }
-    match base {
-        Some(usd_per_mtok) => {
-            above.sort_by_key(|&(most, _)| most);
-            Ok(Some(Price {
-                usd_per_mtok,
-                above,
-            }))
-        }
-        None if above.is_empty() => Ok(None),
-        None => Err(format!("{model}: a tier but no {BASE}")),
+    let effective = match entry.effective_schedules {
+        Some(raw) => parse_schedules(model, raw)?,
+        None => Vec::new(),
+    };
+    if base.is_none() && !above.is_empty() {
+        return Err(format!("{model}: a tier but no {BASE}"));
     }
+    if base.is_none() && effective.is_empty() {
+        return Ok(None);
+    }
+    above.sort_by_key(|&(most, _)| most);
+    Ok(Some(Price {
+        usd_per_mtok: base,
+        above,
+        effective,
+    }))
+}
+
+pub(super) fn parse_usd_mtok(label: &str, field: &str, written: &str) -> Result<f64, String> {
+    // The decimal the file gives, shifted 6 places: `1e-7 * 1e6` would be
+    // 0.09999999999999999, a cent short on a 150,000-token estimate.
+    let usd = serde_json::from_str::<f64>(written)
+        .ok()
+        .and_then(|usd| format!("{usd}e6").parse::<f64>().ok())
+        .filter(|usd| usd.is_finite() && *usd >= 0.0)
+        .ok_or_else(|| format!("{label}: {field}: not a number of at least 0"))?;
+    if too_small(written) {
+        return Err(format!(
+            "{label}: {field}: a price above 0 but too small to tell from 0 or from other such prices"
+        ));
+    }
+    Ok(usd)
 }
 
 /// Whether JSON number `written` is above 0 but below the smallest normal f64, which
@@ -301,6 +332,7 @@ struct Entry<'a> {
     object: bool,
     repeated: Option<String>,
     prices: BTreeMap<String, &'a RawValue>,
+    effective_schedules: Option<&'a RawValue>,
 }
 
 /// Reads a JSON value into an [`Entry`]; with `true`, a model's entry, whose price fields
@@ -334,6 +366,8 @@ impl<'de> Visitor<'de> for Reader {
             }
             if self.0 && (key == BASE || tier(&key).is_some()) {
                 entry.prices.insert(key, map.next_value()?);
+            } else if self.0 && key == "effective_schedules" {
+                entry.effective_schedules = Some(map.next_value()?);
             } else {
                 let inner = map.next_value_seed(Reader(false))?;
                 entry.repeated = entry.repeated.or(inner.repeated);
