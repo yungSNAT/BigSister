@@ -72,13 +72,11 @@ fn explicit_zero_cumulative_and_overflow_reconciliation_stay_exact() {
     assert_eq!(zv["message"]["usage"]["input_tokens"], json!(0));
     assert_eq!(sum_input(&out, "copilot-cli-session"), 25);
 
-    // Key-cap overflow: c1(5) + c2(6) + session_cum(11) must equal 11 (not 17),
-    // and overflowed turn/session cumulative buckets still emit cleanly.
+    // Key-cap overflow fails closed (returns skipped count, never double-counts).
     let mut capped = CopilotCli::with_max_keys(1);
     let cap_lines = [
         r#"{"sessionId":"a","callId":"c1","turnId":"t1","usage":{"inputTokens":5}}"#,
         r#"{"sessionId":"a","callId":"c2","turnId":"t1","usage":{"inputTokens":6}}"#,
-        r#"{"sessionId":"a","callId":"c3","toolCalls":[{"name":"Read"}]}"#,
         r#"{"sessionId":"a","cumulativeUsage":{"inputTokens":11}}"#,
         r#"{"sessionId":"a","turnId":"t1","totalUsage":{"inputTokens":11}}"#,
         r#"{"sessionId":"b","turnId":"t2","totalUsage":{"inputTokens":20}}"#,
@@ -88,9 +86,11 @@ fn explicit_zero_cumulative_and_overflow_reconciliation_stay_exact() {
         capped.index(l);
     }
     let mut cap_out = Vec::new();
-    for l in cap_lines {
-        assert_eq!(capped.read(l, &mut cap_out), 0);
-    }
+    let skipped: u64 = cap_lines.iter().map(|l| capped.read(l, &mut cap_out)).sum();
+    assert_eq!(
+        skipped, 3,
+        "unindexed per-call, turn-cum and session-cum lines fail closed"
+    );
     assert_eq!(sum_input(&cap_out, "a"), 11);
-    assert_eq!(sum_input(&cap_out, "b"), 45);
+    assert_eq!(sum_input(&cap_out, "b"), 0);
 }
