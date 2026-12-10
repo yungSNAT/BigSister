@@ -365,4 +365,51 @@ mod tests {
         assert_eq!(row[3], Value::Null);
         assert_eq!(row[4], Value::Null);
     }
+
+    #[test]
+    fn eval_f64_and_metric_delta_cover_all_branches() {
+        assert!(matches!(eval_f64(f64::NAN, 1.0), DeltaEval::Unevaluable(_)));
+        assert!(matches!(
+            eval_f64(1.0, f64::INFINITY),
+            DeltaEval::Unevaluable(_)
+        ));
+        assert!(matches!(eval_f64(0.0, 0.0), DeltaEval::Pct(p) if p == 0.0));
+        assert!(matches!(eval_f64(0.0, 2.5), DeltaEval::FromZero(_)));
+        assert!(matches!(eval_f64(-1.0, 2.0), DeltaEval::Unevaluable(_)));
+        assert!(matches!(eval_f64(2.0, 3.0), DeltaEval::Pct(p) if (p - 50.0).abs() < 1e-9));
+
+        let mut a = Snapshot::default();
+        let mut b = Snapshot::default();
+        a.cache_hit_pct = Some(50.0);
+        b.cache_hit_pct = Some(75.0);
+        assert!(matches!(
+            eval_metric_delta(&a, &b, "cache_hit_pct").unwrap(),
+            DeltaEval::Pct(p) if (p - 50.0).abs() < 1e-9
+        ));
+        b.cache_hit_pct = None;
+        assert!(matches!(
+            eval_metric_delta(&a, &b, "cache_hit_pct").unwrap(),
+            DeltaEval::Unevaluable(_)
+        ));
+
+        a.sub_ttl_bust_usd = Some(1.0);
+        b.sub_ttl_bust_usd = Some(2.0);
+        assert!(matches!(
+            eval_metric_delta(&a, &b, "sub_ttl_bust_usd_est").unwrap(),
+            DeltaEval::Pct(p) if (p - 100.0).abs() < 1e-9
+        ));
+        a.sub_ttl_bust_usd = None;
+        assert!(matches!(
+            eval_metric_delta(&a, &b, "sub_ttl_bust_usd_est").unwrap(),
+            DeltaEval::Unevaluable(_)
+        ));
+
+        a.input_usd = 10.0;
+        b.input_usd = 15.0;
+        assert!(matches!(
+            eval_metric_delta(&a, &b, "input_usd_est").unwrap(),
+            DeltaEval::Pct(p) if (p - 50.0).abs() < 1e-9
+        ));
+        assert!(eval_metric_delta(&a, &b, "not_a_metric").is_err());
+    }
 }

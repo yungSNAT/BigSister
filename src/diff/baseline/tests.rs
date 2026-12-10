@@ -230,3 +230,70 @@ fn baseline_writer_validates_floats_size_cap_and_preserves_existing_on_failure()
     assert!(load_baseline(&bad_ver, "bad-ver").is_err());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn baseline_validation_agent_lookup_and_io_edges() {
+    let dir = std::env::temp_dir().join(format!("bs-base-edges-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut b = sample_baseline(10, 0, 2, "all", "bundled", None, Some("0".repeat(64)));
+
+    // Cover usd_per_mtok bounds and pricing_fingerprint mutual exclusion.
+    b.usd_per_mtok = Some(0.0);
+    assert!(b.validate().is_err());
+    b.usd_per_mtok = Some(10.0);
+    b.pricing_fingerprint = Some("0".repeat(64));
+    assert!(b.validate().is_err());
+    b.usd_per_mtok = None;
+
+    // Cover unknown top-level and snapshot keys.
+    let mut extra_top = b.to_json().unwrap();
+    extra_top["extra_key"] = json!(1);
+    assert!(SavedBaseline::from_json(&extra_top, "extra-top").is_err());
+    let mut extra_snap = b.to_json().unwrap();
+    extra_snap["snapshot"]["extra_key"] = json!(1);
+    assert!(SavedBaseline::from_json(&extra_snap, "extra-snap").is_err());
+
+    assert!(load_baseline(&dir, "dir").is_err());
+    assert!(write_baseline(&dir, &b).is_err());
+    let bare_rel = PathBuf::from(format!(".bs-test-baseline-{}.json", std::process::id()));
+    let bare_res = write_baseline(&bare_rel, &b);
+    let _ = std::fs::remove_file(&bare_rel);
+    assert!(bare_res.is_ok(), "{bare_res:?}");
+    let big = dir.join("big.json");
+    std::fs::write(&big, vec![b' '; MAX_BASELINE_BYTES + 2]).unwrap();
+    assert!(load_baseline(&big, "big").is_err());
+    #[cfg(unix)]
+    {
+        let file = dir.join("ok.json");
+        write_baseline(&file, &b).unwrap();
+        let link = dir.join("sym.json");
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        let cli = <crate::cli::Cli as clap::Parser>::parse_from(["bigsister", "--sample"]);
+        assert!(crate::diff::save_baseline(&cli, &link, None).is_err());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn agent_from_name_maps_all_known_agents() {
+    for name in [
+        "claude",
+        "codex",
+        "pi",
+        "opencode",
+        "gemini",
+        "qwen",
+        "antigravity-desktop",
+        "antigravity-cli",
+        "cline",
+        "cursor",
+        "copilot-cli",
+        "copilot-vscode",
+        "copilot-app",
+        "otlp",
+    ] {
+        assert!(agent_from_name(name).is_some(), "{name}");
+    }
+    assert!(agent_from_name("unknown").is_none());
+}

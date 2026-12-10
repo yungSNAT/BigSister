@@ -266,3 +266,20 @@ pub enum AgentChoice {
     Otlp,
     All,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_fail_on_delta_rejects_non_finite_and_missing_eq() {
+        assert!(parse_fail_on_delta("turns").is_err());
+        assert!(parse_fail_on_delta("turns=abc").is_err());
+        assert!(parse_fail_on_delta("turns=NaN").is_err());
+        assert!(parse_fail_on_delta("turns=inf").is_err());
+        assert_eq!(
+            parse_fail_on_delta("turns=12.5").unwrap(),
+            ("turns".to_owned(), 12.5)
+        );
+    }
+}
