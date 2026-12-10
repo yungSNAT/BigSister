@@ -276,6 +276,41 @@ fn baseline_validation_agent_lookup_and_io_edges() {
 }
 
 #[test]
+fn baseline_scope_sum_empty_label_and_atomic_io_edges() {
+    let dir = temp_dir("scope-edges");
+    let b = sample_baseline(10, 0, 2, "all", "bundled", None, Some("0".repeat(64)));
+    assert!(write_atomic_file(&dir, &dir, b"{}").is_err());
+
+    let mut empty_label = b.clone();
+    empty_label.label.clear();
+    let empty_label_path = dir.join("empty-label.json");
+    write_baseline(&empty_label_path, &empty_label).unwrap();
+    assert_eq!(
+        diff_files(&empty_label_path, &empty_label_path, "turns=0")
+            .unwrap()
+            .1,
+        0
+    );
+
+    let mut bad = b.clone();
+    bad.files_by_agent = BTreeMap::from([("bogus".to_owned(), 2)]);
+    assert!(bad.validate().is_err());
+    bad.agent = "claude".to_owned();
+    bad.files_by_agent = BTreeMap::from([("codex".to_owned(), 2)]);
+    assert!(bad.validate().is_err());
+    bad.agent = "all".to_owned();
+    bad.files_by_agent = BTreeMap::from([("claude".to_owned(), 1)]);
+    assert!(bad.validate().is_err());
+    bad.files_by_agent = BTreeMap::from([("claude".to_owned(), 2)]);
+    bad.snapshot.sub_ttl_bust_usd = Some(-1.0);
+    assert!(bad.validate().is_err());
+
+    #[cfg(unix)]
+    assert!(open_regular_nofollow(&dir, "dir").is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn agent_from_name_maps_all_known_agents() {
     for name in [
         "claude",

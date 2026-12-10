@@ -179,7 +179,7 @@ pub fn save_baseline(cli: &Cli, out: &Path, label: Option<&str>) -> Result<Strin
         until: now,
         label: label.unwrap_or(&cli.since).to_owned(),
     };
-    let measured = measure(cli, &target, home.as_deref(), &prices, &programs, &opts)?;
+    let measured = measure_target(cli, &target, home.as_deref(), &prices, &programs, &opts)?;
     let files_by_agent = collect_files_by_agent(&measured.stats);
     let files_with_records = files_by_agent.values().sum();
     let baseline = SavedBaseline {
@@ -292,8 +292,8 @@ fn measure_target(
     programs: &Rc<Programs>,
     opts: &Opts,
 ) -> Result<Measured, String> {
-    if let Target::Baseline { baseline, .. } = target {
-        return Ok(Measured {
+    match target {
+        Target::Baseline { baseline, .. } => Ok(Measured {
             snap: baseline.snapshot.clone(),
             stats: baseline.root_stats(),
             skipped: Vec::new(),
@@ -301,14 +301,32 @@ fn measure_target(
             basis: baseline.basis.clone(),
             usd_per_mtok: baseline.usd_per_mtok,
             pricing_fingerprint: baseline.pricing_fingerprint.clone(),
-        });
+        }),
+        Target::Window { since, until, .. } => measure(
+            cli,
+            ScanSource::Window {
+                since: *since,
+                until: *until,
+            },
+            home,
+            prices,
+            programs,
+            opts,
+        ),
+        Target::Dir { path, .. } => {
+            measure(cli, ScanSource::Dir(path), home, prices, programs, opts)
+        }
     }
-    measure(cli, target, home, prices, programs, opts)
+}
+
+enum ScanSource<'a> {
+    Window { since: Timestamp, until: Timestamp },
+    Dir(&'a Path),
 }
 
 fn measure(
     cli: &Cli,
-    target: &Target,
+    target: ScanSource<'_>,
     home: Option<&str>,
     prices: &Rc<Prices>,
     programs: &Rc<Programs>,
@@ -366,14 +384,14 @@ fn measure(
 
 fn scan_target(
     cli: &Cli,
-    target: &Target,
+    target: ScanSource<'_>,
     home: Option<&str>,
     prices: &Prices,
     dets: &mut [&mut (dyn Detector + 'static)],
 ) -> Result<(Vec<RootStats>, Vec<String>), String> {
     let read: Vec<Agent> = dets.iter().flat_map(|d| d.agents()).copied().collect();
     match target {
-        Target::Window { since, until, .. } => {
+        ScanSource::Window { since, until } => {
             if cli.sample {
                 let files: Vec<Memory> = sample::FILES
                     .iter()
@@ -384,8 +402,8 @@ fn scan_target(
                     scan_memory_range_dyn(
                         &files,
                         sample::ROOT,
-                        Some(*since),
-                        Some(*until),
+                        Some(since),
+                        Some(until),
                         prices,
                         dets,
                     ),
@@ -394,18 +412,17 @@ fn scan_target(
             }
             let (roots, skipped) = resolve_roots(cli, &read, home)?;
             Ok((
-                scan_range_dyn(&roots, Some(*since), Some(*until), prices, dets),
+                scan_range_dyn(&roots, Some(since), Some(until), prices, dets),
                 skipped,
             ))
         }
-        Target::Dir { path, .. } => {
+        ScanSource::Dir(path) => {
             let roots = dir_roots(cli, path);
             Ok((
                 scan_range_dyn(&roots, Some(Timestamp::MIN), None, prices, dets),
                 Vec::new(),
             ))
         }
-        Target::Baseline { .. } => unreachable!("handled in measure()"),
     }
 }
 

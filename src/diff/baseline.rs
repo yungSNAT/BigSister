@@ -422,17 +422,31 @@ fn open_regular_nofollow(path: &Path, label: &str) -> Result<std::fs::File, Stri
     let fmeta = file
         .metadata()
         .map_err(|e| format!("cannot inspect baseline {label}: {e}"))?;
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        if (fmeta.file_attributes() & 0x0400) != 0 {
-            return Err(format!("baseline {label} must be a regular file"));
+    let is_reparse = {
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            (fmeta.file_attributes() & 0x0400) != 0
         }
-    }
-    if !fmeta.file_type().is_file() {
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    };
+    if is_reparse || !fmeta.file_type().is_file() {
         return Err(format!("baseline {label} must be a regular file"));
     }
     Ok(file)
+}
+
+struct TempCleanup<'a>(Option<&'a Path>);
+
+impl Drop for TempCleanup<'_> {
+    fn drop(&mut self) {
+        if let Some(path) = self.0 {
+            let _ = std::fs::remove_file(path);
+        }
+    }
 }
 
 fn write_atomic_file(parent: &Path, out: &Path, payload: &[u8]) -> Result<(), String> {
@@ -446,16 +460,14 @@ fn write_atomic_file(parent: &Path, out: &Path, payload: &[u8]) -> Result<(), St
         .create_new(true)
         .open(&tmp_path)
         .map_err(|e| format!("cannot create temp baseline {}: {e}", tmp_path.display()))?;
-    if let Err(err) = tmp.write_all(payload).and_then(|()| tmp.sync_all()) {
-        drop(tmp);
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(format!("cannot write temp baseline: {err}"));
-    }
+    let mut cleanup = TempCleanup(Some(&tmp_path));
+    tmp.write_all(payload)
+        .and_then(|()| tmp.sync_all())
+        .map_err(|err| format!("cannot write temp baseline: {err}"))?;
     drop(tmp);
-    if let Err(err) = std::fs::rename(&tmp_path, out) {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(format!("cannot publish baseline {}: {err}", out.display()));
-    }
+    std::fs::rename(&tmp_path, out)
+        .map_err(|err| format!("cannot publish baseline {}: {err}", out.display()))?;
+    cleanup.0 = None;
     Ok(())
 }
 
