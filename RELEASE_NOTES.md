@@ -1,3 +1,18 @@
+# v0.6.0
+
+BigSister v0.6.0 adds saved pre-pruning baselines with CI delta gating, new transcript adapters for Cursor and GitHub Copilot (CLI, VS Code and App), richer Antigravity and Codex discovery, and effective-date pricing schedules with an offline drift checker.
+
+## New since v0.5.0
+
+- Saved baselines and CI delta gate: save pre-pruning snapshots and run `diff --fail-on-delta` to catch regressions across runs.
+- Transcript adapters: support Cursor, GitHub Copilot CLI, Copilot VS Code and Copilot App SQLite stores with snapshot reconciliation.
+- Antigravity and Codex coverage: add CLI/desktop labels, Protobuf/JSON metadata, hierarchy rollups for Antigravity, and session-cleanup-archive discovery plus normalized side-event handling for Codex.
+- Pricing schedules: add effective-date pricing schedules with provenance tracking, verified Gemini 3/4 and Grok 4 rates, and an offline pricing drift checker alongside OTLP interop tests.
+
+## Fixes and maintenance since v0.5.0
+
+- Security and dependency updates: update `serde_json` to `>=1.0.157` (RUSTSEC-2026-0649/0650), update `serde` from yanked `1.0.229` to `1.0.230`, and disable unused `rusqlite` default features.
+
 # v0.5.0
 
 BigSister v0.5.0 fixes `--fail-on pipes` counting so a clean run with zero pipe problems passes `--fail-on pipes=0`.
