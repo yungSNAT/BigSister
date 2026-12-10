@@ -45,7 +45,11 @@ thread_local! {
 
 fn diff_cli(before: String, after: String, json: bool, csv: bool) -> Cli {
     Cli {
-        command: Command::Diff { before, after },
+        command: Command::Diff {
+            before,
+            after,
+            fail_on_delta: Vec::new(),
+        },
         sample: false,
         since: "7d".to_owned(),
         agent: AgentChoice::All,
@@ -163,14 +167,24 @@ fuzz_target!(|data: &[u8]| {
     }
     let before = dir.join("before").to_string_lossy().into_owned();
     let after = dir.join("after").to_string_lossy().into_owned();
-    let d_json = diff::run(&diff_cli(before.clone(), after.clone(), true, false), &before, &after)
-        .expect("diff json");
+    let (d_json, _, _) = diff::run(
+        &diff_cli(before.clone(), after.clone(), true, false),
+        &before,
+        &after,
+        &[],
+    )
+    .expect("diff json");
     assert!(
         serde_json::from_str::<serde_json::Value>(&d_json).is_ok(),
         "{d_json}"
     );
-    let d_csv = diff::run(&diff_cli(before.clone(), after.clone(), false, true), &before, &after)
-        .expect("diff csv");
+    let (d_csv, _, _) = diff::run(
+        &diff_cli(before.clone(), after.clone(), false, true),
+        &before,
+        &after,
+        &[],
+    )
+    .expect("diff csv");
     assert!(
         d_csv.starts_with("section,kind,table,row,column,value\r\n"),
         "{d_csv}"

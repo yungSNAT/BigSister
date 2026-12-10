@@ -74,6 +74,7 @@ dependencies = [
  "clap",
  "clap_complete",
  "jiff",
+ "libc",
  "mimalloc",
  "rayon",
  "regex",

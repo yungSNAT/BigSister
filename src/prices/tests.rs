@@ -319,3 +319,27 @@ fn priced_characters_sum_across_models_and_round_once() {
     assert_eq!(big.usd(), 0.03);
     assert_eq!(big.unpriced_tokens(30_000), 0);
 }
+
+#[test]
+fn fingerprint_hashes_unpriced_and_effective_tiered_models() {
+    let mut models = HashMap::new();
+    models.insert(
+        "unpriced-model".to_owned(),
+        Price {
+            usd_per_mtok: None,
+            above: Vec::new(),
+            effective: vec![EffectiveSchedule {
+                effective_from: Timestamp::UNIX_EPOCH,
+                usd_per_mtok: 3.0,
+                above: vec![(200_000, 6.0)],
+            }],
+        },
+    );
+    let prices = Prices {
+        models,
+        source: Source::Bundled,
+    };
+    let fp = prices.fingerprint();
+    assert_eq!(fp.len(), 64);
+    assert!(fp.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
+}

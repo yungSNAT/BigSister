@@ -1,6 +1,7 @@
 //! Side-by-side comparison (`bigsister diff <before> <after>`) across 2 session folders
 //! or time windows so configuration and hook changes can be verified in numbers.
 
+mod baseline;
 mod table;
 
 use std::path::{Path, PathBuf};
@@ -16,9 +17,10 @@ use crate::report::{Meta, Opts, Section, display_path, rfc3339};
 use crate::scan::{Agent, Detector, Memory, RootStats, scan_memory_range_dyn, scan_range_dyn};
 use crate::{
     allows_agent, folder_problem, price, read_prices, render_report, resolve_roots, sample,
-    single_agent, time,
+    single_agent, time, window_start,
 };
-use table::{Snapshot, build_section, round2};
+use baseline::{BASELINE_SCHEMA_VERSION, SavedBaseline, load_baseline, write_baseline};
+use table::{Snapshot, build_section, delta_breaches, round2};
 
 /// Parsed `<before>` or `<after>` target.
 enum Target {
@@ -31,27 +33,74 @@ enum Target {
         path: PathBuf,
         label: String,
     },
+    Baseline {
+        baseline: Box<SavedBaseline>,
+        label: String,
+    },
 }
 
 struct Measured {
     snap: Snapshot,
     stats: Vec<RootStats>,
     skipped: Vec<String>,
-    basis: &'static str,
+    agent: String,
+    basis: String,
+    usd_per_mtok: Option<f64>,
+    pricing_fingerprint: Option<String>,
 }
 
-/// Runs `bigsister diff <before> <after>` and returns the rendered report.
+fn check_compat(a: &Measured, b: &Measured) -> Result<(), String> {
+    if a.agent != b.agent {
+        return Err(format!(
+            "diff compares incompatible agent scopes: before uses '{}' vs after uses '{}'; pass matching --agent",
+            a.agent, b.agent
+        ));
+    }
+    if a.basis != b.basis
+        || a.usd_per_mtok != b.usd_per_mtok
+        || a.pricing_fingerprint != b.pricing_fingerprint
+    {
+        return Err(format!(
+            "diff compares incompatible pricing bases: before uses '{}' ({:?}) vs after uses '{}' ({:?}); pass matching --usd-per-mtok or --prices",
+            a.basis, a.usd_per_mtok, b.basis, b.usd_per_mtok
+        ));
+    }
+    Ok(())
+}
+
+fn merge_stats(a: &mut Measured, b: Measured, left: &Target, right: &Target) {
+    note_empty(
+        &mut a.skipped,
+        [(left.label(), &a.stats), (right.label(), &b.stats)],
+    );
+    a.stats.extend(b.stats);
+    let extra: Vec<String> = b
+        .skipped
+        .into_iter()
+        .filter(|n| !a.skipped.contains(n))
+        .collect();
+    a.skipped.extend(extra);
+}
+
+/// Runs `bigsister diff <before> <after>` and returns the rendered report, exit code (3 on
+/// `--fail-on-delta` breach, else 0) and any breach messages.
 ///
 /// # Errors
-/// Returns a message when a target window or folder, or `--prices`, is invalid.
-pub fn run(cli: &Cli, before: &str, after: &str) -> Result<String, String> {
+/// Returns a message when a target window, folder, saved baseline, `--fail-on-delta` metric,
+/// or `--prices` is invalid.
+pub fn run(
+    cli: &Cli,
+    before: &str,
+    after: &str,
+    fail_on_delta: &[(String, f64)],
+) -> Result<(String, u8, Vec<String>), String> {
     let now = Timestamp::now();
     let home = std::env::home_dir().map(|h| display_path(&h.display().to_string(), None));
     let left = parse_target(before, now, home.as_deref())?;
     let right = parse_target(after, now, home.as_deref())?;
     if cli.sample && (matches!(left, Target::Dir { .. }) || matches!(right, Target::Dir { .. })) {
         return Err(
-            "--sample cannot be used with session folders; pass START..END time windows instead"
+            "--sample cannot be used with session folders; pass START..END time windows or saved baseline files instead"
                 .to_owned(),
         );
     }
@@ -64,27 +113,21 @@ pub fn run(cli: &Cli, before: &str, after: &str) -> Result<String, String> {
         prices_source: prices.source(),
         ..Opts::default()
     };
-    let mut a = measure(cli, &left, home.as_deref(), &prices, &programs, &opts)?;
-    let b = measure(cli, &right, home.as_deref(), &prices, &programs, &opts)?;
-    note_empty(
-        &mut a.skipped,
-        [(left.label(), &a.stats), (right.label(), &b.stats)],
-    );
-    a.stats.extend(b.stats);
-    let extra: Vec<String> = b
-        .skipped
-        .into_iter()
-        .filter(|n| !a.skipped.contains(n))
-        .collect();
-    a.skipped.extend(extra);
+    let mut a = measure_target(cli, &left, home.as_deref(), &prices, &programs, &opts)?;
+    let b = measure_target(cli, &right, home.as_deref(), &prices, &programs, &opts)?;
+    check_compat(&a, &b)?;
+    let a_files: u64 = a.stats.iter().map(|r| r.files_with_records).sum();
+    let b_files: u64 = b.stats.iter().map(|r| r.files_with_records).sum();
+    let breaches = delta_breaches(&a.snap, &b.snap, a_files, b_files, fail_on_delta)?;
     let section = build_section(
         left.label(),
         right.label(),
         &a.snap,
         &b.snap,
-        a.basis,
+        &a.basis,
         cli.limit,
     );
+    merge_stats(&mut a, b, &left, &right);
     let meta = Meta {
         since: left.since().min(right.since()),
         roots: &a.stats,
@@ -92,7 +135,74 @@ pub fn run(cli: &Cli, before: &str, after: &str) -> Result<String, String> {
         home: home.as_deref(),
         records_scanned: a.stats.iter().any(|r| r.files_with_records > 0),
     };
-    Ok(render_report(cli, &meta, &[section]))
+    let code = if breaches.is_empty() { 0 } else { 3 };
+    Ok((render_report(cli, &meta, &[section]), code, breaches))
+}
+
+fn collect_files_by_agent(stats: &[RootStats]) -> std::collections::BTreeMap<String, u64> {
+    let mut map = std::collections::BTreeMap::new();
+    for r in stats {
+        if r.files_with_records > 0 {
+            *map.entry(r.agent.name().to_owned()).or_insert(0) += r.files_with_records;
+        }
+    }
+    map
+}
+
+/// Measures the current `--since` window (or `--sample`) and writes a content-free JSON baseline.
+///
+/// # Errors
+/// Returns a message when `--since`, `--prices`, or the output path is invalid or cannot be written.
+pub fn save_baseline(cli: &Cli, out: &Path, label: Option<&str>) -> Result<String, String> {
+    if let Ok(meta) = std::fs::symlink_metadata(out)
+        && meta.file_type().is_symlink()
+    {
+        return Err(format!(
+            "refusing to write baseline through symlink: {}",
+            out.display()
+        ));
+    }
+    let now = Timestamp::now();
+    let since = window_start(cli)?.unwrap_or(Timestamp::UNIX_EPOCH);
+    let home = std::env::home_dir().map(|h| display_path(&h.display().to_string(), None));
+    let prices = Rc::new(read_prices(cli, home.as_deref())?);
+    let programs = Rc::new(Programs::from_env());
+    let opts = Opts {
+        limit: usize::MAX,
+        home: home.clone(),
+        usd_per_mtok: cli.usd_per_mtok,
+        prices_source: prices.source(),
+        ..Opts::default()
+    };
+    let target = Target::Window {
+        since,
+        until: now,
+        label: label.unwrap_or(&cli.since).to_owned(),
+    };
+    let measured = measure_target(cli, &target, home.as_deref(), &prices, &programs, &opts)?;
+    let files_by_agent = collect_files_by_agent(&measured.stats);
+    let files_with_records = files_by_agent.values().sum();
+    let baseline = SavedBaseline {
+        schema_version: BASELINE_SCHEMA_VERSION,
+        saved_at: rfc3339(now),
+        label: target.label().to_owned(),
+        agent: measured.agent,
+        basis: measured.basis,
+        usd_per_mtok: measured.usd_per_mtok,
+        pricing_fingerprint: measured.pricing_fingerprint,
+        files_with_records,
+        files_by_agent,
+        snapshot: measured.snap,
+    };
+    write_baseline(out, &baseline)?;
+    Ok(format!(
+        "saved baseline '{}' ({} turns, {} input tokens, {} files) to {}\n",
+        baseline.label,
+        baseline.snapshot.turns,
+        baseline.snapshot.input_total,
+        baseline.files_with_records,
+        display_path(&out.display().to_string(), home.as_deref()),
+    ))
 }
 
 /// Adds a note for each side, `(label, stats)`, with no record in the window, as the
@@ -108,14 +218,16 @@ fn note_empty(notes: &mut Vec<String>, sides: [(&str, &[RootStats]); 2]) {
 impl Target {
     fn label(&self) -> &str {
         match self {
-            Target::Window { label, .. } | Target::Dir { label, .. } => label,
+            Target::Window { label, .. }
+            | Target::Dir { label, .. }
+            | Target::Baseline { label, .. } => label,
         }
     }
 
     fn since(&self) -> Timestamp {
         match self {
             Target::Window { since, .. } => *since,
-            Target::Dir { .. } => Timestamp::UNIX_EPOCH,
+            Target::Dir { .. } | Target::Baseline { .. } => Timestamp::UNIX_EPOCH,
         }
     }
 }
@@ -125,6 +237,7 @@ fn parse_target(spec: &str, now: Timestamp, home: Option<&str>) -> Result<Target
     if spec != ".."
         && !spec.contains(['/', '\\'])
         && !path.is_dir()
+        && !path.is_file()
         && let Some((raw_start, raw_end)) = spec.split_once("..")
     {
         let start = parse_bound(raw_start, now, spec)?;
@@ -139,6 +252,18 @@ fn parse_target(spec: &str, now: Timestamp, home: Option<&str>) -> Result<Target
         });
     }
     let label = display_path(&path.display().to_string(), home);
+    if path.is_file() {
+        let baseline = load_baseline(&path, &label)?;
+        let display_label = if baseline.label.is_empty() {
+            label
+        } else {
+            baseline.label.clone()
+        };
+        return Ok(Target::Baseline {
+            baseline: Box::new(baseline),
+            label: display_label,
+        });
+    }
     if let Some(problem) = folder_problem(&path) {
         return Err(format!("diff folder {problem}: {label}"));
     }
@@ -159,9 +284,49 @@ fn parse_bound(raw: &str, now: Timestamp, spec: &str) -> Result<Timestamp, Strin
         .ok_or_else(|| format!("diff window '{spec}': bound '{trimmed}' is out of range"))
 }
 
-fn measure(
+fn measure_target(
     cli: &Cli,
     target: &Target,
+    home: Option<&str>,
+    prices: &Rc<Prices>,
+    programs: &Rc<Programs>,
+    opts: &Opts,
+) -> Result<Measured, String> {
+    match target {
+        Target::Baseline { baseline, .. } => Ok(Measured {
+            snap: baseline.snapshot.clone(),
+            stats: baseline.root_stats(),
+            skipped: Vec::new(),
+            agent: baseline.agent.clone(),
+            basis: baseline.basis.clone(),
+            usd_per_mtok: baseline.usd_per_mtok,
+            pricing_fingerprint: baseline.pricing_fingerprint.clone(),
+        }),
+        Target::Window { since, until, .. } => measure(
+            cli,
+            ScanSource::Window {
+                since: *since,
+                until: *until,
+            },
+            home,
+            prices,
+            programs,
+            opts,
+        ),
+        Target::Dir { path, .. } => {
+            measure(cli, ScanSource::Dir(path), home, prices, programs, opts)
+        }
+    }
+}
+
+enum ScanSource<'a> {
+    Window { since: Timestamp, until: Timestamp },
+    Dir(&'a Path),
+}
+
+fn measure(
+    cli: &Cli,
+    target: ScanSource<'_>,
     home: Option<&str>,
     prices: &Rc<Prices>,
     programs: &Rc<Programs>,
@@ -201,29 +366,32 @@ fn measure(
         s
     })
     .collect();
-    let basis = if cli.usd_per_mtok.is_some() {
-        "usd_per_mtok"
+    let (basis, pricing_fingerprint) = if cli.usd_per_mtok.is_some() {
+        ("usd_per_mtok".to_owned(), None)
     } else {
-        prices.basis()
+        (prices.basis().to_owned(), Some(prices.fingerprint()))
     };
     Ok(Measured {
         snap: extract(&sections, exact_models, exact_bust_usd, exact_waste_usd),
         stats,
         skipped,
+        agent: format!("{:?}", cli.agent).to_lowercase(),
         basis,
+        usd_per_mtok: cli.usd_per_mtok,
+        pricing_fingerprint,
     })
 }
 
 fn scan_target(
     cli: &Cli,
-    target: &Target,
+    target: ScanSource<'_>,
     home: Option<&str>,
     prices: &Prices,
     dets: &mut [&mut (dyn Detector + 'static)],
 ) -> Result<(Vec<RootStats>, Vec<String>), String> {
     let read: Vec<Agent> = dets.iter().flat_map(|d| d.agents()).copied().collect();
     match target {
-        Target::Window { since, until, .. } => {
+        ScanSource::Window { since, until } => {
             if cli.sample {
                 let files: Vec<Memory> = sample::FILES
                     .iter()
@@ -234,8 +402,8 @@ fn scan_target(
                     scan_memory_range_dyn(
                         &files,
                         sample::ROOT,
-                        Some(*since),
-                        Some(*until),
+                        Some(since),
+                        Some(until),
                         prices,
                         dets,
                     ),
@@ -244,11 +412,11 @@ fn scan_target(
             }
             let (roots, skipped) = resolve_roots(cli, &read, home)?;
             Ok((
-                scan_range_dyn(&roots, Some(*since), Some(*until), prices, dets),
+                scan_range_dyn(&roots, Some(since), Some(until), prices, dets),
                 skipped,
             ))
         }
-        Target::Dir { path, .. } => {
+        ScanSource::Dir(path) => {
             let roots = dir_roots(cli, path);
             Ok((
                 scan_range_dyn(&roots, Some(Timestamp::MIN), None, prices, dets),
