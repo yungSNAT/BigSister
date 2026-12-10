@@ -269,7 +269,7 @@ fn baseline_validation_agent_lookup_and_io_edges() {
         write_baseline(&file, &b).unwrap();
         let link = dir.join("sym.json");
         std::os::unix::fs::symlink(&file, &link).unwrap();
-        let cli = <crate::cli::Cli as clap::Parser>::parse_from(["bigsister", "--sample"]);
+        let cli = <crate::cli::Cli as clap::Parser>::parse_from(["bigsister", "--sample", "all"]);
         assert!(crate::diff::save_baseline(&cli, &link, None).is_err());
     }
     let _ = std::fs::remove_dir_all(&dir);
