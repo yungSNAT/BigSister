@@ -284,6 +284,11 @@ fn vscode_restricts_workspace_storage_from_parent_and_workspace_roots() {
     )
     .expect("write ws");
     std::fs::write(
+        ws.join("leak.json"),
+        r#"{"sessionId":"s-leak","requests":[{"requestId":"r-leak","modelId":"gpt-4o","usage":{"inputTokens":999}}]}"#,
+    )
+    .expect("write leak");
+    std::fs::write(
         ws.join("chatSessions").join("generic.json"),
         r#"{"sessionId":"not-copilot","other":123}"#,
     )
@@ -299,6 +304,7 @@ fn vscode_restricts_workspace_storage_from_parent_and_workspace_roots() {
         let res = read_root(root).into_iter().next().unwrap().expect("ok");
         assert_eq!(res.lines.len(), 1);
         assert!(res.lines[0].contains("\"input_tokens\":42"));
+        assert_eq!(res.skipped, 1);
     }
     let _ = std::fs::remove_dir_all(&tmp);
 }
