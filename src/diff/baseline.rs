@@ -16,6 +16,25 @@ pub(super) const BASELINE_SCHEMA_VERSION: u32 = 1;
 const MAX_BASELINE_BYTES: usize = 64 * 1024;
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
+const VALID_AGENTS: &[&str] = &[
+    "all",
+    "claude",
+    "codex",
+    "pi",
+    "opencode",
+    "gemini",
+    "qwen",
+    "antigravity",
+    "antigravitydesktop",
+    "antigravitycli",
+    "cline",
+    "cursor",
+    "copilotcli",
+    "copilotvscode",
+    "copilotapp",
+    "otlp",
+];
+
 /// Content-free persisted aggregate snapshot so comparisons survive transcript pruning.
 #[derive(Debug, Clone)]
 pub(super) struct SavedBaseline {
@@ -25,6 +44,7 @@ pub(super) struct SavedBaseline {
     pub agent: String,
     pub basis: String,
     pub usd_per_mtok: Option<f64>,
+    pub pricing_fingerprint: Option<String>,
     pub files_with_records: u64,
     pub snapshot: Snapshot,
 }
@@ -37,10 +57,26 @@ impl SavedBaseline {
                 self.schema_version
             ));
         }
-        if let Some(rate) = self.usd_per_mtok
-            && (!rate.is_finite() || rate <= 0.0 || rate > 1000.0)
-        {
-            return Err("baseline usd_per_mtok must be finite in (0, 1000]".to_owned());
+        if !VALID_AGENTS.contains(&self.agent.as_str()) {
+            return Err(format!("unknown baseline agent '{}'", self.agent));
+        }
+        if let Some(rate) = self.usd_per_mtok {
+            if !rate.is_finite() || rate <= 0.0 || rate > 1000.0 {
+                return Err("baseline usd_per_mtok must be finite in (0, 1000]".to_owned());
+            }
+            if self.pricing_fingerprint.is_some() {
+                return Err("baseline with usd_per_mtok must omit pricing_fingerprint".to_owned());
+            }
+        } else {
+            let valid_fp = self.pricing_fingerprint.as_deref().is_some_and(|fp| {
+                fp.len() == 64 && fp.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            });
+            if !valid_fp {
+                return Err(
+                    "baseline without usd_per_mtok must include a 64-hex pricing_fingerprint"
+                        .to_owned(),
+                );
+            }
         }
         validate_snapshot(&self.snapshot)
     }
@@ -55,6 +91,7 @@ impl SavedBaseline {
             "agent": self.agent,
             "basis": self.basis,
             "usd_per_mtok": self.usd_per_mtok,
+            "pricing_fingerprint": self.pricing_fingerprint,
             "files_with_records": self.files_with_records,
             "snapshot": {
                 "turns": s.turns,
@@ -94,6 +131,7 @@ impl SavedBaseline {
                 "agent",
                 "basis",
                 "usd_per_mtok",
+                "pricing_fingerprint",
                 "files_with_records",
                 "snapshot",
             ],
@@ -112,6 +150,7 @@ impl SavedBaseline {
             agent: req_str(obj, "agent", label)?,
             basis: req_str(obj, "basis", label)?,
             usd_per_mtok: opt_f64(obj, "usd_per_mtok", label)?,
+            pricing_fingerprint: opt_str(obj, "pricing_fingerprint", label)?,
             files_with_records: req_u64(obj, "files_with_records", label)?,
             snapshot: snapshot_from_obj(snap_obj, label)?,
         };
@@ -120,8 +159,24 @@ impl SavedBaseline {
     }
 
     pub(super) fn root_stats(&self) -> RootStats {
+        let agent = match self.agent.as_str() {
+            "codex" => Agent::Codex,
+            "pi" => Agent::Pi,
+            "opencode" => Agent::OpenCode,
+            "gemini" => Agent::Gemini,
+            "qwen" => Agent::Qwen,
+            "antigravity" | "antigravitydesktop" => Agent::Antigravity,
+            "antigravitycli" => Agent::AntigravityCli,
+            "cline" => Agent::Cline,
+            "cursor" => Agent::Cursor,
+            "copilotcli" => Agent::CopilotCli,
+            "copilotvscode" => Agent::CopilotVscode,
+            "copilotapp" => Agent::CopilotApp,
+            "otlp" => Agent::Otlp,
+            _ => Agent::Claude,
+        };
         RootStats {
-            agent: Agent::Claude,
+            agent,
             root: PathBuf::from(&self.label),
             files: self.files_with_records,
             unreadable: 0,
@@ -190,6 +245,16 @@ fn opt_f64(obj: &Map<String, Value>, key: &str, label: &str) -> Result<Option<f6
             .filter(|n| n.is_finite())
             .map(Some)
             .ok_or_else(|| format!("invalid number '{key}' in baseline {label}")),
+    }
+}
+
+fn opt_str(obj: &Map<String, Value>, key: &str, label: &str) -> Result<Option<String>, String> {
+    match obj.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v
+            .as_str()
+            .map(|s| Some(s.to_owned()))
+            .ok_or_else(|| format!("invalid string '{key}' in baseline {label}")),
     }
 }
 
@@ -268,15 +333,33 @@ pub(super) fn load_baseline(path: &Path, label: &str) -> Result<SavedBaseline, S
 fn open_regular_nofollow(path: &Path, label: &str) -> Result<std::fs::File, String> {
     let mut opts = OpenOptions::new();
     opts.read(true);
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "x86")))]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(0x20000); // O_NOFOLLOW
+        opts.custom_flags(0x20000 | 0x0800); // O_NOFOLLOW | O_NONBLOCK
+    }
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(0x10000 | 0x0800); // O_NOFOLLOW | O_NONBLOCK
+    }
+    #[cfg(all(
+        target_os = "linux",
+        not(any(target_arch = "x86_64", target_arch = "x86", target_arch = "aarch64"))
+    ))]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(0x20000 | 0x0800); // O_NOFOLLOW | O_NONBLOCK
     }
     #[cfg(target_os = "macos")]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(0x0100); // O_NOFOLLOW
+        opts.custom_flags(0x0100 | 0x0004); // O_NOFOLLOW | O_NONBLOCK
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        opts.custom_flags(0x0020_0000); // FILE_FLAG_OPEN_REPARSE_POINT
     }
     let file = opts
         .open(path)
@@ -284,6 +367,13 @@ fn open_regular_nofollow(path: &Path, label: &str) -> Result<std::fs::File, Stri
     let fmeta = file
         .metadata()
         .map_err(|e| format!("cannot inspect baseline {label}: {e}"))?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if (fmeta.file_attributes() & 0x0400) != 0 {
+            return Err(format!("baseline {label} must be a regular file"));
+        }
+    }
     if !fmeta.file_type().is_file() {
         return Err(format!("baseline {label} must be a regular file"));
     }

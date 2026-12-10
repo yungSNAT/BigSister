@@ -43,12 +43,23 @@ struct Measured {
     snap: Snapshot,
     stats: Vec<RootStats>,
     skipped: Vec<String>,
+    agent: String,
     basis: String,
     usd_per_mtok: Option<f64>,
+    pricing_fingerprint: Option<String>,
 }
 
-fn check_pricing_compat(a: &Measured, b: &Measured) -> Result<(), String> {
-    if a.basis != b.basis || a.usd_per_mtok != b.usd_per_mtok {
+fn check_compat(a: &Measured, b: &Measured) -> Result<(), String> {
+    if a.agent != b.agent {
+        return Err(format!(
+            "diff compares incompatible agent scopes: before uses '{}' vs after uses '{}'; pass matching --agent",
+            a.agent, b.agent
+        ));
+    }
+    if a.basis != b.basis
+        || a.usd_per_mtok != b.usd_per_mtok
+        || a.pricing_fingerprint != b.pricing_fingerprint
+    {
         return Err(format!(
             "diff compares incompatible pricing bases: before uses '{}' ({:?}) vs after uses '{}' ({:?}); pass matching --usd-per-mtok or --prices",
             a.basis, a.usd_per_mtok, b.basis, b.usd_per_mtok
@@ -104,7 +115,7 @@ pub fn run(
     };
     let mut a = measure_target(cli, &left, home.as_deref(), &prices, &programs, &opts)?;
     let b = measure_target(cli, &right, home.as_deref(), &prices, &programs, &opts)?;
-    check_pricing_compat(&a, &b)?;
+    check_compat(&a, &b)?;
     let a_files: u64 = a.stats.iter().map(|r| r.files_with_records).sum();
     let b_files: u64 = b.stats.iter().map(|r| r.files_with_records).sum();
     let breaches = delta_breaches(&a.snap, &b.snap, a_files, b_files, fail_on_delta)?;
@@ -164,9 +175,10 @@ pub fn save_baseline(cli: &Cli, out: &Path, label: Option<&str>) -> Result<Strin
         schema_version: BASELINE_SCHEMA_VERSION,
         saved_at: rfc3339(now),
         label: target.label().to_owned(),
-        agent: format!("{:?}", cli.agent).to_lowercase(),
+        agent: measured.agent,
         basis: measured.basis,
         usd_per_mtok: measured.usd_per_mtok,
+        pricing_fingerprint: measured.pricing_fingerprint,
         files_with_records,
         snapshot: measured.snap,
     };
@@ -273,8 +285,10 @@ fn measure_target(
             snap: baseline.snapshot.clone(),
             stats: vec![baseline.root_stats()],
             skipped: Vec::new(),
+            agent: baseline.agent.clone(),
             basis: baseline.basis.clone(),
             usd_per_mtok: baseline.usd_per_mtok,
+            pricing_fingerprint: baseline.pricing_fingerprint.clone(),
         });
     }
     measure(cli, target, home, prices, programs, opts)
@@ -322,17 +336,19 @@ fn measure(
         s
     })
     .collect();
-    let basis = if cli.usd_per_mtok.is_some() {
-        "usd_per_mtok".to_owned()
+    let (basis, pricing_fingerprint) = if cli.usd_per_mtok.is_some() {
+        ("usd_per_mtok".to_owned(), None)
     } else {
-        prices.basis().to_owned()
+        (prices.basis().to_owned(), Some(prices.fingerprint()))
     };
     Ok(Measured {
         snap: extract(&sections, exact_models, exact_bust_usd, exact_waste_usd),
         stats,
         skipped,
+        agent: format!("{:?}", cli.agent).to_lowercase(),
         basis,
         usd_per_mtok: cli.usd_per_mtok,
+        pricing_fingerprint,
     })
 }
 

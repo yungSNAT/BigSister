@@ -17,6 +17,7 @@ use jiff::Timestamp;
 use serde::de::{self, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::error::Category;
 use serde_json::value::RawValue;
+use sha2::{Digest, Sha256};
 
 use crate::detectors::codex_usage::TimestampProvenance;
 
@@ -179,6 +180,45 @@ impl Prices {
         format!(
             "Dollars (usd est) price the characters of each estimate, divided by 4, once as uncached input at the price of the model whose reply read them in {source}: an illustration, not a bill. Cached re-sends cost less and text kept in context costs again in later turns. Unpriced tokens est are those read by a model {lacking}, by a model priced by prompt size whose prompt size is not recorded, or by no reply, and add no dollars."
         )
+    }
+
+    /// Canonical SHA-256 hex digest of the effective pricing table.
+    #[must_use]
+    pub fn fingerprint(&self) -> String {
+        let mut h = Sha256::new();
+        let ordered: BTreeMap<&str, &Price> =
+            self.models.iter().map(|(k, v)| (k.as_str(), v)).collect();
+        for (model, price) in ordered {
+            h.update((model.len() as u64).to_le_bytes());
+            h.update(model.as_bytes());
+            match price.usd_per_mtok {
+                Some(v) => {
+                    h.update([1u8]);
+                    h.update(v.to_bits().to_le_bytes());
+                }
+                None => h.update([0u8]),
+            }
+            h.update((price.above.len() as u64).to_le_bytes());
+            for &(tier_k, usd) in &price.above {
+                h.update(tier_k.to_le_bytes());
+                h.update(usd.to_bits().to_le_bytes());
+            }
+            h.update((price.effective.len() as u64).to_le_bytes());
+            for eff in &price.effective {
+                h.update(eff.effective_from.as_nanosecond().to_le_bytes());
+                h.update(eff.usd_per_mtok.to_bits().to_le_bytes());
+                h.update((eff.above.len() as u64).to_le_bytes());
+                for &(tier_k, usd) in &eff.above {
+                    h.update(tier_k.to_le_bytes());
+                    h.update(usd.to_bits().to_le_bytes());
+                }
+            }
+        }
+        let mut out = String::with_capacity(64);
+        for b in h.finalize() {
+            let _ = fmt::Write::write_fmt(&mut out, format_args!("{b:02x}"));
+        }
+        out
     }
 }
 

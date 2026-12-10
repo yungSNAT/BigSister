@@ -57,53 +57,120 @@ fn baseline_save_diff_and_fail_on_delta_round_trip() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+fn sample_baseline(
+    turns: u64,
+    unpriced: u64,
+    files: u64,
+    agent: &str,
+    basis: &str,
+    rate: Option<f64>,
+    fp: Option<String>,
+) -> SavedBaseline {
+    SavedBaseline {
+        schema_version: BASELINE_SCHEMA_VERSION,
+        saved_at: "2026-12-10T00:00:00Z".into(),
+        label: "b".into(),
+        agent: agent.into(),
+        basis: basis.into(),
+        usd_per_mtok: rate,
+        pricing_fingerprint: fp,
+        files_with_records: files,
+        snapshot: Snapshot {
+            turns,
+            unpriced_replies: unpriced,
+            ..Snapshot::default()
+        },
+    }
+}
+
+fn diff_files(f1: &Path, f2: &Path, metric: &str) -> Result<(String, u8, Vec<String>), String> {
+    crate::run(&Cli::parse_from([
+        "bigsister",
+        "diff",
+        f1.to_str().unwrap(),
+        f2.to_str().unwrap(),
+        "--fail-on-delta",
+        metric,
+    ]))
+}
+
 #[test]
-fn fail_on_delta_handles_zero_unpriced_empty_and_pricing_mismatch() {
+fn fail_on_delta_handles_zero_unpriced_and_empty() {
     let dir = temp_dir("edge");
     let f1 = dir.join("b1.json");
     let f2 = dir.join("b2.json");
-    let make =
-        |turns: u64, unpriced: u64, files: u64, basis: &str, rate: Option<f64>| SavedBaseline {
-            schema_version: BASELINE_SCHEMA_VERSION,
-            saved_at: "2026-12-10T00:00:00Z".into(),
-            label: "b".into(),
-            agent: "all".into(),
-            basis: basis.into(),
-            usd_per_mtok: rate,
-            files_with_records: files,
-            snapshot: Snapshot {
-                turns,
-                unpriced_replies: unpriced,
-                ..Snapshot::default()
-            },
-        };
-    // 0 -> 0 passes, 0 -> 1 breaches (exit 3), unpriced input_usd_est breaches, 0 files breaches.
-    write_baseline(&f1, &make(0, 0, 1, "bundled", None)).unwrap();
-    write_baseline(&f2, &make(0, 0, 1, "bundled", None)).unwrap();
-    let run_diff = |metric: &str| {
-        crate::run(&Cli::parse_from([
-            "bigsister",
-            "diff",
-            f1.to_str().unwrap(),
-            f2.to_str().unwrap(),
-            "--fail-on-delta",
-            metric,
-        ]))
-    };
-    assert_eq!(run_diff("turns=0").unwrap().1, 0);
+    let fp = Some("a".repeat(64));
+    write_baseline(
+        &f1,
+        &sample_baseline(0, 0, 1, "all", "bundled", None, fp.clone()),
+    )
+    .unwrap();
+    write_baseline(
+        &f2,
+        &sample_baseline(0, 0, 1, "all", "bundled", None, fp.clone()),
+    )
+    .unwrap();
+    assert_eq!(diff_files(&f1, &f2, "turns=0").unwrap().1, 0);
 
-    write_baseline(&f2, &make(1, 0, 1, "bundled", None)).unwrap();
-    assert_eq!(run_diff("turns=10").unwrap().1, 3);
+    write_baseline(
+        &f2,
+        &sample_baseline(1, 0, 1, "all", "bundled", None, fp.clone()),
+    )
+    .unwrap();
+    assert_eq!(diff_files(&f1, &f2, "turns=10").unwrap().1, 3);
 
-    write_baseline(&f2, &make(0, 1, 1, "bundled", None)).unwrap();
-    assert_eq!(run_diff("input_usd_est=10").unwrap().1, 3);
+    write_baseline(
+        &f2,
+        &sample_baseline(0, 1, 1, "all", "bundled", None, fp.clone()),
+    )
+    .unwrap();
+    assert_eq!(diff_files(&f1, &f2, "input_usd_est=10").unwrap().1, 3);
 
-    write_baseline(&f2, &make(0, 0, 0, "bundled", None)).unwrap();
-    assert_eq!(run_diff("turns=10").unwrap().1, 3);
+    write_baseline(&f2, &sample_baseline(0, 0, 0, "all", "bundled", None, fp)).unwrap();
+    assert_eq!(diff_files(&f1, &f2, "turns=10").unwrap().1, 3);
+    let _ = std::fs::remove_dir_all(&dir);
+}
 
-    // Incompatible pricing bases fail closed with an error.
-    write_baseline(&f2, &make(0, 0, 1, "usd_per_mtok", Some(5.0))).unwrap();
-    assert!(run_diff("turns=10").is_err());
+#[test]
+fn diff_rejects_pricing_fingerprint_and_agent_mismatches() {
+    let dir = temp_dir("compat");
+    let f1 = dir.join("b1.json");
+    let f2 = dir.join("b2.json");
+    let fp_a = Some("a".repeat(64));
+    let fp_b = Some("b".repeat(64));
+    write_baseline(
+        &f1,
+        &sample_baseline(0, 0, 1, "all", "bundled", None, fp_a.clone()),
+    )
+    .unwrap();
+
+    write_baseline(
+        &f2,
+        &sample_baseline(0, 0, 1, "all", "usd_per_mtok", Some(5.0), None),
+    )
+    .unwrap();
+    assert!(diff_files(&f1, &f2, "turns=10").is_err());
+
+    write_baseline(&f2, &sample_baseline(0, 0, 1, "all", "bundled", None, fp_b)).unwrap();
+    assert!(diff_files(&f1, &f2, "turns=10").is_err());
+
+    write_baseline(
+        &f2,
+        &sample_baseline(0, 0, 1, "codex", "bundled", None, fp_a.clone()),
+    )
+    .unwrap();
+    assert!(diff_files(&f1, &f2, "turns=10").is_err());
+    assert_eq!(
+        load_baseline(&f2, "b2").unwrap().root_stats().agent,
+        Agent::Codex
+    );
+
+    write_baseline(
+        &f1,
+        &sample_baseline(0, 0, 1, "codex", "bundled", None, fp_a),
+    )
+    .unwrap();
+    assert_eq!(diff_files(&f1, &f2, "turns=0").unwrap().1, 0);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -118,6 +185,7 @@ fn baseline_writer_validates_floats_size_cap_and_preserves_existing_on_failure()
         agent: "all".into(),
         basis: "bundled".into(),
         usd_per_mtok: None,
+        pricing_fingerprint: Some("0".repeat(64)),
         files_with_records: 1,
         snapshot: Snapshot::default(),
     };
@@ -130,7 +198,7 @@ fn baseline_writer_validates_floats_size_cap_and_preserves_existing_on_failure()
     assert!(write_baseline(&file, &huge).is_err());
     assert_eq!(std::fs::read_to_string(&file).unwrap(), orig);
 
-    // Non-finite and negative floats fail validation.
+    // Non-finite and negative floats, unknown agent, and invalid pricing_fingerprint fail validation.
     for bad_usd in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -1.0] {
         b.snapshot.input_usd = bad_usd;
         assert!(write_baseline(&file, &b).is_err());
@@ -138,10 +206,16 @@ fn baseline_writer_validates_floats_size_cap_and_preserves_existing_on_failure()
     b.snapshot.input_usd = 0.0;
     b.snapshot.cache_hit_pct = Some(101.0);
     assert!(write_baseline(&file, &b).is_err());
+    b.snapshot.cache_hit_pct = None;
+    b.agent = "bogus".into();
+    assert!(write_baseline(&file, &b).is_err());
+    b.agent = "all".into();
+    b.pricing_fingerprint = Some("not-hex".into());
+    assert!(write_baseline(&file, &b).is_err());
+    b.pricing_fingerprint = Some("0".repeat(64));
 
     // Unsupported schema_version is rejected by reader.
     let bad_ver = dir.join("bad-ver.json");
-    b.snapshot.cache_hit_pct = None;
     let mut raw = b.to_json().unwrap();
     raw["schema_version"] = json!(99);
     std::fs::write(&bad_ver, raw.to_string()).unwrap();
