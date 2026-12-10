@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use crate::report::{Section, Table};
 
 /// Extracted totals for one side of the comparison.
-#[derive(Default)]
+#[derive(Default, Clone, Debug, PartialEq)]
 pub(super) struct Snapshot {
     pub turns: u64,
     pub input_total: u64,
@@ -91,6 +91,45 @@ fn build_notes(floor: bool) -> Vec<String> {
         );
     }
     notes
+}
+
+pub(super) fn delta_breaches(
+    a: &Snapshot,
+    b: &Snapshot,
+    rules: &[(String, f64)],
+) -> Result<Vec<String>, String> {
+    if rules.is_empty() {
+        return Ok(Vec::new());
+    }
+    let has_unpriced = a.unpriced_replies > 0 || b.unpriced_replies > 0;
+    let usd_pct = (!has_unpriced)
+        .then(|| f64_pct(a.input_usd, b.input_usd))
+        .flatten();
+    let rows = diff_rows(a, b, usd_pct);
+    let mut out = Vec::new();
+    for (metric, max_pct) in rules {
+        let Some(row) = rows
+            .iter()
+            .find(|r| r.first().and_then(Value::as_str) == Some(metric.as_str()))
+        else {
+            let names: Vec<&str> = rows
+                .iter()
+                .filter_map(|r| r.first().and_then(Value::as_str))
+                .collect();
+            return Err(format!(
+                "--fail-on-delta: unknown metric '{metric}'; choose from {}",
+                names.join(", ")
+            ));
+        };
+        if let Some(pct) = row.get(4).and_then(Value::as_f64)
+            && pct > *max_pct
+        {
+            out.push(format!(
+                "diff metric '{metric}' rose by {pct:.2}%, above --fail-on-delta limit {max_pct:.2}%"
+            ));
+        }
+    }
+    Ok(out)
 }
 
 fn diff_rows(a: &Snapshot, b: &Snapshot, usd_pct: Option<f64>) -> Vec<Vec<Value>> {

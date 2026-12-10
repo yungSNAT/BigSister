@@ -174,8 +174,18 @@ fn parse_fail_on(s: &str) -> Result<(String, usize), String> {
     Ok((name.to_owned(), count))
 }
 
+/// A `--fail-on-delta` threshold: a diff metric name and maximum allowed percentage increase.
+fn parse_fail_on_delta(s: &str) -> Result<(String, f64), String> {
+    let (name, pct) = s.split_once('=').ok_or("expected METRIC=PCT")?;
+    let pct: f64 = pct.parse().map_err(|_| "PCT must be a finite number")?;
+    if !pct.is_finite() {
+        return Err("PCT must be a finite number".to_owned());
+    }
+    Ok((name.to_owned(), pct))
+}
+
 /// What to report.
-#[derive(Subcommand, Debug, Clone, PartialEq, Eq)]
+#[derive(Subcommand, Debug, Clone, PartialEq)]
 pub enum Command {
     /// Every detector, in one pass
     All,
@@ -201,17 +211,38 @@ pub enum Command {
     Hooks,
     /// Permission decisions on tool calls, allowed and blocked, by cause and tool (Claude)
     Permissions,
-    /// Compare tokens, cache hit %, cost, turns, compactions and waste across 2 session sets or time windows
+    /// Compare tokens, cache hit %, cost, turns, compactions and waste across 2 session sets, time windows or saved baseline files
     Diff {
-        /// Baseline session folder or time window (START..END, e.g. 14d..7d or 2026-11-01..2026-11-08)
+        /// Baseline session folder, saved baseline JSON file, or time window (START..END, e.g. 14d..7d)
         before: String,
-        /// Comparison session folder or time window (START..END, e.g. 7d..now or 2026-11-08..2026-11-15)
+        /// Comparison session folder, saved baseline JSON file, or time window (START..END, e.g. 7d..now)
         after: String,
+        /// Exit with 3 when a diff metric's percentage increase exceeds PCT; METRIC=PCT, repeatable (e.g. input_usd_est=10)
+        #[arg(long, value_name = "METRIC=PCT", value_parser = parse_fail_on_delta)]
+        fail_on_delta: Vec<(String, f64)>,
+    },
+    /// Save a content-free aggregate baseline snapshot so comparisons survive transcript pruning
+    Baseline {
+        #[command(subcommand)]
+        action: BaselineAction,
     },
     /// Generate shell completions for bash, elvish, fish, powershell or zsh
     Completions {
         /// Shell to generate completions for
         shell: clap_complete::Shell,
+    },
+}
+
+/// Actions under `bigsister baseline`.
+#[derive(Subcommand, Debug, Clone, PartialEq, Eq)]
+pub enum BaselineAction {
+    /// Measure the current window (or --sample) and write a content-free JSON baseline snapshot
+    Save {
+        /// Destination JSON file path
+        out: PathBuf,
+        /// Optional human-readable label recorded in the baseline
+        #[arg(long)]
+        label: Option<String>,
     },
 }
 

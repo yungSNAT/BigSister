@@ -1,6 +1,7 @@
 //! Side-by-side comparison (`bigsister diff <before> <after>`) across 2 session folders
 //! or time windows so configuration and hook changes can be verified in numbers.
 
+mod baseline;
 mod table;
 
 use std::path::{Path, PathBuf};
@@ -16,9 +17,10 @@ use crate::report::{Meta, Opts, Section, display_path, rfc3339};
 use crate::scan::{Agent, Detector, Memory, RootStats, scan_memory_range_dyn, scan_range_dyn};
 use crate::{
     allows_agent, folder_problem, price, read_prices, render_report, resolve_roots, sample,
-    single_agent, time,
+    single_agent, time, window_start,
 };
-use table::{Snapshot, build_section, round2};
+use baseline::{BASELINE_SCHEMA_VERSION, SavedBaseline, load_baseline, write_baseline};
+use table::{Snapshot, build_section, delta_breaches, round2};
 
 /// Parsed `<before>` or `<after>` target.
 enum Target {
@@ -31,27 +33,38 @@ enum Target {
         path: PathBuf,
         label: String,
     },
+    Baseline {
+        baseline: Box<SavedBaseline>,
+        label: String,
+    },
 }
 
 struct Measured {
     snap: Snapshot,
     stats: Vec<RootStats>,
     skipped: Vec<String>,
-    basis: &'static str,
+    basis: String,
 }
 
-/// Runs `bigsister diff <before> <after>` and returns the rendered report.
+/// Runs `bigsister diff <before> <after>` and returns the rendered report, exit code (3 on
+/// `--fail-on-delta` breach, else 0) and any breach messages.
 ///
 /// # Errors
-/// Returns a message when a target window or folder, or `--prices`, is invalid.
-pub fn run(cli: &Cli, before: &str, after: &str) -> Result<String, String> {
+/// Returns a message when a target window, folder, saved baseline, `--fail-on-delta` metric,
+/// or `--prices` is invalid.
+pub fn run(
+    cli: &Cli,
+    before: &str,
+    after: &str,
+    fail_on_delta: &[(String, f64)],
+) -> Result<(String, u8, Vec<String>), String> {
     let now = Timestamp::now();
     let home = std::env::home_dir().map(|h| display_path(&h.display().to_string(), None));
     let left = parse_target(before, now, home.as_deref())?;
     let right = parse_target(after, now, home.as_deref())?;
     if cli.sample && (matches!(left, Target::Dir { .. }) || matches!(right, Target::Dir { .. })) {
         return Err(
-            "--sample cannot be used with session folders; pass START..END time windows instead"
+            "--sample cannot be used with session folders; pass START..END time windows or saved baseline files instead"
                 .to_owned(),
         );
     }
@@ -64,8 +77,9 @@ pub fn run(cli: &Cli, before: &str, after: &str) -> Result<String, String> {
         prices_source: prices.source(),
         ..Opts::default()
     };
-    let mut a = measure(cli, &left, home.as_deref(), &prices, &programs, &opts)?;
-    let b = measure(cli, &right, home.as_deref(), &prices, &programs, &opts)?;
+    let mut a = measure_target(cli, &left, home.as_deref(), &prices, &programs, &opts)?;
+    let b = measure_target(cli, &right, home.as_deref(), &prices, &programs, &opts)?;
+    let breaches = delta_breaches(&a.snap, &b.snap, fail_on_delta)?;
     note_empty(
         &mut a.skipped,
         [(left.label(), &a.stats), (right.label(), &b.stats)],
@@ -82,7 +96,7 @@ pub fn run(cli: &Cli, before: &str, after: &str) -> Result<String, String> {
         right.label(),
         &a.snap,
         &b.snap,
-        a.basis,
+        &a.basis,
         cli.limit,
     );
     let meta = Meta {
@@ -92,7 +106,59 @@ pub fn run(cli: &Cli, before: &str, after: &str) -> Result<String, String> {
         home: home.as_deref(),
         records_scanned: a.stats.iter().any(|r| r.files_with_records > 0),
     };
-    Ok(render_report(cli, &meta, &[section]))
+    let code = if breaches.is_empty() { 0 } else { 3 };
+    Ok((render_report(cli, &meta, &[section]), code, breaches))
+}
+
+/// Measures the current `--since` window (or `--sample`) and writes a content-free JSON baseline.
+///
+/// # Errors
+/// Returns a message when `--since`, `--prices`, or the output path is invalid or cannot be written.
+pub fn save_baseline(cli: &Cli, out: &Path, label: Option<&str>) -> Result<String, String> {
+    if let Ok(meta) = std::fs::symlink_metadata(out)
+        && meta.file_type().is_symlink()
+    {
+        return Err(format!(
+            "refusing to write baseline through symlink: {}",
+            out.display()
+        ));
+    }
+    let now = Timestamp::now();
+    let since = window_start(cli)?.unwrap_or(Timestamp::UNIX_EPOCH);
+    let home = std::env::home_dir().map(|h| display_path(&h.display().to_string(), None));
+    let prices = Rc::new(read_prices(cli, home.as_deref())?);
+    let programs = Rc::new(Programs::from_env());
+    let opts = Opts {
+        limit: usize::MAX,
+        home: home.clone(),
+        usd_per_mtok: cli.usd_per_mtok,
+        prices_source: prices.source(),
+        ..Opts::default()
+    };
+    let target = Target::Window {
+        since,
+        until: now,
+        label: label.unwrap_or(&cli.since).to_owned(),
+    };
+    let measured = measure(cli, &target, home.as_deref(), &prices, &programs, &opts)?;
+    let files_with_records = measured.stats.iter().map(|r| r.files_with_records).sum();
+    let baseline = SavedBaseline {
+        schema_version: BASELINE_SCHEMA_VERSION,
+        saved_at: rfc3339(now),
+        label: target.label().to_owned(),
+        basis: measured.basis,
+        files_with_records,
+        snapshot: measured.snap,
+    };
+    write_baseline(out, &baseline)?;
+    Ok(format!(
+        "saved baseline '{}' ({} turns, {} input tokens, {} files) to {}\n",
+        baseline.label,
+        baseline.snapshot.turns,
+        baseline.snapshot.input_total,
+        baseline.files_with_records,
+        display_path(&out.display().to_string(), home.as_deref()),
+    ))
 }
 
 /// Adds a note for each side, `(label, stats)`, with no record in the window, as the
@@ -108,14 +174,16 @@ fn note_empty(notes: &mut Vec<String>, sides: [(&str, &[RootStats]); 2]) {
 impl Target {
     fn label(&self) -> &str {
         match self {
-            Target::Window { label, .. } | Target::Dir { label, .. } => label,
+            Target::Window { label, .. }
+            | Target::Dir { label, .. }
+            | Target::Baseline { label, .. } => label,
         }
     }
 
     fn since(&self) -> Timestamp {
         match self {
             Target::Window { since, .. } => *since,
-            Target::Dir { .. } => Timestamp::UNIX_EPOCH,
+            Target::Dir { .. } | Target::Baseline { .. } => Timestamp::UNIX_EPOCH,
         }
     }
 }
@@ -125,6 +193,7 @@ fn parse_target(spec: &str, now: Timestamp, home: Option<&str>) -> Result<Target
     if spec != ".."
         && !spec.contains(['/', '\\'])
         && !path.is_dir()
+        && !path.is_file()
         && let Some((raw_start, raw_end)) = spec.split_once("..")
     {
         let start = parse_bound(raw_start, now, spec)?;
@@ -139,6 +208,18 @@ fn parse_target(spec: &str, now: Timestamp, home: Option<&str>) -> Result<Target
         });
     }
     let label = display_path(&path.display().to_string(), home);
+    if path.is_file() {
+        let baseline = load_baseline(&path, &label)?;
+        let display_label = if baseline.label.is_empty() {
+            label
+        } else {
+            baseline.label.clone()
+        };
+        return Ok(Target::Baseline {
+            baseline: Box::new(baseline),
+            label: display_label,
+        });
+    }
     if let Some(problem) = folder_problem(&path) {
         return Err(format!("diff folder {problem}: {label}"));
     }
@@ -157,6 +238,25 @@ fn parse_bound(raw: &str, now: Timestamp, spec: &str) -> Result<Timestamp, Strin
             )
         })?
         .ok_or_else(|| format!("diff window '{spec}': bound '{trimmed}' is out of range"))
+}
+
+fn measure_target(
+    cli: &Cli,
+    target: &Target,
+    home: Option<&str>,
+    prices: &Rc<Prices>,
+    programs: &Rc<Programs>,
+    opts: &Opts,
+) -> Result<Measured, String> {
+    if let Target::Baseline { baseline, .. } = target {
+        return Ok(Measured {
+            snap: baseline.snapshot.clone(),
+            stats: vec![baseline.root_stats()],
+            skipped: Vec::new(),
+            basis: baseline.basis.clone(),
+        });
+    }
+    measure(cli, target, home, prices, programs, opts)
 }
 
 fn measure(
@@ -202,9 +302,9 @@ fn measure(
     })
     .collect();
     let basis = if cli.usd_per_mtok.is_some() {
-        "usd_per_mtok"
+        "usd_per_mtok".to_owned()
     } else {
-        prices.basis()
+        prices.basis().to_owned()
     };
     Ok(Measured {
         snap: extract(&sections, exact_models, exact_bust_usd, exact_waste_usd),
@@ -255,6 +355,7 @@ fn scan_target(
                 Vec::new(),
             ))
         }
+        Target::Baseline { .. } => unreachable!("handled in measure()"),
     }
 }
 

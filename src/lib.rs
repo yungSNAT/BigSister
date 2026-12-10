@@ -37,13 +37,8 @@ use scan::Agent;
 /// Returns a message when `--since` is invalid, no transcript folder can be read, or `--fail-on`
 /// names a section the report lacks, or it or `--min-files` goes with `diff` or `completions`.
 pub fn run(cli: &Cli) -> Result<(String, u8, Vec<String>), String> {
-    if let cli::Command::Completions { shell } = cli.command {
-        reject_gate(cli)?;
-        return Ok((completions(shell), 0, Vec::new()));
-    }
-    if let cli::Command::Diff { before, after } = &cli.command {
-        reject_gate(cli)?;
-        return diff::run(cli, before, after).map(|out| (out, 0, Vec::new()));
+    if let Some(done) = run_non_detector(cli)? {
+        return Ok(done);
     }
     let since = window_start(cli)?;
     let home = std::env::home_dir().map(|h| report::display_path(&h.display().to_string(), None));
@@ -77,6 +72,30 @@ pub fn run(cli: &Cli) -> Result<(String, u8, Vec<String>), String> {
     };
     let (code, lines) = verdict(cli, &stats, breaches(cli, &sections, &gate)?);
     Ok((render_report(cli, &meta, &sections), code, lines))
+}
+
+fn run_non_detector(cli: &Cli) -> Result<Option<(String, u8, Vec<String>)>, String> {
+    match &cli.command {
+        cli::Command::Completions { shell } => {
+            reject_gate(cli)?;
+            Ok(Some((completions(*shell), 0, Vec::new())))
+        }
+        cli::Command::Diff {
+            before,
+            after,
+            fail_on_delta,
+        } => {
+            reject_gate(cli)?;
+            diff::run(cli, before, after, fail_on_delta).map(Some)
+        }
+        cli::Command::Baseline {
+            action: cli::BaselineAction::Save { out, label },
+        } => {
+            reject_gate(cli)?;
+            diff::save_baseline(cli, out, label.as_deref()).map(|s| Some((s, 0, Vec::new())))
+        }
+        _ => Ok(None),
+    }
 }
 
 /// The exit code and its messages: 4 when fewer files than `--min-files` hold a record in the
