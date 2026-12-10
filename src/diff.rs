@@ -44,6 +44,31 @@ struct Measured {
     stats: Vec<RootStats>,
     skipped: Vec<String>,
     basis: String,
+    usd_per_mtok: Option<f64>,
+}
+
+fn check_pricing_compat(a: &Measured, b: &Measured) -> Result<(), String> {
+    if a.basis != b.basis || a.usd_per_mtok != b.usd_per_mtok {
+        return Err(format!(
+            "diff compares incompatible pricing bases: before uses '{}' ({:?}) vs after uses '{}' ({:?}); pass matching --usd-per-mtok or --prices",
+            a.basis, a.usd_per_mtok, b.basis, b.usd_per_mtok
+        ));
+    }
+    Ok(())
+}
+
+fn merge_stats(a: &mut Measured, b: Measured, left: &Target, right: &Target) {
+    note_empty(
+        &mut a.skipped,
+        [(left.label(), &a.stats), (right.label(), &b.stats)],
+    );
+    a.stats.extend(b.stats);
+    let extra: Vec<String> = b
+        .skipped
+        .into_iter()
+        .filter(|n| !a.skipped.contains(n))
+        .collect();
+    a.skipped.extend(extra);
 }
 
 /// Runs `bigsister diff <before> <after>` and returns the rendered report, exit code (3 on
@@ -79,18 +104,10 @@ pub fn run(
     };
     let mut a = measure_target(cli, &left, home.as_deref(), &prices, &programs, &opts)?;
     let b = measure_target(cli, &right, home.as_deref(), &prices, &programs, &opts)?;
-    let breaches = delta_breaches(&a.snap, &b.snap, fail_on_delta)?;
-    note_empty(
-        &mut a.skipped,
-        [(left.label(), &a.stats), (right.label(), &b.stats)],
-    );
-    a.stats.extend(b.stats);
-    let extra: Vec<String> = b
-        .skipped
-        .into_iter()
-        .filter(|n| !a.skipped.contains(n))
-        .collect();
-    a.skipped.extend(extra);
+    check_pricing_compat(&a, &b)?;
+    let a_files: u64 = a.stats.iter().map(|r| r.files_with_records).sum();
+    let b_files: u64 = b.stats.iter().map(|r| r.files_with_records).sum();
+    let breaches = delta_breaches(&a.snap, &b.snap, a_files, b_files, fail_on_delta)?;
     let section = build_section(
         left.label(),
         right.label(),
@@ -99,6 +116,7 @@ pub fn run(
         &a.basis,
         cli.limit,
     );
+    merge_stats(&mut a, b, &left, &right);
     let meta = Meta {
         since: left.since().min(right.since()),
         roots: &a.stats,
@@ -146,7 +164,9 @@ pub fn save_baseline(cli: &Cli, out: &Path, label: Option<&str>) -> Result<Strin
         schema_version: BASELINE_SCHEMA_VERSION,
         saved_at: rfc3339(now),
         label: target.label().to_owned(),
+        agent: format!("{:?}", cli.agent).to_lowercase(),
         basis: measured.basis,
+        usd_per_mtok: measured.usd_per_mtok,
         files_with_records,
         snapshot: measured.snap,
     };
@@ -254,6 +274,7 @@ fn measure_target(
             stats: vec![baseline.root_stats()],
             skipped: Vec::new(),
             basis: baseline.basis.clone(),
+            usd_per_mtok: baseline.usd_per_mtok,
         });
     }
     measure(cli, target, home, prices, programs, opts)
@@ -311,6 +332,7 @@ fn measure(
         stats,
         skipped,
         basis,
+        usd_per_mtok: cli.usd_per_mtok,
     })
 }
 

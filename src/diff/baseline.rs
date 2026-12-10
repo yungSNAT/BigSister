@@ -1,8 +1,10 @@
 //! Content-free saved aggregate baseline persistence for `bigsister baseline save` and `diff`.
 
 use std::collections::BTreeMap;
-use std::io::Read;
+use std::fs::OpenOptions;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::{Map, Value, json};
 
@@ -12,6 +14,7 @@ use super::table::Snapshot;
 
 pub(super) const BASELINE_SCHEMA_VERSION: u32 = 1;
 const MAX_BASELINE_BYTES: usize = 64 * 1024;
+static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Content-free persisted aggregate snapshot so comparisons survive transcript pruning.
 #[derive(Debug, Clone)]
@@ -19,19 +22,39 @@ pub(super) struct SavedBaseline {
     pub schema_version: u32,
     pub saved_at: String,
     pub label: String,
+    pub agent: String,
     pub basis: String,
+    pub usd_per_mtok: Option<f64>,
     pub files_with_records: u64,
     pub snapshot: Snapshot,
 }
 
 impl SavedBaseline {
-    pub(super) fn to_json(&self) -> Value {
+    pub(super) fn validate(&self) -> Result<(), String> {
+        if self.schema_version != BASELINE_SCHEMA_VERSION {
+            return Err(format!(
+                "unsupported baseline schema_version {} (expected {BASELINE_SCHEMA_VERSION})",
+                self.schema_version
+            ));
+        }
+        if let Some(rate) = self.usd_per_mtok
+            && (!rate.is_finite() || rate <= 0.0 || rate > 1000.0)
+        {
+            return Err("baseline usd_per_mtok must be finite in (0, 1000]".to_owned());
+        }
+        validate_snapshot(&self.snapshot)
+    }
+
+    pub(super) fn to_json(&self) -> Result<Value, String> {
+        self.validate()?;
         let s = &self.snapshot;
-        json!({
+        Ok(json!({
             "schema_version": self.schema_version,
             "saved_at": self.saved_at,
             "label": self.label,
+            "agent": self.agent,
             "basis": self.basis,
+            "usd_per_mtok": self.usd_per_mtok,
             "files_with_records": self.files_with_records,
             "snapshot": {
                 "turns": s.turns,
@@ -55,7 +78,7 @@ impl SavedBaseline {
                 "waste_est": s.waste_est,
                 "waste_usd": s.waste_usd,
             }
-        })
+        }))
     }
 
     pub(super) fn from_json(v: &Value, label: &str) -> Result<Self, String> {
@@ -68,7 +91,9 @@ impl SavedBaseline {
                 "schema_version",
                 "saved_at",
                 "label",
+                "agent",
                 "basis",
+                "usd_per_mtok",
                 "files_with_records",
                 "snapshot",
             ],
@@ -76,24 +101,22 @@ impl SavedBaseline {
         )?;
         let schema_version = u32::try_from(req_u64(obj, "schema_version", label)?)
             .map_err(|_| format!("invalid schema_version in {label}"))?;
-        if schema_version != BASELINE_SCHEMA_VERSION {
-            return Err(format!(
-                "unsupported baseline schema_version {schema_version} in {label} (expected {BASELINE_SCHEMA_VERSION})"
-            ));
-        }
         let snap_obj = obj
             .get("snapshot")
             .and_then(Value::as_object)
             .ok_or_else(|| format!("missing snapshot object in {label}"))?;
-        let snapshot = snapshot_from_obj(snap_obj, label)?;
-        Ok(Self {
+        let out = Self {
             schema_version,
             saved_at: req_str(obj, "saved_at", label)?,
             label: req_str(obj, "label", label)?,
+            agent: req_str(obj, "agent", label)?,
             basis: req_str(obj, "basis", label)?,
+            usd_per_mtok: opt_f64(obj, "usd_per_mtok", label)?,
             files_with_records: req_u64(obj, "files_with_records", label)?,
-            snapshot,
-        })
+            snapshot: snapshot_from_obj(snap_obj, label)?,
+        };
+        out.validate()?;
+        Ok(out)
     }
 
     pub(super) fn root_stats(&self) -> RootStats {
@@ -109,6 +132,25 @@ impl SavedBaseline {
             antigravity_hierarchy: None,
         }
     }
+}
+
+fn validate_snapshot(s: &Snapshot) -> Result<(), String> {
+    for (name, val) in [("input_usd", s.input_usd), ("waste_usd", s.waste_usd)] {
+        if !val.is_finite() || val < 0.0 {
+            return Err(format!("baseline {name} must be finite and non-negative"));
+        }
+    }
+    if let Some(v) = s.sub_ttl_bust_usd
+        && (!v.is_finite() || v < 0.0)
+    {
+        return Err("baseline sub_ttl_bust_usd must be finite and non-negative".to_owned());
+    }
+    if let Some(pct) = s.cache_hit_pct
+        && (!pct.is_finite() || !(0.0..=100.0).contains(&pct))
+    {
+        return Err("baseline cache_hit_pct must be finite in [0, 100]".to_owned());
+    }
+    Ok(())
 }
 
 fn check_keys(obj: &Map<String, Value>, allowed: &[&str], label: &str) -> Result<(), String> {
@@ -208,8 +250,7 @@ pub(super) fn load_baseline(path: &Path, label: &str) -> Result<SavedBaseline, S
     if meta.file_type().is_symlink() || !meta.file_type().is_file() {
         return Err(format!("baseline {label} must be a regular file"));
     }
-    let file =
-        std::fs::File::open(path).map_err(|e| format!("cannot open baseline {label}: {e}"))?;
+    let file = open_regular_nofollow(path, label)?;
     let mut buf = Vec::new();
     file.take(MAX_BASELINE_BYTES as u64 + 1)
         .read_to_end(&mut buf)
@@ -224,112 +265,86 @@ pub(super) fn load_baseline(path: &Path, label: &str) -> Result<SavedBaseline, S
     SavedBaseline::from_json(&val, label)
 }
 
+fn open_regular_nofollow(path: &Path, label: &str) -> Result<std::fs::File, String> {
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(0x20000); // O_NOFOLLOW
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(0x0100); // O_NOFOLLOW
+    }
+    let file = opts
+        .open(path)
+        .map_err(|e| format!("cannot open baseline {label}: {e}"))?;
+    let fmeta = file
+        .metadata()
+        .map_err(|e| format!("cannot inspect baseline {label}: {e}"))?;
+    if !fmeta.file_type().is_file() {
+        return Err(format!("baseline {label} must be a regular file"));
+    }
+    Ok(file)
+}
+
+fn write_atomic_file(parent: &Path, out: &Path, payload: &[u8]) -> Result<(), String> {
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = parent.join(format!(
+        ".bigsister-baseline-{}-{seq}.tmp",
+        std::process::id()
+    ));
+    let mut tmp = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp_path)
+        .map_err(|e| format!("cannot create temp baseline {}: {e}", tmp_path.display()))?;
+    if let Err(err) = tmp.write_all(payload).and_then(|()| tmp.sync_all()) {
+        drop(tmp);
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(format!("cannot write temp baseline: {err}"));
+    }
+    drop(tmp);
+    if let Err(err) = std::fs::rename(&tmp_path, out) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(format!("cannot publish baseline {}: {err}", out.display()));
+    }
+    Ok(())
+}
+
 pub(super) fn write_baseline(out: &Path, baseline: &SavedBaseline) -> Result<(), String> {
+    let val = baseline.to_json()?;
+    let payload = format!(
+        "{}\n",
+        serde_json::to_string_pretty(&val)
+            .map_err(|e| format!("cannot serialise baseline: {e}"))?
+    );
+    if payload.len() > MAX_BASELINE_BYTES {
+        return Err(format!(
+            "serialised baseline exceeds {MAX_BASELINE_BYTES} bytes ({} bytes)",
+            payload.len()
+        ));
+    }
     if let Ok(meta) = std::fs::symlink_metadata(out)
-        && meta.file_type().is_symlink()
+        && (meta.file_type().is_symlink() || !meta.file_type().is_file())
     {
         return Err(format!(
-            "refusing to write baseline through symlink: {}",
+            "refusing to write baseline to symlink or non-regular file: {}",
             out.display()
         ));
     }
-    let json = serde_json::to_string_pretty(&baseline.to_json())
-        .map_err(|e| format!("cannot serialise baseline: {e}"))?;
-    if let Some(parent) = out.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("cannot create baseline folder {}: {e}", parent.display()))?;
-    }
-    std::fs::write(out, format!("{json}\n"))
-        .map_err(|e| format!("cannot write baseline {}: {e}", out.display()))
+    let parent = match out.parent() {
+        Some(p) if !p.as_os_str().is_empty() => {
+            std::fs::create_dir_all(p)
+                .map_err(|e| format!("cannot create baseline folder {}: {e}", p.display()))?;
+            p
+        }
+        _ => Path::new("."),
+    };
+    write_atomic_file(parent, out, payload.as_bytes())
 }
 
 #[cfg(test)]
-mod tests {
-    use clap::Parser;
-
-    use super::*;
-    use crate::cli::Cli;
-
-    #[test]
-    fn baseline_save_diff_and_fail_on_delta_round_trip() {
-        let dir = std::env::temp_dir().join(format!("bs-baseline-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("pre-prune.json");
-        let cli_save = Cli::parse_from([
-            "bigsister",
-            "baseline",
-            "save",
-            file.to_str().unwrap(),
-            "--sample",
-            "--label",
-            "pre-prune",
-        ]);
-        let (msg, code, failures) = crate::run(&cli_save).unwrap();
-        assert_eq!(code, 0);
-        assert!(failures.is_empty());
-        assert!(msg.contains("saved baseline 'pre-prune'"), "{msg}");
-
-        let cli_same = Cli::parse_from([
-            "bigsister",
-            "diff",
-            file.to_str().unwrap(),
-            file.to_str().unwrap(),
-            "--fail-on-delta",
-            "input_tokens=0",
-        ]);
-        assert_eq!(crate::run(&cli_same).unwrap().1, 0);
-
-        let mut higher = load_baseline(&file, "pre-prune").unwrap();
-        higher.snapshot.input_total = higher.snapshot.input_total.saturating_mul(2).max(100);
-        let file2 = dir.join("post-prune.json");
-        write_baseline(&file2, &higher).unwrap();
-        let cli_breach = Cli::parse_from([
-            "bigsister",
-            "diff",
-            file.to_str().unwrap(),
-            file2.to_str().unwrap(),
-            "--fail-on-delta",
-            "input_tokens=10",
-        ]);
-        let (_out, code, failures) = crate::run(&cli_breach).unwrap();
-        assert_eq!(code, 3);
-        assert!(failures.iter().any(|f| f.contains("input_tokens")));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn baseline_rejects_unknown_metric_and_bad_schema() {
-        let dir = std::env::temp_dir().join(format!("bs-baseline-err-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("ok.json");
-        let cli_save = Cli::parse_from([
-            "bigsister",
-            "baseline",
-            "save",
-            file.to_str().unwrap(),
-            "--sample",
-        ]);
-        crate::run(&cli_save).unwrap();
-        let cli_bad = Cli::parse_from([
-            "bigsister",
-            "diff",
-            file.to_str().unwrap(),
-            file.to_str().unwrap(),
-            "--fail-on-delta",
-            "nope=10",
-        ]);
-        assert!(crate::run(&cli_bad).is_err());
-
-        let loaded = load_baseline(&file, "ok").unwrap();
-        let bad_ver = dir.join("bad-ver.json");
-        let mut raw = loaded.to_json();
-        raw["schema_version"] = json!(99);
-        std::fs::write(&bad_ver, raw.to_string()).unwrap();
-        assert!(load_baseline(&bad_ver, "bad-ver").is_err());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-}
+mod tests;
