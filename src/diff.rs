@@ -139,6 +139,16 @@ pub fn run(
     Ok((render_report(cli, &meta, &[section]), code, breaches))
 }
 
+fn collect_files_by_agent(stats: &[RootStats]) -> std::collections::BTreeMap<String, u64> {
+    let mut map = std::collections::BTreeMap::new();
+    for r in stats {
+        if r.files_with_records > 0 {
+            *map.entry(r.agent.name().to_owned()).or_insert(0) += r.files_with_records;
+        }
+    }
+    map
+}
+
 /// Measures the current `--since` window (or `--sample`) and writes a content-free JSON baseline.
 ///
 /// # Errors
@@ -170,7 +180,8 @@ pub fn save_baseline(cli: &Cli, out: &Path, label: Option<&str>) -> Result<Strin
         label: label.unwrap_or(&cli.since).to_owned(),
     };
     let measured = measure(cli, &target, home.as_deref(), &prices, &programs, &opts)?;
-    let files_with_records = measured.stats.iter().map(|r| r.files_with_records).sum();
+    let files_by_agent = collect_files_by_agent(&measured.stats);
+    let files_with_records = files_by_agent.values().sum();
     let baseline = SavedBaseline {
         schema_version: BASELINE_SCHEMA_VERSION,
         saved_at: rfc3339(now),
@@ -180,6 +191,7 @@ pub fn save_baseline(cli: &Cli, out: &Path, label: Option<&str>) -> Result<Strin
         usd_per_mtok: measured.usd_per_mtok,
         pricing_fingerprint: measured.pricing_fingerprint,
         files_with_records,
+        files_by_agent,
         snapshot: measured.snap,
     };
     write_baseline(out, &baseline)?;
@@ -283,7 +295,7 @@ fn measure_target(
     if let Target::Baseline { baseline, .. } = target {
         return Ok(Measured {
             snap: baseline.snapshot.clone(),
-            stats: vec![baseline.root_stats()],
+            stats: baseline.root_stats(),
             skipped: Vec::new(),
             agent: baseline.agent.clone(),
             basis: baseline.basis.clone(),

@@ -69,6 +69,7 @@ dependencies = [
  "clap_complete",
  "csv",
  "jiff",
+ "libc",
  "mimalloc",
  "rayon",
  "regex",

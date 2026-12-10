@@ -66,6 +66,11 @@ fn sample_baseline(
     rate: Option<f64>,
     fp: Option<String>,
 ) -> SavedBaseline {
+    let mut files_by_agent = BTreeMap::new();
+    if files > 0 {
+        let key = if agent == "all" { "claude" } else { agent };
+        files_by_agent.insert(key.to_owned(), files);
+    }
     SavedBaseline {
         schema_version: BASELINE_SCHEMA_VERSION,
         saved_at: "2026-12-10T00:00:00Z".into(),
@@ -75,6 +80,7 @@ fn sample_baseline(
         usd_per_mtok: rate,
         pricing_fingerprint: fp,
         files_with_records: files,
+        files_by_agent,
         snapshot: Snapshot {
             turns,
             unpriced_replies: unpriced,
@@ -161,16 +167,27 @@ fn diff_rejects_pricing_fingerprint_and_agent_mismatches() {
     .unwrap();
     assert!(diff_files(&f1, &f2, "turns=10").is_err());
     assert_eq!(
-        load_baseline(&f2, "b2").unwrap().root_stats().agent,
+        load_baseline(&f2, "b2").unwrap().root_stats()[0].agent,
         Agent::Codex
     );
 
     write_baseline(
         &f1,
-        &sample_baseline(0, 0, 1, "codex", "bundled", None, fp_a),
+        &sample_baseline(0, 0, 1, "codex", "bundled", None, fp_a.clone()),
     )
     .unwrap();
     assert_eq!(diff_files(&f1, &f2, "turns=0").unwrap().1, 0);
+
+    // Multi-agent "all" baseline preserves per-agent RootStats without misattributing to Claude.
+    let mut multi = sample_baseline(0, 0, 5, "all", "bundled", None, fp_a);
+    multi.files_by_agent = BTreeMap::from([("claude".to_owned(), 2), ("codex".to_owned(), 3)]);
+    write_baseline(&f1, &multi).unwrap();
+    let loaded = load_baseline(&f1, "multi").unwrap().root_stats();
+    assert_eq!(loaded.len(), 2);
+    assert_eq!(loaded[0].agent, Agent::Claude);
+    assert_eq!(loaded[0].files_with_records, 2);
+    assert_eq!(loaded[1].agent, Agent::Codex);
+    assert_eq!(loaded[1].files_with_records, 3);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -178,17 +195,8 @@ fn diff_rejects_pricing_fingerprint_and_agent_mismatches() {
 fn baseline_writer_validates_floats_size_cap_and_preserves_existing_on_failure() {
     let dir = temp_dir("val");
     let file = dir.join("ok.json");
-    let mut b = SavedBaseline {
-        schema_version: BASELINE_SCHEMA_VERSION,
-        saved_at: "2026-12-10T00:00:00Z".into(),
-        label: "ok".into(),
-        agent: "all".into(),
-        basis: "bundled".into(),
-        usd_per_mtok: None,
-        pricing_fingerprint: Some("0".repeat(64)),
-        files_with_records: 1,
-        snapshot: Snapshot::default(),
-    };
+    let mut b = sample_baseline(0, 0, 1, "all", "bundled", None, Some("0".repeat(64)));
+    b.label = "ok".into();
     write_baseline(&file, &b).unwrap();
     let orig = std::fs::read_to_string(&file).unwrap();
 

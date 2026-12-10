@@ -46,6 +46,7 @@ pub(super) struct SavedBaseline {
     pub usd_per_mtok: Option<f64>,
     pub pricing_fingerprint: Option<String>,
     pub files_with_records: u64,
+    pub files_by_agent: BTreeMap<String, u64>,
     pub snapshot: Snapshot,
 }
 
@@ -60,6 +61,7 @@ impl SavedBaseline {
         if !VALID_AGENTS.contains(&self.agent.as_str()) {
             return Err(format!("unknown baseline agent '{}'", self.agent));
         }
+        validate_files_by_agent(&self.agent, &self.files_by_agent, self.files_with_records)?;
         if let Some(rate) = self.usd_per_mtok {
             if !rate.is_finite() || rate <= 0.0 || rate > 1000.0 {
                 return Err("baseline usd_per_mtok must be finite in (0, 1000]".to_owned());
@@ -93,6 +95,7 @@ impl SavedBaseline {
             "usd_per_mtok": self.usd_per_mtok,
             "pricing_fingerprint": self.pricing_fingerprint,
             "files_with_records": self.files_with_records,
+            "files_by_agent": self.files_by_agent,
             "snapshot": {
                 "turns": s.turns,
                 "input_total": s.input_total,
@@ -133,6 +136,7 @@ impl SavedBaseline {
                 "usd_per_mtok",
                 "pricing_fingerprint",
                 "files_with_records",
+                "files_by_agent",
                 "snapshot",
             ],
             label,
@@ -152,41 +156,110 @@ impl SavedBaseline {
             usd_per_mtok: opt_f64(obj, "usd_per_mtok", label)?,
             pricing_fingerprint: opt_str(obj, "pricing_fingerprint", label)?,
             files_with_records: req_u64(obj, "files_with_records", label)?,
+            files_by_agent: req_agent_counts(obj, label)?,
             snapshot: snapshot_from_obj(snap_obj, label)?,
         };
         out.validate()?;
         Ok(out)
     }
 
-    pub(super) fn root_stats(&self) -> RootStats {
-        let agent = match self.agent.as_str() {
-            "codex" => Agent::Codex,
-            "pi" => Agent::Pi,
-            "opencode" => Agent::OpenCode,
-            "gemini" => Agent::Gemini,
-            "qwen" => Agent::Qwen,
-            "antigravity" | "antigravitydesktop" => Agent::Antigravity,
-            "antigravitycli" => Agent::AntigravityCli,
-            "cline" => Agent::Cline,
-            "cursor" => Agent::Cursor,
-            "copilotcli" => Agent::CopilotCli,
-            "copilotvscode" => Agent::CopilotVscode,
-            "copilotapp" => Agent::CopilotApp,
-            "otlp" => Agent::Otlp,
-            _ => Agent::Claude,
-        };
-        RootStats {
-            agent,
-            root: PathBuf::from(&self.label),
-            files: self.files_with_records,
-            unreadable: 0,
-            bad_lines: 0,
-            compressed: 0,
-            files_with_records: self.files_with_records,
-            unreadable_reasons: BTreeMap::new(),
-            antigravity_hierarchy: None,
-        }
+    pub(super) fn root_stats(&self) -> Vec<RootStats> {
+        self.files_by_agent
+            .iter()
+            .filter_map(|(name, &files)| {
+                let agent = agent_from_name(name)?;
+                Some(RootStats {
+                    agent,
+                    root: PathBuf::from(&self.label),
+                    files,
+                    unreadable: 0,
+                    bad_lines: 0,
+                    compressed: 0,
+                    files_with_records: files,
+                    unreadable_reasons: BTreeMap::new(),
+                    antigravity_hierarchy: None,
+                })
+            })
+            .collect()
     }
+}
+
+pub(super) fn agent_from_name(name: &str) -> Option<Agent> {
+    match name {
+        "claude" => Some(Agent::Claude),
+        "codex" => Some(Agent::Codex),
+        "pi" => Some(Agent::Pi),
+        "opencode" => Some(Agent::OpenCode),
+        "gemini" => Some(Agent::Gemini),
+        "qwen" => Some(Agent::Qwen),
+        "antigravity-desktop" => Some(Agent::Antigravity),
+        "antigravity-cli" => Some(Agent::AntigravityCli),
+        "cline" => Some(Agent::Cline),
+        "cursor" => Some(Agent::Cursor),
+        "copilot-cli" => Some(Agent::CopilotCli),
+        "copilot-vscode" => Some(Agent::CopilotVscode),
+        "copilot-app" => Some(Agent::CopilotApp),
+        "otlp" => Some(Agent::Otlp),
+        _ => None,
+    }
+}
+
+fn req_agent_counts(
+    obj: &Map<String, Value>,
+    label: &str,
+) -> Result<BTreeMap<String, u64>, String> {
+    let map = obj
+        .get("files_by_agent")
+        .and_then(Value::as_object)
+        .ok_or_else(|| format!("missing object 'files_by_agent' in baseline {label}"))?;
+    let mut out = BTreeMap::new();
+    for (k, v) in map {
+        let count = v
+            .as_u64()
+            .ok_or_else(|| format!("invalid integer for files_by_agent['{k}'] in {label}"))?;
+        out.insert(k.clone(), count);
+    }
+    Ok(out)
+}
+
+fn agent_matches_scope(scope: &str, name: &str) -> bool {
+    match scope {
+        "all" => true,
+        "antigravity" => matches!(name, "antigravity-desktop" | "antigravity-cli"),
+        "antigravitydesktop" => name == "antigravity-desktop",
+        "antigravitycli" => name == "antigravity-cli",
+        "copilotcli" => name == "copilot-cli",
+        "copilotvscode" => name == "copilot-vscode",
+        "copilotapp" => name == "copilot-app",
+        other => other == name,
+    }
+}
+
+fn validate_files_by_agent(
+    scope: &str,
+    files_by_agent: &BTreeMap<String, u64>,
+    files_with_records: u64,
+) -> Result<(), String> {
+    let mut sum = 0u64;
+    for (name, &count) in files_by_agent {
+        if agent_from_name(name).is_none() {
+            return Err(format!("unknown agent '{name}' in files_by_agent"));
+        }
+        if !agent_matches_scope(scope, name) {
+            return Err(format!(
+                "baseline files_by_agent contains '{name}' outside agent scope '{scope}'"
+            ));
+        }
+        sum = sum
+            .checked_add(count)
+            .ok_or_else(|| "files_by_agent sum overflow".to_owned())?;
+    }
+    if sum != files_with_records {
+        return Err(format!(
+            "baseline files_by_agent sum ({sum}) does not match files_with_records ({files_with_records})"
+        ));
+    }
+    Ok(())
 }
 
 fn validate_snapshot(s: &Snapshot) -> Result<(), String> {
@@ -333,28 +406,10 @@ pub(super) fn load_baseline(path: &Path, label: &str) -> Result<SavedBaseline, S
 fn open_regular_nofollow(path: &Path, label: &str) -> Result<std::fs::File, String> {
     let mut opts = OpenOptions::new();
     opts.read(true);
-    #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "x86")))]
+    #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(0x20000 | 0x0800); // O_NOFOLLOW | O_NONBLOCK
-    }
-    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(0x10000 | 0x0800); // O_NOFOLLOW | O_NONBLOCK
-    }
-    #[cfg(all(
-        target_os = "linux",
-        not(any(target_arch = "x86_64", target_arch = "x86", target_arch = "aarch64"))
-    ))]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(0x20000 | 0x0800); // O_NOFOLLOW | O_NONBLOCK
-    }
-    #[cfg(target_os = "macos")]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(0x0100 | 0x0004); // O_NOFOLLOW | O_NONBLOCK
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
     #[cfg(windows)]
     {
