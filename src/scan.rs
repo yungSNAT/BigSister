@@ -9,7 +9,7 @@ mod tests;
 use feed::{Earlier, Window, scan_file};
 pub(crate) use files::{Lines, MAX_LINE, read_error};
 use files::{antigravity_logs, cline_logs, first_time, first_time_in, list_files, one_line};
-use prep::{scan_files, scan_opencode};
+use prep::{scan_copilot_app, scan_copilot_vscode, scan_files, scan_opencode};
 
 use std::collections::BTreeMap;
 use std::io::BufRead;
@@ -38,6 +38,8 @@ pub enum Agent {
     Cline,
     Cursor,
     CopilotCli,
+    CopilotVscode,
+    CopilotApp,
     /// GenAI spans in OTLP/JSON trace files ([`crate::otlp`]).
     Otlp,
 }
@@ -57,6 +59,8 @@ impl Agent {
             Agent::Cline => "cline",
             Agent::Cursor => "cursor",
             Agent::CopilotCli => "copilot-cli",
+            Agent::CopilotVscode => "copilot-vscode",
+            Agent::CopilotApp => "copilot-app",
             Agent::Otlp => "otlp",
         }
     }
@@ -83,6 +87,8 @@ impl Agent {
                 | Agent::Cline
                 | Agent::Cursor
                 | Agent::CopilotCli
+                | Agent::CopilotVscode
+                | Agent::CopilotApp
                 | Agent::Otlp
         )
     }
@@ -314,10 +320,23 @@ fn scan_roots(
             dets[i].root(*agent, root);
         }
         let mut st = RootStats::new(*agent, root.clone());
-        if *agent == Agent::OpenCode {
-            scan_opencode(root, &window, dets, &active, &mut st, &mut earlier);
-            out.push(st);
-            continue;
+        match *agent {
+            Agent::OpenCode => {
+                scan_opencode(root, &window, dets, &active, &mut st, &mut earlier);
+                out.push(st);
+                continue;
+            }
+            Agent::CopilotVscode => {
+                scan_copilot_vscode(root, &window, dets, &active, &mut st, &mut earlier);
+                out.push(st);
+                continue;
+            }
+            Agent::CopilotApp => {
+                scan_copilot_app(root, &window, dets, &active, &mut st, &mut earlier);
+                out.push(st);
+                continue;
+            }
+            _ => {}
         }
         let files = prepare_root_files(*agent, root, cutoff, &window, &mut st);
         scan_files(files, &window, dets, &active, &mut st, &mut earlier);

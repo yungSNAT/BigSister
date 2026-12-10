@@ -32,6 +32,8 @@ pub struct Cli {
             "cline_root",
             "cursor_root",
             "copilot_cli_root",
+            "copilot_vscode_root",
+            "copilot_app_root",
             "otlp_root",
         ]
     )]
@@ -85,6 +87,12 @@ pub struct Cli {
     /// Copilot CLI session folder, repeatable [default: ~/.copilot/session-state]
     #[arg(long, global = true, value_name = "DIR")]
     pub copilot_cli_root: Vec<PathBuf>,
+    /// Copilot VS Code workspaceStorage / chatSessions folder, repeatable
+    #[arg(long, global = true, value_name = "DIR")]
+    pub copilot_vscode_root: Vec<PathBuf>,
+    /// Copilot App SQLite session folder, repeatable
+    #[arg(long, global = true, value_name = "DIR")]
+    pub copilot_app_root: Vec<PathBuf>,
     /// Folder of OTLP/JSON trace files holding GenAI spans (*.json, *.jsonl, *.jsonl.zst), repeatable; read only when given. A session also read from transcripts counts twice
     #[arg(long, global = true, value_name = "DIR")]
     pub otlp_root: Vec<PathBuf>,
@@ -222,6 +230,8 @@ pub enum AgentChoice {
     Cline,
     Cursor,
     CopilotCli,
+    CopilotVscode,
+    CopilotApp,
     Otlp,
     All,
 }

@@ -153,6 +153,8 @@ impl Detector for Tools {
             Agent::Cline,
             Agent::Cursor,
             Agent::CopilotCli,
+            Agent::CopilotVscode,
+            Agent::CopilotApp,
             Agent::Otlp,
         ]
     }

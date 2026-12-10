@@ -148,6 +148,8 @@ impl Detector for Polls {
             | Agent::Cline
             | Agent::Cursor
             | Agent::CopilotCli
+            | Agent::CopilotVscode
+            | Agent::CopilotApp
             | Agent::Otlp => {
                 line.contains("\"tool_use\"")
                     || self.claude.wants(line)
@@ -206,6 +208,8 @@ impl Detector for Polls {
             | Agent::Cline
             | Agent::Cursor
             | Agent::CopilotCli
+            | Agent::CopilotVscode
+            | Agent::CopilotApp
             | Agent::Otlp => {
                 self.truncation.note_claude_turn(r);
                 for b in tool_uses(r) {

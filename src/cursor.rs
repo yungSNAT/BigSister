@@ -87,7 +87,7 @@ fn insert_opt(map: &mut Map<String, Value>, key: &str, val: Option<u64>) {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(crate) struct MergedRecord {
     pub last_line: usize,
     pub model: String,
@@ -257,6 +257,15 @@ pub(crate) fn first_non_empty_str<'a>(v: &'a Value, keys: &[&str]) -> Option<&'a
     })
 }
 
+pub(crate) fn normalize_epoch_i64(i: i64) -> Option<String> {
+    let parsed = if i.unsigned_abs() >= 100_000_000_000 {
+        jiff::Timestamp::from_millisecond(i)
+    } else {
+        jiff::Timestamp::from_second(i)
+    };
+    parsed.ok().map(|t| t.to_string())
+}
+
 pub(crate) fn extract_timestamp(v: &Value) -> Value {
     for key in ["timestamp", "createdAt", "created_at", "ts"] {
         let Some(ts) = v.get(key) else { continue };
@@ -266,8 +275,10 @@ pub(crate) fn extract_timestamp(v: &Value) -> Value {
         {
             return Value::String(s.to_owned());
         }
-        if let Some(i) = ts.as_i64() {
-            return json!(i);
+        if let Some(i) = ts.as_i64()
+            && let Some(rfc) = normalize_epoch_i64(i)
+        {
+            return Value::String(rfc);
         }
     }
     Value::Null
@@ -325,7 +336,9 @@ pub(crate) fn extract_counts_from_obj(u: &Map<String, Value>) -> Option<TokenCou
                 "cache_read_input_tokens",
                 "cacheReadInputTokens",
                 "cache_read_tokens",
+                "cacheReadTokens",
                 "cached_tokens",
+                "cachedTokens",
             ],
         ),
         cache_write: first_u64(
@@ -334,6 +347,7 @@ pub(crate) fn extract_counts_from_obj(u: &Map<String, Value>) -> Option<TokenCou
                 "cache_creation_input_tokens",
                 "cacheCreationInputTokens",
                 "cache_write_tokens",
+                "cacheWriteTokens",
             ],
         ),
     };
@@ -427,6 +441,7 @@ mod tests {
         assert_eq!(v0["message"]["content"][0]["name"], json!("Read"));
         let v1: Value = serde_json::from_str(&out[1]).expect("json");
         assert_eq!(v1["sessionId"], json!("s2"));
+        assert_eq!(v1["timestamp"], json!("2024-12-05T00:00:03Z"));
         assert_eq!(v1["message"]["usage"]["input_tokens"], json!(50));
         assert!(v1["message"]["usage"].get("output_tokens").is_none());
         assert_eq!(v1["message"]["model"], json!("unknown"));
@@ -460,5 +475,7 @@ mod tests {
         assert_eq!(v1["message"]["id"], json!("14:cursor-session:cursor-msg-1"));
         assert_eq!(v1["message"]["usage"]["input_tokens"], json!(10));
         assert!(v1["message"]["usage"].get("output_tokens").is_none());
+        assert!(extract_timestamp(&json!({"timestamp": i64::MAX})).is_null());
+        assert!(extract_timestamp(&json!({"timestamp": i64::MIN})).is_null());
     }
 }

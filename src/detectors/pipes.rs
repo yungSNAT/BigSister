@@ -123,6 +123,8 @@ impl Detector for Pipes {
             | Agent::Cline
             | Agent::Cursor
             | Agent::CopilotCli
+            | Agent::CopilotVscode
+            | Agent::CopilotApp
             | Agent::Otlp => {
                 line.contains("\"tool_use\"")
                     || self.claude.wants(line)
@@ -173,6 +175,8 @@ impl Detector for Pipes {
             | Agent::Cline
             | Agent::Cursor
             | Agent::CopilotCli
+            | Agent::CopilotVscode
+            | Agent::CopilotApp
             | Agent::Otlp => {
                 if r.kind() == "assistant"
                     && MENTIONS_FAILURE.is_match(&text_of(
