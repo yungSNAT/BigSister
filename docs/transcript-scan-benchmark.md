@@ -2,7 +2,7 @@
 
 On 12 December 2026, `bigsister` v0.5.0 was benchmarked head to head on Linux x86-64 against
 [CodeBurn](https://github.com/getagentseal/codeburn) v0.9.28 over a deterministic synthetic
-100-session Claude Code JSONL corpus (6,000 replies, 20,417,000 tokens, 26,042,000 bytes).
+100-session Claude Code JSONL corpus (6,000 replies, 20,417,000 tokens, 25,742,000 bytes).
 BigSister won every pre-registered scored row: 6.4x smaller than the rival's `node_modules` alone
 (excluding Node.js), 78.8x faster cold `--version`, 298.6x faster warm `--version`, 6.2x faster
 scanning all 100 sessions offline and 2.4x lower scan peak RSS.
@@ -25,7 +25,7 @@ scanning all 100 sessions offline and 2.4x lower scan peak RSS.
 - **Versions and artifacts:**
   - BigSister v0.5.0 (`bigsister-0.5.0-x86_64-unknown-linux-musl.tar.gz`, SHA-256 `62eea1945dc67839923b383e84bf17787d179ccc5496577c8675bb8bd2d6e375`; standalone static binary `7,228,960` bytes).
   - CodeBurn v0.9.28 installed via `npm install --no-save codeburn@0.9.28` into a scratch prefix (`node_modules` logical file size `46,544,948` bytes, excluding the Node.js runtime).
-- **Synthetic corpus and parity check:** 100 synthetic Claude Code session JSONL files (60 user/assistant turn pairs each, 6,000 replies, 4,770,000 input tokens, 777,000 output tokens, 14,850,000 cache-read tokens, 20,000 cache-creation tokens, 20,417,000 total tokens, 26,042,000 bytes; zero real user data). Before timing, both tools were verified offline against the exact ground-truth session count (100), reply count (6,000) and token totals.
+- **Synthetic corpus and parity check:** 100 synthetic Claude Code session JSONL files (60 user/assistant turn pairs each, 6,000 replies, 4,770,000 input tokens, 777,000 output tokens, 14,850,000 cache-read tokens, 20,000 cache-creation tokens, 20,417,000 total tokens, 25,742,000 bytes; zero real user data). Before timing, both tools were verified offline against the exact ground-truth session count (100), reply count (6,000) and token totals.
 - **Commands:**
   - BigSister: `bigsister all --since 2026-12-01 --agent claude --claude-root <home>/.claude/projects --json`
   - CodeBurn: `codeburn report --period all --provider claude --format json` (with `HOME=<home>`)
