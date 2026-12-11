@@ -14,7 +14,7 @@ scanning all 100 sessions offline and 2.4x lower scan peak RSS.
 | Installed payload (bytes) | 7,228,960 | 46,544,948 (`node_modules`, excl. Node.js) | 6.4x |
 | Cold `--version`, median (range), ms | 16.618 (14.943 to 19.981) | 1,309.291 (1,284.024 to 1,320.543) | 78.8x |
 | Cold `--version`, peak RSS median, KiB | 8,436 | 154,048 | 18.3x |
-| Warm `--version`, median (range), ms | 2.507 (2.034 to 2.944) | 748.577 (716.431 to 769.352) | 298.6x |
+| Warm `--version`, median (range), ms | 2.507 (2.034 to 2.944) | 748.578 (716.431 to 769.352) | 298.6x |
 | Warm `--version`, peak RSS median, KiB | 8,380 | 155,638 | 18.6x |
 | 100-session JSONL scan, warm median (range), ms | 235.587 (228.172 to 239.305) | 1,449.327 (1,394.014 to 1,459.704) | 6.2x |
 | 100-session JSONL scan, peak RSS median, KiB | 115,128 | 271,356 | 2.4x |
