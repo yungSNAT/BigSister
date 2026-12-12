@@ -37,7 +37,11 @@ impl AsRef<OsStr> for TestDir {
 
 impl Drop for TestDir {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        if let Err(err) = std::fs::remove_dir_all(&self.0) {
+            if err.kind() != std::io::ErrorKind::NotFound && !std::thread::panicking() {
+                panic!("failed to remove test temp dir {}: {err}", self.0.display());
+            }
+        }
     }
 }
 

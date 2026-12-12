@@ -226,7 +226,8 @@ fn assert_diff_dir_modes(root: &Path) {
 
 #[test]
 fn diff_reports_clear_errors_for_bad_targets() {
-    let missing = super::temp_dir("diff", "missing").join("nope");
+    let missing_dir = super::temp_dir("diff", "missing");
+    let missing = missing_dir.join("nope");
     let dir = super::temp_dir("diff", "ok");
     let (code, _, stderr) = super::run(&["diff", missing.to_str().unwrap(), dir.to_str().unwrap()]);
     assert_eq!(code, 1);
