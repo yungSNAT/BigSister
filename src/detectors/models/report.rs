@@ -64,10 +64,10 @@ impl Models {
     }
 
     /// Counts a unique, in-window reply into its model, branch, day and session totals.
-    pub(super) fn record_reply(
+    pub(super) fn record_reply_at(
         &mut self,
         s: &Session,
-        v: &Value,
+        ts: Option<Timestamp>,
         reply: &Reply<'_>,
         price: Option<f64>,
     ) {
@@ -79,18 +79,23 @@ impl Models {
         let weighted = reply.input as f64
             + u.write as f64 * u.multiplier
             + u.read as f64 * read_multiplier(reply.model);
-        let shown = |label: Option<&str>| label.map_or_else(|| NONE.to_owned(), printed);
-        let key = (
-            s.scope(),
-            printed(reply.model),
-            shown(reply.effort),
-            shown(reply.agent),
-        );
-        self.groups
-            .entry(key)
-            .or_default()
-            .add(reply, weighted, price);
-        self.add_by_branch_and_day(v, reply, weighted, price);
+        let scope = s.scope();
+        let model = printed_str(reply.model);
+        let effort = reply.effort.map_or(NONE, printed_str);
+        let agent = reply.agent.map_or(NONE, printed_str);
+        if let Some((_, group)) = self
+            .groups
+            .iter_mut()
+            .find(|((sc, m, e, a), _)| *sc == scope && m == model && e == effort && a == agent)
+        {
+            group.add(reply, weighted, price);
+        } else {
+            self.groups
+                .entry((scope, model.to_owned(), effort.to_owned(), agent.to_owned()))
+                .or_default()
+                .add(reply, weighted, price);
+        }
+        self.add_by_branch_and_day(ts, reply, weighted, price);
         if let Some((_, _, folder)) = self.folders.last_mut() {
             folder.add(reply, weighted, price);
         }
@@ -112,22 +117,47 @@ impl Models {
         s.agent == Agent::Otlp && self.overlap.skip_export(reply.id, false)
     }
 
-    /// Counts `reply`, of record `v`, under its Git branch and its local day.
+    /// Counts `reply`, of timestamp `ts`, under its Git branch and its local day.
     pub(super) fn add_by_branch_and_day(
         &mut self,
-        v: &Value,
+        ts: Option<Timestamp>,
         reply: &Reply<'_>,
         weighted: f64,
         price: Option<f64>,
     ) {
-        self.branches
-            .entry(reply.branch.map_or_else(|| NONE.to_owned(), printed_branch))
-            .or_default()
-            .add(reply, weighted, price);
+        let branch = reply.branch.map_or(NONE, printed_branch_str);
+        if let Some(group) = self.branches.get_mut(branch) {
+            group.add(reply, weighted, price);
+        } else {
+            self.branches
+                .entry(branch.to_owned())
+                .or_default()
+                .add(reply, weighted, price);
+        }
+        let day = ts.map(|t| self.local_date(t));
         self.days
-            .entry(local_day(v))
+            .entry(day)
             .or_default()
             .add(reply, weighted, price);
+    }
+
+    fn local_date(&mut self, ts: Timestamp) -> Date {
+        let sec = ts.as_second();
+        if let Some((start, end, date)) = self.day_cache
+            && sec >= start
+            && sec < end
+        {
+            return date;
+        }
+        let zdt = ts.to_zoned_datetime(self.tz.clone());
+        let date = zdt.date();
+        if let (Ok(s), Ok(e)) = (
+            zdt.start_of_day(),
+            zdt.tomorrow().and_then(|n| n.start_of_day()),
+        ) {
+            self.day_cache = Some((s.timestamp().as_second(), e.timestamp().as_second(), date));
+        }
+        date
     }
 
     /// The first table, then optional branch, day, folder and excluded OTLP operation
@@ -165,6 +195,8 @@ impl Models {
     pub fn new(prices: Rc<Prices>) -> Self {
         Self {
             prices,
+            tz: TimeZone::system(),
+            day_cache: None,
             ids: HashSet::new(),
             overlap: crate::otlp::Overlap::default(),
             price: None,
@@ -189,10 +221,10 @@ impl Models {
     }
 
     /// Whether the pending unreadable reply has message id `id`: a later block of it.
-    fn pending(&self, id: Option<&str>) -> bool {
+    fn pending(&self, id: Option<&CompactId>) -> bool {
         self.unreadable
             .as_ref()
-            .is_some_and(|u| u.id.is_some() && u.id.as_deref() == id)
+            .is_some_and(|u| u.id.is_some() && u.id.as_ref() == id)
     }
 
     /// Counts the pending unreadable reply, if any, as skipped when it is in the window,
@@ -214,15 +246,20 @@ impl Models {
     }
 
     /// Notes a reply with message id `id`, if it has one, that does not read.
-    pub(super) fn unreadable(&mut self, id: Option<&str>, in_window: bool, session: Option<&str>) {
+    pub(super) fn unreadable(
+        &mut self,
+        id: Option<CompactId>,
+        in_window: bool,
+        session: Option<&str>,
+    ) {
         // The file's sessions, which a skip with no one session to mark leaves unsure.
         if in_window && let Some(session) = session {
             self.here.insert(session.to_owned());
         }
-        if !self.pending(id) {
+        if !self.pending(id.as_ref()) {
             self.skip();
             self.unreadable = Some(Unreadable {
-                id: id.map(str::to_owned),
+                id,
                 in_window,
                 session: session.map(str::to_owned),
             });
@@ -236,13 +273,12 @@ impl Models {
 
     /// Notes a reply with message id `id` that reads: a pending block of it that did not
     /// read is not skipped, and a pending other reply is.
-    pub(super) fn readable(&mut self, id: &str) {
+    pub(super) fn mark_readable(&mut self, id: &CompactId) {
         if self.pending(Some(id)) {
             self.unreadable = None;
         } else {
             self.skip();
         }
-        self.ids.insert(id.to_owned());
     }
 
     /// Notes a reply's dollars at its `price`, and its model's `base` price for its
@@ -271,12 +307,17 @@ impl Models {
             }
             match base {
                 Some(p) => {
-                    let top = self.parents.entry(session.to_owned()).or_insert(p);
-                    *top = top.max(p);
+                    if let Some(top) = self.parents.get_mut(session) {
+                        *top = top.max(p);
+                    } else {
+                        self.parents.insert(session.to_owned(), p);
+                    }
                 }
                 // An unpriced model may be dearer than the priced ones.
                 None => {
-                    self.unsure.insert(session.to_owned());
+                    if !self.unsure.contains(session) {
+                        self.unsure.insert(session.to_owned());
+                    }
                 }
             }
         }
@@ -347,7 +388,10 @@ impl Models {
 
     /// The days, latest first, so that `--limit` keeps the latest.
     pub(super) fn day_table(&self, opts: &Opts) -> Table {
-        let groups = self.days.iter().map(|(d, g)| (vec![json!(d)], g));
+        let groups = self.days.iter().map(|(d, g)| {
+            let label = d.map_or_else(|| NONE.to_owned(), |date| date.to_string());
+            (vec![json!(label)], g)
+        });
         let all = Opts {
             limit: usize::MAX,
             ..opts.clone()

@@ -67,6 +67,33 @@ impl Detector for Startup {
         }))
     }
 
+    fn wants_hints(&self, s: &Session, h: crate::scan::LineHints) -> Option<bool> {
+        if self.done(s) {
+            return Some(false);
+        }
+        Some(
+            (!self.cur.shape_seen && h.has(crate::scan::LineHints::API_REQUEST_SHAPE))
+                || h.has(crate::scan::LineHints::ATTACHMENT)
+                || h.has(crate::scan::LineHints::TYPE_ASSISTANT),
+        )
+    }
+
+    fn hints_skip_raw(&self, _s: &Session, _h: crate::scan::LineHints) -> bool {
+        true
+    }
+
+    fn allows_claude_pruning(&self) -> bool {
+        true
+    }
+
+    fn claude_scan_bits(&self) -> Option<(u64, u64)> {
+        use crate::scan::claude_bits as b;
+        Some((
+            0,
+            b::API_SHAPE_TYPE | b::ATTACHMENT_TYPE | b::TYPE_ASSISTANT,
+        ))
+    }
+
     fn done(&self, s: &Session) -> bool {
         s.subagent || self.cur.replied || self.cur.started_in_window == Some(false)
     }
@@ -110,6 +137,36 @@ impl Detector for Startup {
                     .or_default() += loaded;
             }
             _ => {}
+        }
+    }
+
+    fn record_slim(&mut self, _s: &Session, r: &crate::scan::SlimRecord<'_>) {
+        let cur = &mut self.cur;
+        if cur.started_in_window.is_none() {
+            cur.started_in_window = Some(r.in_window);
+        }
+        if !r.in_window {
+            return;
+        }
+        if cur.entrypoint.is_none()
+            && let Some(ep) = r.data.entrypoint.as_ref()
+        {
+            cur.entrypoint = Some(ep.as_str().to_owned());
+        }
+        if r.data.is_assistant && !cur.replied {
+            let is_synthetic = r
+                .data
+                .model
+                .as_ref()
+                .is_some_and(|m| m.as_str() == "<synthetic>");
+            if !is_synthetic {
+                cur.replied = true;
+                cur.first_tokens = r
+                    .data
+                    .usage
+                    .as_ref()
+                    .and_then(crate::scan::SlimUsage::input_tokens);
+            }
         }
     }
 

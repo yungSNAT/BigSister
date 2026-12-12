@@ -237,7 +237,8 @@ impl<T> ClaudeCalls<T> {
     /// True for lines that may hold an awaited block's result.
     #[must_use]
     pub fn wants(&self, line: &str) -> bool {
-        line.contains("\"tool_result\"")
+        !self.awaited.is_empty()
+            && line.contains("\"tool_result\"")
             && self
                 .awaited
                 .values()

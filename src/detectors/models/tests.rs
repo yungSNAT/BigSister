@@ -4,8 +4,13 @@ use crate::detectors::with;
 #[test]
 fn days_list_latest_first_and_the_limit_keeps_the_latest() {
     let mut m = models();
-    for d in ["2026-11-02", NONE, "2026-11-09", "2026-11-05"] {
-        m.days.insert(d.to_owned(), Group::default());
+    for d in [
+        Some(Date::constant(2026, 11, 2)),
+        None,
+        Some(Date::constant(2026, 11, 9)),
+        Some(Date::constant(2026, 11, 5)),
+    ] {
+        m.days.insert(d, Group::default());
     }
     let opts = Opts {
         limit: 2,
@@ -16,20 +21,13 @@ fn days_list_latest_first_and_the_limit_keeps_the_latest() {
     let days: Vec<&Value> = t.rows.iter().map(|r| &r[0]).collect();
     assert_eq!(days, [&json!("2026-11-09"), &json!("2026-11-05")]);
     assert_eq!(t.omitted, 2);
-    for record in [
-        json!({}),
-        json!({"timestamp": "yesterday"}),
-        json!({"timestamp": 7}),
-    ] {
-        assert_eq!(local_day(&record), NONE, "{record}");
-    }
 }
 
 #[test]
 fn a_branch_prints_as_its_slash_separated_names_or_other() {
-    assert_eq!(printed_branch("ryan/fix-1.2"), "ryan/fix-1.2");
+    assert_eq!(printed_branch_str("ryan/fix-1.2"), "ryan/fix-1.2");
     for odd in ["a//b", "/a", "a b", "a/\u{1b}[31m", &"x".repeat(129)] {
-        assert_eq!(printed_branch(odd), "(other)", "{odd}");
+        assert_eq!(printed_branch_str(odd), "(other)", "{odd}");
     }
 }
 

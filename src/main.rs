@@ -3,11 +3,16 @@ use std::process::ExitCode;
 
 use clap::Parser;
 
-#[cfg(target_env = "musl")]
-#[global_allocator]
-static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
-
 fn main() -> ExitCode {
+    let mut args = std::env::args_os();
+    if let (Some(_), Some(flag), None) = (args.next(), args.next(), args.next())
+        && (flag == "-V" || flag == "--version")
+    {
+        let _ = std::io::stdout()
+            .lock()
+            .write_all(concat!("bigsister ", env!("CARGO_PKG_VERSION"), "\n").as_bytes());
+        return ExitCode::SUCCESS;
+    }
     let cli = bigsister::cli::Cli::parse();
     let (out, code, failures) = match bigsister::run(&cli) {
         Ok(done) => done,

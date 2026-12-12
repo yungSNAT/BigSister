@@ -1,5 +1,6 @@
 use super::feed::*;
 use super::files::*;
+use super::pipeline::*;
 use super::prep::*;
 use super::*;
 use std::borrow::Cow;
@@ -964,4 +965,5 @@ fn a_line_over_the_cap_is_skipped_and_counted() {
 }
 
 mod parallel;
+mod prune_scan;
 mod traces;

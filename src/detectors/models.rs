@@ -10,14 +10,16 @@ use report::notes;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 
+use jiff::Timestamp;
+use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use serde_json::{Value, json};
 
-use super::cache::{Entry, Usage, count, field, object, read, read_usage};
-use super::tools::printed;
+use super::cache::{Entry, Usage, count, field, object, read, read_slim_usage, read_usage};
+use super::tools::{printed, printed_str};
 use crate::prices::Prices;
 use crate::report::{Opts, Section};
-use crate::scan::{Agent, Detector, Record, Session};
+use crate::scan::{Agent, CompactId, Detector, OptLabel, Record, Session, SlimRecord};
 use crate::time::parse_ts;
 
 /// Cache reads as a multiple of the uncached input price, by the exact model id, from
@@ -45,9 +47,9 @@ struct Cost {
 
 /// A Git branch as printed: segments [`printed`] prints as they are, joined by `/`, up
 /// to 128 characters; anything else is `(other)`.
-fn printed_branch(name: &str) -> String {
-    let fits = name.len() <= 128 && name.split('/').all(|part| printed(part) == part);
-    if fits { name } else { "(other)" }.to_owned()
+fn printed_branch_str(name: &str) -> &str {
+    let fits = name.len() <= 128 && name.split('/').all(|part| printed_str(part) == part);
+    if fits { name } else { "(other)" }
 }
 
 /// A label `v` records under `key`, if it is a string other than empty; anything else
@@ -116,8 +118,12 @@ enum Rank {
 pub struct Models {
     /// The prices models are ranked by, at their base price.
     prices: Rc<Prices>,
+    /// System time zone cached once for `--by-day` bucketing.
+    tz: TimeZone,
+    /// Cached `[start_sec, end_sec)` UTC second range for the most recent local `Date`.
+    day_cache: Option<(i64, i64, Date)>,
     /// The message ids of the file's replies so far.
-    ids: HashSet<String>,
+    ids: HashSet<CompactId>,
     overlap: crate::otlp::Overlap,
     /// The price the scan gave for the reply about to be recorded.
     price: Option<f64>,
@@ -131,8 +137,8 @@ pub struct Models {
     groups: BTreeMap<(&'static str, String, String, String), Group>,
     /// By Git branch, as the reply's record gives it.
     branches: BTreeMap<String, Group>,
-    /// By the local day of the reply's time, `YYYY-MM-DD`.
-    days: BTreeMap<String, Group>,
+    /// By the local day of the reply's time, or `None` when unreadable.
+    days: BTreeMap<Option<Date>, Group>,
     /// By transcript folder, with its agent, in the order read: replies count under the
     /// last.
     folders: Vec<(Agent, std::path::PathBuf, Group)>,
@@ -163,7 +169,7 @@ pub struct Models {
 /// A reply that did not read: its message id if it has one, whether it is in the window,
 /// and in a main session's file the session id it carries, if it has one.
 struct Unreadable {
-    id: Option<String>,
+    id: Option<CompactId>,
     in_window: bool,
     session: Option<String>,
 }
@@ -205,6 +211,57 @@ fn read_reply(v: &Value) -> Result<Reply<'_>, &'static str> {
         input: field(usage, "input_tokens", count)?,
         output: field(usage, "output_tokens", count)?,
         usage: read_usage(usage)?,
+    })
+}
+
+fn decode_slim_reply<'a>(
+    d: &'a crate::scan::SlimAssistant,
+    model: Option<&'a str>,
+) -> Result<Reply<'a>, &'static str> {
+    if !d.message_is_object {
+        return Err("message");
+    }
+    let usage_raw = d.usage.as_ref().ok_or("usage")?;
+    let id = d.msg_id.as_ref().ok_or("id")?.as_str();
+    let model = model.ok_or("model")?;
+    let session = d.session_id.as_ref().ok_or("sessionId")?.as_str();
+    let effort = match &d.effort {
+        OptLabel::Missing => None,
+        OptLabel::Str(v) => Some(v.as_str()),
+        OptLabel::Invalid => return Err("effort"),
+    };
+    let agent = match &d.attribution_agent {
+        OptLabel::Missing => None,
+        OptLabel::Str(v) => Some(v.as_str()),
+        OptLabel::Invalid => return Err("attributionAgent"),
+    };
+    let branch = d
+        .git_branch
+        .as_ref()
+        .filter(|b| !b.is_empty())
+        .map(CompactId::as_str);
+    let max = 1u64 << 40;
+    let input = usage_raw
+        .input
+        .as_u64()
+        .filter(|&n| n <= max)
+        .ok_or("input_tokens")?;
+    let output = usage_raw
+        .output
+        .as_u64()
+        .filter(|&n| n <= max)
+        .ok_or("output_tokens")?;
+    let usage = read_slim_usage(usage_raw)?;
+    Ok(Reply {
+        id,
+        model,
+        session,
+        effort,
+        agent,
+        branch,
+        input,
+        output,
+        usage,
     })
 }
 
@@ -250,6 +307,14 @@ impl Detector for Models {
         Some(crate::scan::Prefilter::Exact(models_wants))
     }
 
+    fn allows_claude_pruning(&self) -> bool {
+        true
+    }
+
+    fn claude_scan_bits(&self) -> Option<(u64, u64)> {
+        Some((crate::scan::claude_bits::TYPE_ASSISTANT, 0))
+    }
+
     fn root(&mut self, agent: Agent, root: &std::path::Path) {
         self.folders
             .push((agent, root.to_path_buf(), Group::default()));
@@ -291,7 +356,8 @@ impl Detector for Models {
             Entry::Reply(reply) => reply,
             Entry::Skipped(id) => {
                 // A later block of a reply already counted or skipped adds nothing.
-                if !id.is_some_and(|id| self.ids.contains(id)) {
+                let id = id.map(CompactId::from_str);
+                if !id.as_ref().is_some_and(|id| self.ids.contains(id)) {
                     // A main session's skipped reply leaves its own session's top unknown.
                     let session = field(r.value, "sessionId", Value::as_str).ok();
                     let session = session.filter(|_| !s.subagent);
@@ -301,14 +367,54 @@ impl Detector for Models {
             }
             Entry::Compaction | Entry::Other => return,
         };
-        if self.ids.contains(reply.id) {
+        let reply_id = CompactId::from_str(reply.id);
+        if !self.ids.insert(reply_id.clone()) {
             return;
         }
-        self.readable(reply.id);
+        self.mark_readable(&reply_id);
         if !r.in_window || self.counted_counterpart(s, &reply) {
             return;
         }
-        self.record_reply(s, r.value, &reply, price);
+        let ts = r
+            .value
+            .get("timestamp")
+            .and_then(Value::as_str)
+            .and_then(parse_ts);
+        self.record_reply_at(s, ts, &reply, price);
+    }
+
+    fn record_slim(&mut self, s: &Session, r: &SlimRecord<'_>) {
+        let price = self.price.take();
+        let d = r.data;
+        if !d.is_assistant {
+            return;
+        }
+        let model = d.model.as_ref().map(CompactId::as_str);
+        if model == Some("<synthetic>") {
+            return;
+        }
+        let decoded = decode_slim_reply(d, model);
+        let reply = match decoded {
+            Ok(reply) => reply,
+            Err(_) => {
+                if !d.msg_id.as_ref().is_some_and(|id| self.ids.contains(id)) {
+                    let session = (!s.subagent)
+                        .then(|| d.session_id.as_ref().map(CompactId::as_str))
+                        .flatten();
+                    self.unreadable(d.msg_id.clone(), r.in_window, session);
+                }
+                return;
+            }
+        };
+        let reply_id = d.msg_id.clone().expect("validated above");
+        if !self.ids.insert(reply_id.clone()) {
+            return;
+        }
+        self.mark_readable(&reply_id);
+        if !r.in_window || self.counted_counterpart(s, &reply) {
+            return;
+        }
+        self.record_reply_at(s, d.timestamp, &reply, price);
     }
 
     fn section(&self, opts: &Opts) -> Section {
@@ -361,18 +467,6 @@ impl Detector for Models {
             notes: notes(opts, !self.otlp_dropped.is_empty()),
         }
     }
-}
-
-/// The local day of `record`'s time, `YYYY-MM-DD`, or [`NONE`] when it has none that reads.
-fn local_day(record: &Value) -> String {
-    record
-        .get("timestamp")
-        .and_then(Value::as_str)
-        .and_then(parse_ts)
-        .map_or_else(
-            || NONE.to_owned(),
-            |t| t.to_zoned_datetime(TimeZone::system()).date().to_string(),
-        )
 }
 
 /// Dollars rounded to cents.

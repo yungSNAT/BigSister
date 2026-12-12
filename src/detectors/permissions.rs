@@ -190,9 +190,19 @@ impl Detector for Permissions {
     }
 
     fn prefilter(&self) -> Option<crate::scan::Prefilter> {
-        Some(crate::scan::Prefilter::Superset(|_, line| {
-            line.contains("\"tool_use\"") || line.contains("\"tool_result\"")
+        Some(crate::scan::Prefilter::Exact(|s, line| {
+            s.agent == Agent::Claude
+                && (line.contains("\"tool_use\"") || line.contains("\"tool_result\""))
         }))
+    }
+
+    fn allows_claude_pruning(&self) -> bool {
+        true
+    }
+
+    fn claude_scan_bits(&self) -> Option<(u64, u64)> {
+        use crate::scan::claude_bits as b;
+        Some((b::TOOL_USE_Q | b::TOOL_RESULT_Q, 0))
     }
 
     fn begin(&mut self, _s: &Session) {

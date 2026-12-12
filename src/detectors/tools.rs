@@ -127,13 +127,17 @@ fn notes() -> Vec<String> {
 /// A tool or skill name, model id, effort label or agent type as printed: a name of
 /// letters, digits and `_`, `-`, `.` or `:`, up to 128 characters, as such names are;
 /// anything else is `(other)`, so that no other text reaches the output.
-pub(super) fn printed(name: &str) -> String {
+pub(super) fn printed_str(name: &str) -> &str {
     let fits = !name.is_empty()
         && name.len() <= 128
         && name
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"_-.:".contains(&b));
-    if fits { name } else { "(other)" }.to_owned()
+    if fits { name } else { "(other)" }
+}
+
+pub(super) fn printed(name: &str) -> String {
+    printed_str(name).to_owned()
 }
 
 impl Detector for Tools {
@@ -171,6 +175,24 @@ impl Detector for Tools {
         Some(crate::scan::Prefilter::Superset(|_, line| {
             line.contains("\"tool_use\"") || line.contains("\"tool_result\"")
         }))
+    }
+
+    fn wants_hints(&self, _s: &Session, h: crate::scan::LineHints) -> Option<bool> {
+        (!h.has(crate::scan::LineHints::TOOL_RESULT))
+            .then_some(h.has(crate::scan::LineHints::TOOL_USE))
+    }
+
+    fn hints_skip_raw(&self, _s: &Session, h: crate::scan::LineHints) -> bool {
+        !h.has(crate::scan::LineHints::TOOL_RESULT)
+    }
+
+    fn allows_claude_pruning(&self) -> bool {
+        true
+    }
+
+    fn claude_scan_bits(&self) -> Option<(u64, u64)> {
+        use crate::scan::claude_bits as b;
+        Some((0, b::TOOL_USE_Q | b::TOOL_RESULT_Q))
     }
 
     fn begin(&mut self, _s: &Session) {

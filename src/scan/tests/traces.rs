@@ -117,15 +117,7 @@ fn pi_branch_events_count_toward_prep_budget() {
     );
     fs::write(&path, pi_text).expect("pi file");
     let prices = Prices::bundled();
-    let opts = PrepareOpts {
-        agent: Agent::Pi,
-        root: Path::new(""),
-        prefilters: None,
-        prices: &prices,
-        max_events: 4,
-        max_raw_bytes: MAX_PREP_RAW_BYTES,
-        antigravity_hierarchy: None,
-    };
+    let opts = PrepareOpts::simple(Agent::Pi, None, &prices, 4, MAX_PREP_RAW_BYTES);
     assert!(matches!(prepare_file(&path, &opts), PreparedFile::TooLarge));
     let mut det = crate::detectors::models::Models::new(std::rc::Rc::new(Prices::bundled()));
     let mut st = RootStats::new(Agent::Pi, dir.clone());

@@ -78,10 +78,12 @@ impl Health {
         self.begin();
     }
 
+    pub(super) fn wants_claude_assistant(&self) -> bool {
+        self.pending_pre.is_some() || (self.has_compacted && self.post_turns <= POST_COMPACT_WINDOW)
+    }
+
     pub(super) fn wants_claude(&self, line: &str) -> bool {
-        (self.pending_pre.is_some()
-            || (self.has_compacted && self.post_turns <= POST_COMPACT_WINDOW))
-            && line.contains("\"type\":\"assistant\"")
+        self.wants_claude_assistant() && line.contains("\"type\":\"assistant\"")
     }
 
     pub(super) fn wants_codex(&self, line: &str) -> bool {

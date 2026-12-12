@@ -18,6 +18,7 @@ pkg-url = "{ repo }/releases/download/v{ version }/bigsister-{ version }-{ targe
 pkg-fmt = "zip"
 
 [dependencies]
+aho-corasick = "1"
 clap = { version = "4", features = ["derive"] }
 clap_complete = "4"
 jiff = { version = "1.0.0", default-features = false, features = ["std", "tz-system", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
@@ -31,9 +32,6 @@ sha2 = { version = "0.11", default-features = false }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
-
-[target.'cfg(target_env = "musl")'.dependencies]
-mimalloc = { version = "0.1", features = ["no_thp"] }
 
 [dev-dependencies]
 csv = "1"
