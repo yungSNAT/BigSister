@@ -6,7 +6,16 @@ use crate::cli::Command;
 use crate::detectors;
 use crate::programs::Programs;
 use crate::scan::json_scan::{scan_first_timestamp, scan_slim_assistant, scan_slim_user};
-use crate::scan::prune::{ClaudeLineScan, CompactId, OptLabel, OptU64, SlimCacheCreation};
+use crate::scan::prune::{
+    ClaudeLineScan, CompactId, OptLabel, OptU64, SlimCacheCreation, SlimParse,
+};
+
+fn expect_asst(line: &str) -> SlimAssistant {
+    match scan_slim_assistant(line) {
+        SlimParse::Parsed(a) => a,
+        SlimParse::Fallback | SlimParse::Invalid => panic!("expected parsed assistant: {line}"),
+    }
+}
 
 #[test]
 fn json_scan_matches_serde_json_on_strings_escapes_and_surrogates() {
@@ -18,7 +27,10 @@ fn json_scan_matches_serde_json_on_strings_escapes_and_surrogates() {
     for s in valid {
         assert!(serde_json::from_str::<Value>(s).is_ok(), "serde valid: {s}");
         assert!(scan_slim_user(s).is_some(), "user valid: {s}");
-        assert!(scan_slim_assistant(s).is_some(), "asst valid: {s}");
+        assert!(
+            matches!(scan_slim_assistant(s), SlimParse::Parsed(_)),
+            "asst valid: {s}"
+        );
     }
     let invalid = [
         "{\"a\":\"unterminated",
@@ -34,7 +46,10 @@ fn json_scan_matches_serde_json_on_strings_escapes_and_surrogates() {
     for s in invalid {
         assert!(serde_json::from_str::<Value>(s).is_err(), "serde err: {s}");
         assert!(scan_slim_user(s).is_none(), "user err: {s}");
-        assert!(scan_slim_assistant(s).is_none(), "asst err: {s}");
+        assert!(
+            matches!(scan_slim_assistant(s), SlimParse::Invalid),
+            "asst err: {s}"
+        );
     }
 }
 
@@ -50,7 +65,10 @@ fn json_scan_matches_serde_json_on_numbers_arrays_depth_and_trailing() {
     for s in valid {
         assert!(serde_json::from_str::<Value>(s).is_ok(), "serde valid: {s}");
         assert!(scan_slim_user(s).is_some(), "user valid: {s}");
-        assert!(scan_slim_assistant(s).is_some(), "asst valid: {s}");
+        assert!(
+            matches!(scan_slim_assistant(s), SlimParse::Parsed(_)),
+            "asst valid: {s}"
+        );
     }
     let invalid = [
         r#"{"n":01}"#,
@@ -70,7 +88,10 @@ fn json_scan_matches_serde_json_on_numbers_arrays_depth_and_trailing() {
     for s in invalid {
         assert!(serde_json::from_str::<Value>(s).is_err(), "serde err: {s}");
         assert!(scan_slim_user(s).is_none(), "user err: {s}");
-        assert!(scan_slim_assistant(s).is_none(), "asst err: {s}");
+        assert!(
+            matches!(scan_slim_assistant(s), SlimParse::Invalid),
+            "asst err: {s}"
+        );
     }
 }
 
@@ -80,15 +101,14 @@ fn json_scan_handles_non_string_and_non_object_fields() {
         r#" { "type" : 9 , "uuid" : 1 , "timestamp" : 2 , "#,
         r#""effort" : 3 , "attributionAgent" : true , "message" : 4 } "#
     );
-    let a = scan_slim_assistant(line).expect("valid json");
+    let a = expect_asst(line);
     assert!(!a.is_assistant && !a.message_is_object);
     assert!(matches!(a.effort, OptLabel::Invalid));
     assert!(matches!(a.attribution_agent, OptLabel::Invalid));
     let u = scan_slim_user(line).expect("valid json");
     assert!(u.uuid.is_none() && u.timestamp.is_none());
 
-    let bad_usage = r#"{"type":"assistant","message":{"id":"m1","usage":7}}"#;
-    let a2 = scan_slim_assistant(bad_usage).expect("valid json");
+    let a2 = expect_asst(r#"{"type":"assistant","message":{"id":"m1","usage":7}}"#);
     assert!(a2.message_is_object && a2.usage.is_none());
 
     let bad_cc = concat!(
@@ -96,8 +116,7 @@ fn json_scan_handles_non_string_and_non_object_fields() {
         r#"{"input_tokens":null,"output_tokens":-1,"cache_read_input_tokens":"x","#,
         r#""cache_creation_input_tokens":18446744073709551616,"cache_creation":99,"extra":1}}}"#
     );
-    let a3 = scan_slim_assistant(bad_cc).expect("valid json");
-    let usage = a3.usage.expect("usage");
+    let usage = expect_asst(bad_cc).usage.expect("usage");
     assert_eq!(usage.input.as_nullable_u64(), Some(0));
     assert_eq!(usage.output.as_nullable_u64(), None);
     assert_eq!(usage.cache_read.as_nullable_u64(), None);
@@ -108,19 +127,23 @@ fn json_scan_handles_non_string_and_non_object_fields() {
         r#"{"type":"assistant","message":{"id":"m3","usage":{"cache_creation":"#,
         r#"{"ephemeral_5m_input_tokens":5,"ephemeral_1h_input_tokens":6,"other":7}}}}"#
     );
-    let a4 = scan_slim_assistant(good_cc).expect("valid json");
     assert!(matches!(
-        a4.usage.expect("usage").cache_creation,
+        expect_asst(good_cc).usage.expect("usage").cache_creation,
         SlimCacheCreation::Present {
             five: OptU64::Num(5),
             hour: OptU64::Num(6)
         }
     ));
     assert!(scan_first_timestamp(r#"{"timestamp":"2026-11-10T00:00:00Z"}"#).is_some());
-    let raw_key = r#"{"x":{"$serde_json::private::RawValue":0}}"#;
-    let ok = serde_json::from_str::<Value>(raw_key).is_ok();
-    assert_eq!(scan_slim_user(raw_key).is_some(), ok);
-    assert_eq!(scan_slim_assistant(raw_key).is_some(), ok);
+    let raw_key =
+        r#"{"$serde_json::private::RawValue":"{\"timestamp\":\"2026-11-10T00:00:00Z\"}"}"#;
+    let expected_ts = serde_json::from_str::<Value>(raw_key).ok().and_then(|v| {
+        v.get("timestamp")
+            .and_then(Value::as_str)
+            .and_then(crate::time::parse_ts)
+    });
+    assert_eq!(scan_first_timestamp(raw_key), expected_ts);
+    assert!(matches!(scan_slim_assistant(raw_key), SlimParse::Fallback));
 }
 
 #[test]
@@ -393,41 +416,109 @@ fn zst_over_budget_falls_back_to_streaming() {
 }
 
 #[test]
-fn retained_value_bytes_trigger_budget_even_when_raw_buf_is_elided() {
+fn retained_value_and_slim_heap_bytes_trigger_too_large_directly() {
     let dir = test_dir("retained-budget");
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).expect("temp folder");
     let ts = "2026-11-10T00:00:00Z";
     let pad = "x".repeat(400);
-    let line = format!(
+    let prices = Prices::bundled();
+    let opts = PrepareOpts {
+        agent: Agent::Claude,
+        root: &dir,
+        prefilters: None,
+        claude_bits: None,
+        hints_skip_raw_mask: u64::MAX,
+        api_request_mask: u64::MAX,
+        allow_claude_pruning: true,
+        prices: &prices,
+        max_events: MAX_PREP_EVENTS,
+        max_raw_bytes: 512,
+        antigravity_hierarchy: None,
+    };
+    let tool = format!(
         r#"{{"type":"assistant","sessionId":"s1","timestamp":"{ts}","uuid":"u1","message":{{"id":"m1","model":"claude-sonnet-4-6","content":[{{"type":"tool_use","id":"t1","name":"Read","input":{{"file_path":"{pad}"}}}}]}}}}"#
     );
-    let p = dir.join("big_tool.jsonl");
-    fs::write(&p, format!("{line}\n{line}\n")).expect("write");
+    let p_tool = dir.join("big_tool.jsonl");
+    fs::write(&p_tool, format!("{tool}\n{tool}\n")).expect("write tool");
+    assert!(matches!(
+        prepare_file(&p_tool, &opts),
+        PreparedFile::TooLarge
+    ));
 
+    let p_asst = dir.join("big_slim_asst.jsonl");
+    let big_asst =
+        format!(r#"{{"type":"assistant","sessionId":"{pad}","timestamp":"{ts}","uuid":"{pad}"}}"#);
+    fs::write(&p_asst, format!("{big_asst}\n")).expect("write asst");
+    assert!(matches!(
+        prepare_file(&p_asst, &opts),
+        PreparedFile::TooLarge
+    ));
+
+    let p_user = dir.join("big_slim_user.jsonl");
+    let big_user = format!(r#"{{"type":"user","timestamp":"{ts}","uuid":"{pad}{pad}"}}"#);
+    fs::write(&p_user, format!("{big_user}\n")).expect("write user");
+    let user_opts = PrepareOpts {
+        claude_bits: Some(&[(crate::scan::claude_bits::TYPE_USER, 0)]),
+        ..opts
+    };
+    assert!(matches!(
+        prepare_file(&p_user, &user_opts),
+        PreparedFile::TooLarge
+    ));
+    fs::remove_dir_all(&dir).expect("clean up");
+}
+
+#[test]
+fn timestamp_policy_matches_across_slim_and_full_paths() {
+    let dir = test_dir("ts-policy");
+    let _ = fs::remove_dir_all(&dir);
+    let u = r#""usage":{"input_tokens":10,"output_tokens":5,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}"#;
+    let body = format!(
+        concat!(
+            r#"{{"type":"assistant","sessionId":"s1","timestamp": "2026-11-10T00:00:00Z","uuid":"t1","message":{{"model":"claude-sonnet-4-6","id":"m1",{u}}}}}"#,
+            "\n",
+            r#"{{"type":"assistant","sessionId":"s1","timestamp":"2026-11-09T00:00:00Z","timestamp":"2026-11-10T00:00:00Z","uuid":"t2","message":{{"model":"claude-sonnet-4-6","id":"m2",{u}}}}}"#,
+            "\n",
+            r#"{{"type":"assistant","sessionId":"s1","timestamp":"not-a-date","uuid":"t3","message":{{"model":"claude-sonnet-4-6","id":"m3","timestamp":"2026-11-10T00:00:00Z",{u}}}}}"#,
+            "\n",
+            r#"{{"type":"assistant","sessionId":"s1","uuid":"t4","message":{{"model":"claude-sonnet-4-6","id":"m4",{u}}},"$serde_json::private::RawValue":"ok"}}"#,
+            "\n"
+        ),
+        u = u
+    );
+    let (slim_dir, full_dir) = (dir.join("slim"), dir.join("full"));
+    fs::create_dir_all(&slim_dir).expect("slim");
+    fs::create_dir_all(&full_dir).expect("full");
+    fs::write(slim_dir.join("a.jsonl"), &body).expect("write slim");
+    fs::write(
+        full_dir.join("a.jsonl"),
+        format!("{body}{{\"type\":\"api-request\",\"timestamp\":\"2026-11-10T00:00:00Z\",\"uuid\":\"ar1\"}}\n"),
+    )
+    .expect("write full");
     let prices = Rc::new(Prices::bundled());
     let programs = Rc::new(Programs::from_env());
-    let mut st = RootStats::new(Agent::Claude, dir.clone());
-    let mut earlier = Earlier::default();
-    let window = Window {
-        since: Some(Timestamp::MIN),
-        until: None,
-        prices: &prices,
-    };
-    let mut dets = detectors::build(Command::All, &programs, &prices);
-    let mut refs: Vec<&mut (dyn Detector + 'static)> = dets.iter_mut().map(|d| &mut **d).collect();
-    let active: Vec<usize> = (0..refs.len()).collect();
-    scan_files_with_budget(
-        vec![p],
-        &window,
-        &mut refs,
-        &active,
-        &mut st,
-        &mut earlier,
-        MAX_PREP_EVENTS,
-        512,
+    let mut d_slim = detectors::build(Command::All, &programs, &prices);
+    let mut d_full = detectors::build(Command::All, &programs, &prices);
+    scan(
+        &[(Agent::Claude, slim_dir)],
+        Some(Timestamp::MIN),
+        &prices,
+        &mut d_slim,
     );
-    assert_eq!(st.files, 1);
+    scan(
+        &[(Agent::Claude, full_dir)],
+        Some(Timestamp::MIN),
+        &prices,
+        &mut d_full,
+    );
+    let get_models = |ds: &[Box<dyn Detector>]| {
+        ds.iter()
+            .map(|d| d.section(&Opts::default()).summary)
+            .find(|s| s.iter().any(|(k, _)| k == "replies"))
+            .expect("models")
+    };
+    assert_eq!(get_models(&d_slim), get_models(&d_full));
     fs::remove_dir_all(&dir).expect("clean up");
 }
 

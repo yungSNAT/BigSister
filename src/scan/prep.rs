@@ -11,7 +11,8 @@ use serde_json::Value;
 use super::feed::{Feed, claude_model_name, codex_model_line, is_subagent, raw_timestamp};
 use super::files::{Lines, Open, one_line, open, open_cline, read_error};
 use super::prune::{
-    ClaudeLineScan, CompactId, SlimAssistant, SlimUsage, parse_slim_assistant, parse_slim_user,
+    ClaudeLineScan, CompactId, SlimAssistant, SlimParse, SlimUsage, parse_slim_assistant,
+    parse_slim_user,
 };
 use super::{Agent, CLAUDE_BLOB_PREFIX, LineHints, Prefilter, RootStats, Session};
 use crate::antigravity::Antigravity;
@@ -328,19 +329,15 @@ impl<'a> Prep<'a> {
         (exact, check)
     }
 
-    fn is_slim_user(
-        &self,
-        prunable: bool,
-        check_mask: u64,
-        exact_mask: u64,
-        claude_model: Option<&str>,
-        claude_scan: Option<ClaudeLineScan>,
-    ) -> bool {
-        prunable
-            && check_mask == 0
-            && claude_model.is_none()
-            && (exact_mask & !self.opts.api_request_mask) == 0
-            && claude_scan.is_some_and(|sc| sc.mask & super::prune::bits::ASSISTANT_Q == 0)
+    fn is_slim_user(&self, scan: &LineScan<'_>, line: &str) -> bool {
+        scan.prunable
+            && scan.check_mask == 0
+            && scan.claude_model.is_none()
+            && (scan.exact_mask & !self.opts.api_request_mask) == 0
+            && scan
+                .claude_scan
+                .is_some_and(|sc| sc.mask & super::prune::bits::ASSISTANT_Q == 0)
+            && !line.contains("$serde_json::private::")
     }
 
     fn push_line(&mut self, line: &str, out: &mut Vec<PreparedEvent>) {
@@ -373,24 +370,22 @@ impl<'a> Prep<'a> {
         if self.allow_prune && claude_scan.is_some_and(ClaudeLineScan::has_tool_or_compact) {
             self.has_tool_or_compact = true;
         }
-        let prunable =
-            self.allow_prune && !blob && claude_scan.is_some_and(ClaudeLineScan::can_prune);
-        if self.is_slim_user(prunable, check_mask, exact_mask, claude_model, claude_scan) {
+        let scan = LineScan {
+            blob,
+            codex_model,
+            exact_mask,
+            check_mask,
+            claude_model,
+            claude_scan,
+            prunable: self.allow_prune
+                && !blob
+                && claude_scan.is_some_and(ClaudeLineScan::can_prune),
+        };
+        if self.is_slim_user(&scan, line) {
             self.push_slim_user(line, out);
             return;
         }
-        let cand = self.build_candidate(
-            line,
-            LineScan {
-                blob,
-                codex_model,
-                exact_mask,
-                check_mask,
-                claude_model,
-                claude_scan,
-                prunable,
-            },
-        );
+        let cand = self.build_candidate(line, scan);
         out.push(PreparedEvent::Candidate(cand));
         self.event_count += 1;
     }
@@ -398,6 +393,7 @@ impl<'a> Prep<'a> {
     fn push_slim_user(&mut self, line: &str, out: &mut Vec<PreparedEvent>) {
         self.pruned_any = true;
         if let Some(u) = parse_slim_user(line) {
+            self.retained_bytes += u.heap_bytes();
             out.push(PreparedEvent::SlimUser {
                 uuid: u.uuid,
                 timestamp: u.timestamp,
@@ -456,11 +452,17 @@ impl<'a> Prep<'a> {
             return None;
         }
         if prunable && !self.has_tool_or_compact {
-            self.pruned_any = true;
-            let a = parse_slim_assistant(line)?;
-            let idx = self.slim.len();
-            self.slim.push(a);
-            return Some(ParsedRecord::Slim(idx));
+            match parse_slim_assistant(line) {
+                SlimParse::Parsed(a) => {
+                    self.pruned_any = true;
+                    self.retained_bytes += a.heap_bytes();
+                    let idx = self.slim.len();
+                    self.slim.push(a);
+                    return Some(ParsedRecord::Slim(idx));
+                }
+                SlimParse::Invalid => return None,
+                SlimParse::Fallback => {}
+            }
         }
         let v = serde_json::from_str::<Value>(line).ok()?;
         if v.get("type").and_then(Value::as_str) == Some("api-request") {

@@ -88,6 +88,14 @@ impl CompactId {
     pub(crate) fn is_empty(&self) -> bool {
         self.as_str().is_empty()
     }
+
+    #[must_use]
+    pub(crate) fn heap_bytes(&self) -> usize {
+        match self {
+            Self::Inline { .. } => 0,
+            Self::Heap(s) => s.len(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -156,6 +164,16 @@ pub(crate) enum OptLabel {
     Invalid,
 }
 
+impl OptLabel {
+    #[must_use]
+    fn heap_bytes(&self) -> usize {
+        match self {
+            Self::Str(id) => id.heap_bytes(),
+            Self::Missing | Self::Invalid => 0,
+        }
+    }
+}
+
 /// Metadata extracted from a plain Claude `assistant` line with zero `serde_json::Value`
 /// allocations.
 #[derive(Clone, Default)]
@@ -175,6 +193,29 @@ pub(crate) struct SlimAssistant {
     pub(crate) usage: Option<SlimUsage>,
 }
 
+impl SlimAssistant {
+    #[must_use]
+    pub(crate) fn heap_bytes(&self) -> usize {
+        let opt = |id: &Option<CompactId>| id.as_ref().map_or(0, CompactId::heap_bytes);
+        opt(&self.uuid)
+            + opt(&self.parent_uuid)
+            + opt(&self.session_id)
+            + self.effort.heap_bytes()
+            + self.attribution_agent.heap_bytes()
+            + opt(&self.git_branch)
+            + opt(&self.entrypoint)
+            + opt(&self.msg_id)
+            + opt(&self.model)
+    }
+}
+
+/// Outcome of scanning a plain Claude `assistant` line without building a `serde_json::Value`.
+pub(super) enum SlimParse<T> {
+    Parsed(T),
+    Fallback,
+    Invalid,
+}
+
 /// A slim prepared Claude assistant record and whether its time falls in the scan window.
 #[doc(hidden)]
 pub struct SlimRecord<'a> {
@@ -186,6 +227,13 @@ pub struct SlimRecord<'a> {
 pub(crate) struct SlimUser {
     pub(crate) uuid: Option<CompactId>,
     pub(crate) timestamp: Option<Timestamp>,
+}
+
+impl SlimUser {
+    #[must_use]
+    pub(crate) fn heap_bytes(&self) -> usize {
+        self.uuid.as_ref().map_or(0, CompactId::heap_bytes)
+    }
 }
 
 /// Bit constants for single-pass [`claude_scan`] matching over Claude JSONL lines.
@@ -360,7 +408,7 @@ pub(super) fn parse_slim_user(line: &str) -> Option<SlimUser> {
 }
 
 /// Strictly validates `line` as JSON and extracts only the metadata fields read by
-/// `Feed`, `Models`, `Cache` and `Startup`.
-pub(super) fn parse_slim_assistant(line: &str) -> Option<SlimAssistant> {
+/// `Feed`, `Models`, `Cache` and `Startup`, or requests fallback for reserved serde keys.
+pub(super) fn parse_slim_assistant(line: &str) -> SlimParse<SlimAssistant> {
     scan_slim_assistant(line)
 }

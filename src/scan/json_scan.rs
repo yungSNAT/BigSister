@@ -10,7 +10,7 @@ use std::borrow::Cow;
 use jiff::Timestamp;
 
 use super::prune::{
-    CompactId, OptLabel, OptU64, SlimAssistant, SlimCacheCreation, SlimUsage, SlimUser,
+    CompactId, OptLabel, OptU64, SlimAssistant, SlimCacheCreation, SlimParse, SlimUsage, SlimUser,
 };
 use crate::time::parse_ts;
 
@@ -467,18 +467,12 @@ impl<'a> Scanner<'a> {
         Ok(true)
     }
 
-    fn finish(mut self) -> Result<(), ()> {
+    fn finish(mut self) -> Result<bool, ()> {
         self.skip_ws();
         if self.pos != self.bytes.len() {
             return Err(());
         }
-        if self.has_raw_value_key {
-            serde_json::from_str::<serde_json::Value>(self.src)
-                .map(|_| ())
-                .map_err(|_| ())
-        } else {
-            Ok(())
-        }
+        Ok(self.has_raw_value_key)
     }
 }
 
@@ -497,37 +491,46 @@ pub(super) fn scan_slim_user(line: &str) -> Option<SlimUser> {
         timestamp: None,
     };
     if sc.peek() == Some(b'{') {
-        sc.scan_object(|key, s| match key {
-            "uuid" => {
-                out.uuid = s.read_opt_id()?;
-                Ok(true)
+        sc.scan_object(|key, s| {
+            match key {
+                "uuid" => out.uuid = s.read_opt_id()?,
+                "timestamp" => out.timestamp = s.read_opt_ts()?,
+                _ => return Ok(false),
             }
-            "timestamp" => {
-                out.timestamp = s.read_opt_ts()?;
-                Ok(true)
-            }
-            _ => Ok(false),
+            Ok(true)
         })
         .ok()?;
     } else {
         sc.skip_value().ok()?;
     }
-    sc.finish().ok()?;
+    if sc.finish().ok()? {
+        let v = serde_json::from_str::<serde_json::Value>(line).ok()?;
+        let str_field = |k| v.get(k).and_then(serde_json::Value::as_str);
+        return Some(SlimUser {
+            uuid: str_field("uuid").map(CompactId::from_str),
+            timestamp: str_field("timestamp").and_then(parse_ts),
+        });
+    }
     Some(out)
 }
 
 /// Strictly validates `line` as JSON and extracts only the metadata fields read by
-/// `Feed`, `Models`, `Cache` and `Startup`.
-pub(super) fn scan_slim_assistant(line: &str) -> Option<SlimAssistant> {
+/// `Feed`, `Models`, `Cache` and `Startup`, requesting `Fallback` on reserved serde keys.
+pub(super) fn scan_slim_assistant(line: &str) -> SlimParse<SlimAssistant> {
     let mut sc = Scanner::new(line);
     sc.skip_ws();
     let mut out = SlimAssistant::default();
-    if sc.peek() == Some(b'{') {
+    let body = if sc.peek() == Some(b'{') {
         sc.scan_object(|key, s| s.read_assistant_field(key, &mut out))
-            .ok()?;
     } else {
-        sc.skip_value().ok()?;
+        sc.skip_value()
+    };
+    if body.is_err() {
+        return SlimParse::Invalid;
     }
-    sc.finish().ok()?;
-    Some(out)
+    match sc.finish() {
+        Ok(true) => SlimParse::Fallback,
+        Ok(false) => SlimParse::Parsed(out),
+        Err(()) => SlimParse::Invalid,
+    }
 }
