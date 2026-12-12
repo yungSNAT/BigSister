@@ -1,58 +1,20 @@
-use std::ffi::OsStr;
-use std::ops::Deref;
+mod schedules;
+#[path = "../../../tests/support/test_dir.rs"]
+mod test_dir;
+
 use std::time::{Duration, SystemTime};
 
 use serde_json::{Value, json};
 
 use super::*;
 use crate::prices::BUNDLED;
-
-/// A temporary test folder removed automatically when dropped.
-pub(super) struct TestDir(PathBuf);
-
-impl TestDir {
-    pub(super) fn as_path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Deref for TestDir {
-    type Target = Path;
-    fn deref(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl AsRef<Path> for TestDir {
-    fn as_ref(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl AsRef<OsStr> for TestDir {
-    fn as_ref(&self) -> &OsStr {
-        self.0.as_os_str()
-    }
-}
-
-impl Drop for TestDir {
-    fn drop(&mut self) {
-        if let Err(err) = std::fs::remove_dir_all(&self.0)
-            && err.kind() != std::io::ErrorKind::NotFound
-            && !std::thread::panicking()
-        {
-            panic!("failed to remove test temp dir {}: {err}", self.0.display());
-        }
-    }
-}
+use test_dir::TestDir;
 
 /// A fresh, empty folder for one test.
 pub(super) fn folder(name: &str) -> TestDir {
     // nosemgrep: rust.lang.security.temp-dir.temp-dir -- a test fixture folder; no security decision rests on it
     let dir = std::env::temp_dir().join(format!("bigsister-update-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("test folder");
-    TestDir(dir)
+    TestDir::new(dir)
 }
 
 /// The bundled price file with `change` made to it, as bytes.
@@ -553,71 +515,4 @@ fn a_link_planted_at_the_part_name_is_not_followed() {
         std::fs::read(cache.join("prices.json")).expect("kept"),
         fetched()
     );
-}
-
-#[test]
-fn effective_schedules_are_validated_and_pruned_by_updater() {
-    let dir = folder("effective-update");
-    let bytes = bundled_with(|d| {
-        d["claude-opus-5-5"]["effective_schedules"] = json!([{
-            "effective_from": "2026-01-01T00:00:00Z",
-            "input_cost_per_token": 4e-6,
-            "extra_meta": "strip-me"
-        }]);
-        d["claude-haiku-5-5"]["effective_schedules"] = json!([{
-            "effective_from": "2026-01-01T00:00:00Z",
-            "input_cost_per_token": 1e-7,
-            "input_cost_per_token_above_100k_tokens": 2e-7
-        }]);
-        d.insert(
-            "dated-only-ok".into(),
-            json!({"effective_schedules": [{"effective_from": "2026-01-01T00:00:00Z", "input_cost_per_token": 2e-6}]}),
-        );
-        d.insert(
-            "dated-only-bad".into(),
-            json!({"effective_schedules": [{"effective_from": "2026-01-01T00:00:00Z", "input_cost_per_token": 0.0}]}),
-        );
-    });
-    let (prices, warnings) = current(Some(dir.as_path()), Some(|| Ok(bytes)), || ALL_DAYS, None);
-    assert!(warnings.is_empty(), "{warnings:?}");
-    assert!(prices.models.contains_key("dated-only-ok"));
-    assert!(!prices.models.contains_key("dated-only-bad"));
-    let kept = std::fs::read_to_string(dir.join("prices.json")).expect("kept");
-    assert!(!kept.contains("strip-me"), "{kept}");
-    assert!(kept.contains("effective_schedules"), "{kept}");
-}
-
-#[test]
-fn updater_rejects_bundled_models_with_invalid_or_dated_only_schedules() {
-    let dated_only_bundled = bundled_with(|d| {
-        d["claude-opus-5-5"] = json!({
-            "effective_schedules": [{"effective_from": "2026-01-01T00:00:00Z", "input_cost_per_token": 4e-6}]
-        });
-    });
-    assert!(checked(&dated_only_bundled).is_err());
-
-    let extreme_schedule = bundled_with(|d| {
-        d["claude-opus-5-5"]["effective_schedules"] = json!([{
-            "effective_from": "2026-01-01T00:00:00Z",
-            "input_cost_per_token": 9e-4
-        }]);
-    });
-    assert!(checked(&extreme_schedule).is_err());
-
-    let omitted_tier = bundled_with(|d| {
-        d["claude-haiku-5-5"]["effective_schedules"] = json!([{
-            "effective_from": "2026-01-01T00:00:00Z",
-            "input_cost_per_token": 1e-7
-        }]);
-    });
-    assert!(checked(&omitted_tier).is_err());
-
-    let shifted_tier = bundled_with(|d| {
-        d["claude-haiku-5-5"]["effective_schedules"] = json!([{
-            "effective_from": "2026-01-01T00:00:00Z",
-            "input_cost_per_token": 1e-7,
-            "input_cost_per_token_above_200k_tokens": 2e-7
-        }]);
-    });
-    assert!(checked(&shifted_tier).is_err());
 }
