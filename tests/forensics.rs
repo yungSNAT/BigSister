@@ -1,5 +1,8 @@
 //! Integration tests for sub-TTL cache busts, compaction health, truncation re-runs and diff.
 
+#[path = "support/test_dir.rs"]
+mod test_dir;
+
 mod forensics {
     mod cache_bust;
     mod compaction;
@@ -9,17 +12,17 @@ mod forensics {
 
     use std::borrow::Borrow;
     use std::fs;
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
     use std::process::Command;
 
     use serde_json::Value;
 
-    pub(super) fn temp_dir(prefix: &str, name: &str) -> PathBuf {
+    use super::test_dir::TestDir;
+
+    pub(super) fn temp_dir(prefix: &str, name: &str) -> TestDir {
         let dir =
             std::env::temp_dir().join(format!("bigsister-{prefix}-{name}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).expect("create temp dir");
-        dir
+        TestDir::new(dir)
     }
 
     pub(super) fn write_jsonl(dir: &Path, rel: &str, lines: &[String]) {
