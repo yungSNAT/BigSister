@@ -1,3 +1,5 @@
+use std::ffi::OsStr;
+use std::ops::Deref;
 use std::time::{Duration, SystemTime};
 
 use serde_json::{Value, json};
@@ -5,13 +7,47 @@ use serde_json::{Value, json};
 use super::*;
 use crate::prices::BUNDLED;
 
+/// A temporary test folder removed automatically when dropped.
+pub(super) struct TestDir(PathBuf);
+
+impl TestDir {
+    pub(super) fn as_path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Deref for TestDir {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl AsRef<Path> for TestDir {
+    fn as_ref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl AsRef<OsStr> for TestDir {
+    fn as_ref(&self) -> &OsStr {
+        self.0.as_os_str()
+    }
+}
+
+impl Drop for TestDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 /// A fresh, empty folder for one test.
-pub(super) fn folder(name: &str) -> PathBuf {
+pub(super) fn folder(name: &str) -> TestDir {
     // nosemgrep: rust.lang.security.temp-dir.temp-dir -- a test fixture folder; no security decision rests on it
     let dir = std::env::temp_dir().join(format!("bigsister-update-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("test folder");
-    dir
+    TestDir(dir)
 }
 
 /// The bundled price file with `change` made to it, as bytes.

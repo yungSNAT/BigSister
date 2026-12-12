@@ -8,18 +8,48 @@ mod forensics {
     mod truncation;
 
     use std::borrow::Borrow;
+    use std::ffi::OsStr;
     use std::fs;
+    use std::ops::Deref;
     use std::path::{Path, PathBuf};
     use std::process::Command;
 
     use serde_json::Value;
 
-    pub(super) fn temp_dir(prefix: &str, name: &str) -> PathBuf {
+    /// A temporary test directory removed automatically when dropped.
+    pub(super) struct TestDir(PathBuf);
+
+    impl Deref for TestDir {
+        type Target = Path;
+        fn deref(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl AsRef<Path> for TestDir {
+        fn as_ref(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl AsRef<OsStr> for TestDir {
+        fn as_ref(&self) -> &OsStr {
+            self.0.as_os_str()
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    pub(super) fn temp_dir(prefix: &str, name: &str) -> TestDir {
         let dir =
             std::env::temp_dir().join(format!("bigsister-{prefix}-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).expect("create temp dir");
-        dir
+        TestDir(dir)
     }
 
     pub(super) fn write_jsonl(dir: &Path, rel: &str, lines: &[String]) {
