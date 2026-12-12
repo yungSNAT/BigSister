@@ -965,5 +965,6 @@ fn a_line_over_the_cap_is_skipped_and_counted() {
 }
 
 mod parallel;
+mod pipeline_edges;
 mod prune_scan;
 mod traces;
