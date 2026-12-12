@@ -164,6 +164,16 @@ pub(super) struct Candidate {
     pub(super) parsed: Option<ParsedRecord>,
 }
 
+struct LineScan<'a> {
+    blob: bool,
+    codex_model: bool,
+    exact_mask: u64,
+    check_mask: u64,
+    claude_model: Option<&'a str>,
+    claude_scan: Option<ClaudeLineScan>,
+    prunable: bool,
+}
+
 pub(super) struct Prep<'a> {
     session: Session,
     opts: &'a PrepareOpts<'a>,
@@ -174,6 +184,7 @@ pub(super) struct Prep<'a> {
     slim: Vec<SlimAssistant>,
     events: Vec<PreparedEvent>,
     event_count: usize,
+    retained_bytes: usize,
     has_api_request: bool,
     allow_prune: bool,
     pruned_any: bool,
@@ -206,6 +217,7 @@ impl<'a> Prep<'a> {
             slim: bufs.slim,
             events: bufs.events,
             event_count: 0,
+            retained_bytes: 0,
             has_api_request: false,
             allow_prune: allow_prune && opts.allow_claude_pruning && session.agent == Agent::Claude,
             pruned_any: false,
@@ -214,7 +226,7 @@ impl<'a> Prep<'a> {
     }
 
     fn over_budget(&self) -> bool {
-        self.event_count > self.opts.max_events || self.raw_buf.len() > self.opts.max_raw_bytes
+        self.event_count > self.opts.max_events || self.retained_bytes > self.opts.max_raw_bytes
     }
 
     pub(super) fn drain_into(&mut self, line: &str, feed: &mut Feed<'_, '_>) {
@@ -227,6 +239,7 @@ impl<'a> Prep<'a> {
         }
         self.events.clear();
         self.event_count = 0;
+        self.retained_bytes = 0;
     }
 
     fn take(&mut self, line: &str) {
@@ -321,11 +334,13 @@ impl<'a> Prep<'a> {
         check_mask: u64,
         exact_mask: u64,
         claude_model: Option<&str>,
+        claude_scan: Option<ClaudeLineScan>,
     ) -> bool {
         prunable
             && check_mask == 0
             && claude_model.is_none()
             && (exact_mask & !self.opts.api_request_mask) == 0
+            && claude_scan.is_some_and(|sc| sc.mask & super::prune::bits::ASSISTANT_Q == 0)
     }
 
     fn push_line(&mut self, line: &str, out: &mut Vec<PreparedEvent>) {
@@ -360,19 +375,21 @@ impl<'a> Prep<'a> {
         }
         let prunable =
             self.allow_prune && !blob && claude_scan.is_some_and(ClaudeLineScan::can_prune);
-        if self.is_slim_user(prunable, check_mask, exact_mask, claude_model) {
+        if self.is_slim_user(prunable, check_mask, exact_mask, claude_model, claude_scan) {
             self.push_slim_user(line, out);
             return;
         }
         let cand = self.build_candidate(
             line,
-            blob,
-            codex_model,
-            exact_mask,
-            check_mask,
-            claude_model,
-            claude_scan,
-            prunable,
+            LineScan {
+                blob,
+                codex_model,
+                exact_mask,
+                check_mask,
+                claude_model,
+                claude_scan,
+                prunable,
+            },
         );
         out.push(PreparedEvent::Candidate(cand));
         self.event_count += 1;
@@ -391,36 +408,32 @@ impl<'a> Prep<'a> {
         }
     }
 
-    #[expect(clippy::too_many_arguments, reason = "precomputed line scan state")]
-    fn build_candidate(
-        &mut self,
-        line: &str,
-        blob: bool,
-        codex_model: bool,
-        exact_mask: u64,
-        check_mask: u64,
-        claude_model: Option<&str>,
-        claude_scan: Option<ClaudeLineScan>,
-        prunable: bool,
-    ) -> Candidate {
-        let parsed = self.parse_record(line, prunable);
-        let reply = claude_model.map(|model| self.claude_reply_price(model, line, parsed.as_ref()));
-        let hints = if check_mask != 0 && self.session.agent.claude_shaped() && !blob {
-            claude_scan.map_or_else(|| LineHints::compute(line), ClaudeLineScan::hints)
+    fn build_candidate(&mut self, line: &str, scan: LineScan<'_>) -> Candidate {
+        let parsed = self.parse_record(line, scan.prunable);
+        let reply = scan
+            .claude_model
+            .map(|model| self.claude_reply_price(model, line, parsed.as_ref()));
+        let hints = if scan.check_mask != 0 && self.session.agent.claude_shaped() && !scan.blob {
+            scan.claude_scan
+                .map_or_else(|| LineHints::compute(line), ClaudeLineScan::hints)
         } else {
             LineHints::default()
         };
-        let skip_raw = check_mask != 0
+        let skip_raw = scan.check_mask != 0
             && self.session.agent.claude_shaped()
-            && !blob
+            && !scan.blob
             && !hints.has(LineHints::TOOL_RESULT)
-            && (check_mask & !self.opts.hints_skip_raw_mask) == 0;
-        let (raw, raw_ts) = if check_mask != 0 && !skip_raw {
+            && (scan.check_mask & !self.opts.hints_skip_raw_mask) == 0;
+        let (raw, raw_ts) = if scan.check_mask != 0 && !skip_raw {
             let start = self.raw_buf.len();
             self.raw_buf.push_str(line);
+            self.retained_bytes += line.len();
             (start..self.raw_buf.len(), None)
         } else {
-            let ts = (exact_mask == 0 && reply.is_none())
+            if matches!(parsed, Some(ParsedRecord::Value(_))) {
+                self.retained_bytes += line.len();
+            }
+            let ts = (scan.exact_mask == 0 && reply.is_none())
                 .then(|| raw_timestamp(line))
                 .flatten();
             (0..0, ts)
@@ -429,10 +442,10 @@ impl<'a> Prep<'a> {
             raw,
             raw_ts,
             hints,
-            blob,
-            codex_model,
-            exact_mask,
-            check_mask,
+            blob: scan.blob,
+            codex_model: scan.codex_model,
+            exact_mask: scan.exact_mask,
+            check_mask: scan.check_mask,
             reply,
             parsed,
         }
@@ -463,10 +476,12 @@ impl<'a> Prep<'a> {
         parsed: Option<&ParsedRecord>,
     ) -> Option<f64> {
         let ts = match parsed {
-            Some(ParsedRecord::Slim(idx)) => self.slim[*idx]
-                .timestamp
-                .or_else(|| super::feed::raw_timestamp(line)),
-            _ => super::feed::raw_timestamp(line),
+            Some(ParsedRecord::Value(v)) => v
+                .get("timestamp")
+                .and_then(Value::as_str)
+                .and_then(crate::time::parse_ts),
+            Some(ParsedRecord::Slim(idx)) => self.slim[*idx].timestamp,
+            None => super::feed::raw_timestamp(line),
         };
         let provenance = if ts.is_some() {
             crate::detectors::codex_usage::TimestampProvenance::Event
@@ -633,6 +648,7 @@ fn try_read_plain_file(
         } else {
             Err(bufs)
         };
+        buf.clear();
         buf.shrink_to(1 << 20);
         res
     })

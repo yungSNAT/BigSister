@@ -60,6 +60,7 @@ fn json_scan_matches_serde_json_on_numbers_arrays_depth_and_trailing() {
         r#"{"n":1e+}"#,
         r#"{"n":1e999}"#,
         r#"{"n":-1e999}"#,
+        r#"{"n":1.7976931348623158e308}"#,
         r#"{"a":1 "b":2}"#,
         r#"[1 2]"#,
         r#"{} trailing"#,
@@ -116,6 +117,10 @@ fn json_scan_handles_non_string_and_non_object_fields() {
         }
     ));
     assert!(scan_first_timestamp(r#"{"timestamp":"2026-11-10T00:00:00Z"}"#).is_some());
+    let raw_key = r#"{"x":{"$serde_json::private::RawValue":0}}"#;
+    let ok = serde_json::from_str::<Value>(raw_key).is_ok();
+    assert_eq!(scan_slim_user(raw_key).is_some(), ok);
+    assert_eq!(scan_slim_assistant(raw_key).is_some(), ok);
 }
 
 #[test]
@@ -126,6 +131,7 @@ fn compact_id_and_line_hints_edge_cases() {
     let long = CompactId::from_str(&"x".repeat(48));
     assert!(!inline.is_empty() && !long.is_empty());
     assert_ne!(CompactId::from_str("Aa"), CompactId::from_str("aa"));
+    assert!(CompactId::from_str("a") < CompactId::from_str("b"));
 
     let line = r#"{"role":"assistant"}"#;
     let h1 = LineHints::compute(line);
@@ -190,7 +196,9 @@ fn write_pruned_edge_fixtures(dir: &Path, ts: &str) {
         format!(
             r#"{{"type":"assistant","sessionId":"s1","timestamp":"{ts}","uuid":"a5","message":{{"id":"m5","model":"claude-sonnet-4-6","usage":{{"input_tokens":1,"output_tokens":1,"cache_read_input_tokens":0,"cache_creation_input_tokens":0,"cache_creation":7}}}}}}"#
         ),
-        format!(r#"{{"type":"assistant","timestamp":"{ts}","model":"gpt-6.2-astra", bad}}"#),
+        format!(
+            r#"{{"type":"assistant","timestamp":"{ts}","message":{{"model":"gpt-6.2-astra", bad}}"#
+        ),
         format!("{CLAUDE_BLOB_PREFIX}not-closing-brace"),
     ];
     fs::write(dir.join("session.jsonl"), lines.join("\n") + "\n").expect("write");
@@ -382,4 +390,123 @@ fn zst_over_budget_falls_back_to_streaming() {
     );
     assert_eq!(st.files, 1);
     fs::remove_dir_all(&dir).expect("clean up");
+}
+
+#[test]
+fn retained_value_bytes_trigger_budget_even_when_raw_buf_is_elided() {
+    let dir = test_dir("retained-budget");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("temp folder");
+    let ts = "2026-11-10T00:00:00Z";
+    let pad = "x".repeat(400);
+    let line = format!(
+        r#"{{"type":"assistant","sessionId":"s1","timestamp":"{ts}","uuid":"u1","message":{{"id":"m1","model":"claude-sonnet-4-6","content":[{{"type":"tool_use","id":"t1","name":"Read","input":{{"file_path":"{pad}"}}}}]}}}}"#
+    );
+    let p = dir.join("big_tool.jsonl");
+    fs::write(&p, format!("{line}\n{line}\n")).expect("write");
+
+    let prices = Rc::new(Prices::bundled());
+    let programs = Rc::new(Programs::from_env());
+    let mut st = RootStats::new(Agent::Claude, dir.clone());
+    let mut earlier = Earlier::default();
+    let window = Window {
+        since: Some(Timestamp::MIN),
+        until: None,
+        prices: &prices,
+    };
+    let mut dets = detectors::build(Command::All, &programs, &prices);
+    let mut refs: Vec<&mut (dyn Detector + 'static)> = dets.iter_mut().map(|d| &mut **d).collect();
+    let active: Vec<usize> = (0..refs.len()).collect();
+    scan_files_with_budget(
+        vec![p],
+        &window,
+        &mut refs,
+        &active,
+        &mut st,
+        &mut earlier,
+        MAX_PREP_EVENTS,
+        512,
+    );
+    assert_eq!(st.files, 1);
+    fs::remove_dir_all(&dir).expect("clean up");
+}
+
+#[test]
+fn duplicate_type_key_preserves_reply_id_for_cross_file_dedup() {
+    let dir = test_dir("dup-type-key");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("temp folder");
+    let ts = "2026-11-10T00:00:00Z";
+    let u = r#""usage":{"input_tokens":10,"output_tokens":5,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}"#;
+    fs::write(
+        dir.join("a.jsonl"),
+        format!(
+            r#"{{"type":"user","type": "assistant","sessionId":"s1","timestamp":"{ts}","uuid":"a","message":{{"id":"m_dup","model":"claude-sonnet-4-6",{u}}}}}"#
+        ) + "\n",
+    )
+    .expect("write a");
+    fs::write(
+        dir.join("b.jsonl"),
+        format!(
+            r#"{{"type":"assistant","sessionId":"s1","timestamp":"{ts}","uuid":"b","message":{{"id":"m_dup","model":"claude-sonnet-4-6",{u}}}}}"#
+        ) + "\n",
+    )
+    .expect("write b");
+
+    let prices = Rc::new(Prices::bundled());
+    let programs = Rc::new(Programs::from_env());
+    let mut dets = vec![
+        Box::new(crate::detectors::context::Context::default()) as Box<dyn Detector>,
+        detectors::build(Command::Models, &programs, &prices)
+            .pop()
+            .expect("models"),
+    ];
+    let stats = scan(
+        &[(Agent::Claude, dir.clone())],
+        Some(Timestamp::MIN),
+        &prices,
+        &mut dets,
+    );
+    assert_eq!(stats[0].files, 2);
+    // Reply m_dup from file a must suppress the duplicate in file b.
+    let sec = dets[1].section(&Opts::default());
+    let replies = sec
+        .summary
+        .iter()
+        .find(|(k, _)| k == "replies")
+        .map(|(_, v)| v.clone());
+    assert_eq!(replies, Some(serde_json::json!(0)));
+    fs::remove_dir_all(&dir).expect("clean up");
+}
+
+#[test]
+#[should_panic(expected = "prep boom")]
+fn pipeline_propagates_worker_panic_without_hanging() {
+    let dir = test_dir("pipe-panic");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("temp folder");
+    let files: Vec<PathBuf> = (0..4).map(|i| dir.join(format!("p{i}.jsonl"))).collect();
+    let prices = Prices::bundled();
+    let window = Window {
+        since: Some(Timestamp::MIN),
+        until: None,
+        prices: &prices,
+    };
+    let mut dets: Vec<&mut (dyn Detector + 'static)> = Vec::new();
+    let mut st = RootStats::new(Agent::Claude, dir.clone());
+    let mut earlier = Earlier::default();
+    let mut ctx = ApplyCtx {
+        window: &window,
+        dets: &mut dets,
+        active: &[],
+        st: &mut st,
+        earlier: &mut earlier,
+        uuids: std::collections::HashSet::new(),
+        replies: std::collections::HashSet::new(),
+    };
+    let _ = fs::remove_dir_all(&dir);
+    run_pipeline_with(&files, &mut ctx, 2, |path, _| {
+        assert!(!path.ends_with("p1.jsonl"), "prep boom");
+        PreparedFile::Empty(0)
+    });
 }

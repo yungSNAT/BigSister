@@ -1,7 +1,9 @@
 //! Bounded parallel preparation pipeline and synthetic root scanners.
 
+use std::any::Any;
 use std::collections::{BTreeMap, HashSet};
 use std::io;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, mpsc};
 
@@ -36,63 +38,6 @@ fn scan_path(
         }
         Err(err) => record_open_error(st, &err),
     }
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "reuses feed scratch sets across files"
-)]
-fn apply_prepared(
-    path: &Path,
-    file: &PreparedFile,
-    window: &Window<'_>,
-    dets: &mut [&mut (dyn Detector + 'static)],
-    active: &[usize],
-    st: &mut RootStats,
-    earlier: &mut Earlier,
-    uuids_scratch: &mut HashSet<CompactId>,
-    replies_scratch: &mut HashSet<CompactId>,
-) {
-    let ready = match file {
-        PreparedFile::OpenErr(err) => {
-            record_open_error(st, err);
-            return;
-        }
-        PreparedFile::Empty(over_long) => {
-            st.files += 1;
-            st.bad_lines += over_long;
-            return;
-        }
-        PreparedFile::TooLarge => {
-            scan_path(path, window, dets, active, st, earlier);
-            return;
-        }
-        PreparedFile::Ready(ready) => ready,
-    };
-    st.files += 1;
-    st.bad_lines += ready.bad_lines;
-    let session = ready.session;
-    for &i in active {
-        dets[i].begin(&session);
-    }
-    let mut feed = Feed::with_scratch(
-        session,
-        window,
-        earlier,
-        dets,
-        active,
-        st,
-        std::mem::take(uuids_scratch),
-        std::mem::take(replies_scratch),
-    );
-    feed.set_skip_api_request_detectors(!ready.has_api_request);
-    for event in &ready.events {
-        feed.apply_event(event, &ready.raw_buf, &ready.slim);
-    }
-    let (mut uuids, mut replies) = feed.finish(0, ready.read_err.as_deref());
-    earlier.extend_drain(session.agent, path, &mut uuids, &mut replies);
-    *uuids_scratch = uuids;
-    *replies_scratch = replies;
 }
 
 /// Reads each of `files`, a root's transcripts.
@@ -199,29 +144,66 @@ fn recycle_buffers(file: PreparedFile) -> PrepBuffers {
     }
 }
 
-struct ApplyCtx<'a, 'd> {
-    window: &'a Window<'a>,
-    dets: &'a mut [&'d mut (dyn Detector + 'static)],
-    active: &'a [usize],
-    st: &'a mut RootStats,
-    earlier: &'a mut Earlier,
-    uuids: HashSet<CompactId>,
-    replies: HashSet<CompactId>,
+pub(super) struct ApplyCtx<'a, 'd> {
+    pub(super) window: &'a Window<'a>,
+    pub(super) dets: &'a mut [&'d mut (dyn Detector + 'static)],
+    pub(super) active: &'a [usize],
+    pub(super) st: &'a mut RootStats,
+    pub(super) earlier: &'a mut Earlier,
+    pub(super) uuids: HashSet<CompactId>,
+    pub(super) replies: HashSet<CompactId>,
 }
 
 impl ApplyCtx<'_, '_> {
-    fn apply(&mut self, path: &Path, ready: &PreparedFile) {
-        apply_prepared(
-            path,
-            ready,
+    fn apply(&mut self, path: &Path, file: &PreparedFile) {
+        let ready = match file {
+            PreparedFile::OpenErr(err) => {
+                record_open_error(self.st, err);
+                return;
+            }
+            PreparedFile::Empty(over_long) => {
+                self.st.files += 1;
+                self.st.bad_lines += over_long;
+                return;
+            }
+            PreparedFile::TooLarge => {
+                scan_path(
+                    path,
+                    self.window,
+                    self.dets,
+                    self.active,
+                    self.st,
+                    self.earlier,
+                );
+                return;
+            }
+            PreparedFile::Ready(ready) => ready,
+        };
+        self.st.files += 1;
+        self.st.bad_lines += ready.bad_lines;
+        let session = ready.session;
+        for &i in self.active {
+            self.dets[i].begin(&session);
+        }
+        let mut feed = Feed::with_scratch(
+            session,
             self.window,
+            self.earlier,
             self.dets,
             self.active,
             self.st,
-            self.earlier,
-            &mut self.uuids,
-            &mut self.replies,
+            std::mem::take(&mut self.uuids),
+            std::mem::take(&mut self.replies),
         );
+        feed.set_skip_api_request_detectors(!ready.has_api_request);
+        for event in &ready.events {
+            feed.apply_event(event, &ready.raw_buf, &ready.slim);
+        }
+        let (mut uuids, mut replies) = feed.finish(0, ready.read_err.as_deref());
+        self.earlier
+            .extend_drain(session.agent, path, &mut uuids, &mut replies);
+        self.uuids = uuids;
+        self.replies = replies;
     }
 
     fn run_sequential(&mut self, files: &[PathBuf], opts: &PrepareOpts<'_>) {
@@ -271,54 +253,84 @@ fn run_parallel_chunks(
         uuids: HashSet::new(),
         replies: HashSet::new(),
     };
-    let window_size = files.len().min(PARALLEL_BATCH);
-    let avail = rayon::current_num_threads()
-        .saturating_sub(usize::from(rayon::current_thread_index().is_some()));
-    let workers = avail.min(window_size).min(MAX_PREP_WORKERS);
-    if files.len() <= 1 || workers == 0 {
+    let workers = rayon::current_num_threads()
+        .min(files.len().min(PARALLEL_BATCH))
+        .min(MAX_PREP_WORKERS);
+    if files.len() <= 1 || rayon::current_thread_index().is_some() || workers <= 1 {
         ctx.run_sequential(files, opts);
         return;
     }
+    run_pipeline_with(files, &mut ctx, workers, |path, bufs| {
+        prepare_file_with_bufs(path, opts, bufs)
+    });
+}
+
+type WorkerOutcome = (usize, Result<PreparedFile, Box<dyn Any + Send>>);
+
+pub(super) fn run_pipeline_with<F>(
+    files: &[PathBuf],
+    ctx: &mut ApplyCtx<'_, '_>,
+    workers: usize,
+    prepare: F,
+) where
+    F: Fn(&Path, PrepBuffers) -> PreparedFile + Sync,
+{
+    let window_size = files.len().min(PARALLEL_BATCH);
     let (work_tx, work_rx) = mpsc::channel::<(usize, PrepBuffers)>();
-    let (done_tx, done_rx) = mpsc::channel::<(usize, PreparedFile)>();
+    let (done_tx, done_rx) = mpsc::channel::<WorkerOutcome>();
     let work_rx = Mutex::new(work_rx);
     let mut next_submit = 0usize;
     for i in 0..window_size {
         let _ = work_tx.send((i, PrepBuffers::default()));
         next_submit = i + 1;
     }
+    let mut worker_panic = None;
     rayon::in_place_scope(|s| {
         for _ in 0..workers {
-            let (tx, rx) = (done_tx.clone(), &work_rx);
-            s.spawn(move |_| worker_loop(files, opts, rx, &tx));
+            let (tx, rx, prep) = (done_tx.clone(), &work_rx, &prepare);
+            s.spawn(move |_| worker_loop(files, prep, rx, &tx));
         }
         drop(done_tx);
         let (mut pending, mut next_apply) = (BTreeMap::new(), 0usize);
         while next_apply < files.len() {
-            let (idx, file) = done_rx.recv().expect("prep worker exited early");
-            pending.insert(idx, file);
-            ctx.drain_ready(
-                files,
-                &mut pending,
-                &mut next_apply,
-                &mut next_submit,
-                &work_tx,
-            );
+            let (idx, res) = done_rx.recv().expect("prep worker exited early");
+            match res {
+                Ok(file) => {
+                    pending.insert(idx, file);
+                    ctx.drain_ready(
+                        files,
+                        &mut pending,
+                        &mut next_apply,
+                        &mut next_submit,
+                        &work_tx,
+                    );
+                }
+                Err(err) => {
+                    worker_panic = Some(err);
+                    break;
+                }
+            }
         }
         drop(work_tx);
     });
+    if let Some(err) = worker_panic {
+        resume_unwind(err);
+    }
 }
 
-fn worker_loop(
+fn worker_loop<F>(
     files: &[PathBuf],
-    opts: &PrepareOpts<'_>,
+    prepare: &F,
     rx: &Mutex<mpsc::Receiver<(usize, PrepBuffers)>>,
-    tx: &mpsc::Sender<(usize, PreparedFile)>,
-) {
+    tx: &mpsc::Sender<WorkerOutcome>,
+) where
+    F: Fn(&Path, PrepBuffers) -> PreparedFile + Sync,
+{
     loop {
         let next = rx.lock().expect("work queue").recv();
         let Ok((idx, bufs)) = next else { break };
-        let _ = tx.send((idx, prepare_file_with_bufs(&files[idx], opts, bufs)));
+        let res = catch_unwind(AssertUnwindSafe(|| prepare(&files[idx], bufs)));
+        let _ = tx.send((idx, res));
     }
 }
 

@@ -83,18 +83,15 @@ impl Models {
         let model = printed_str(reply.model);
         let effort = reply.effort.map_or(NONE, printed_str);
         let agent = reply.agent.map_or(NONE, printed_str);
-        if let Some((_, group)) = self
-            .groups
-            .iter_mut()
-            .find(|((sc, m, e, a), _)| *sc == scope && m == model && e == effort && a == agent)
-        {
-            group.add(reply, weighted, price);
-        } else {
-            self.groups
-                .entry((scope, model.to_owned(), effort.to_owned(), agent.to_owned()))
-                .or_default()
-                .add(reply, weighted, price);
-        }
+        self.groups
+            .entry((
+                scope,
+                CompactId::from_str(model),
+                CompactId::from_str(effort),
+                CompactId::from_str(agent),
+            ))
+            .or_default()
+            .add(reply, weighted, price);
         self.add_by_branch_and_day(ts, reply, weighted, price);
         if let Some((_, _, folder)) = self.folders.last_mut() {
             folder.add(reply, weighted, price);
@@ -141,7 +138,7 @@ impl Models {
             .add(reply, weighted, price);
     }
 
-    fn local_date(&mut self, ts: Timestamp) -> Date {
+    pub(super) fn local_date(&mut self, ts: Timestamp) -> Date {
         let sec = ts.as_second();
         if let Some((start, end, date)) = self.day_cache
             && sec >= start
@@ -155,7 +152,15 @@ impl Models {
             zdt.start_of_day(),
             zdt.tomorrow().and_then(|n| n.start_of_day()),
         ) {
-            self.day_cache = Some((s.timestamp().as_second(), e.timestamp().as_second(), date));
+            let mut lo = s.timestamp().as_second();
+            let mut hi = e.timestamp().as_second();
+            if let Some(prev) = self.tz.preceding(ts).next() {
+                lo = lo.max(prev.timestamp().as_second());
+            }
+            if let Some(next) = self.tz.following(ts).next() {
+                hi = hi.min(next.timestamp().as_second());
+            }
+            self.day_cache = Some((lo, hi, date));
         }
         date
     }
@@ -348,7 +353,12 @@ impl Models {
             .iter()
             .map(|((scope, model, effort, agent), g)| {
                 (
-                    vec![json!(scope), json!(model), json!(effort), json!(agent)],
+                    vec![
+                        json!(scope),
+                        json!(model.as_str()),
+                        json!(effort.as_str()),
+                        json!(agent.as_str()),
+                    ],
                     g,
                 )
             });

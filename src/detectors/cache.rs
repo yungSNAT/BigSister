@@ -392,13 +392,15 @@ impl Detector for Cache {
             .map(CompactId::from_str);
         self.apply_reply(
             s,
-            r.in_window,
             &reply_id,
             &reply,
-            price,
-            uuid,
-            parent_uuid,
-            cache_bust::has_tool_load_call(r),
+            AppliedReplyMeta {
+                in_window: r.in_window,
+                price,
+                uuid,
+                parent_uuid,
+                has_tool_load: cache_bust::has_tool_load_call(r),
+            },
         );
     }
 
@@ -429,13 +431,15 @@ impl Detector for Cache {
         }
         self.apply_reply(
             s,
-            r.in_window,
             reply_id,
             &reply,
-            price,
-            d.uuid.clone(),
-            d.parent_uuid.clone(),
-            false,
+            AppliedReplyMeta {
+                in_window: r.in_window,
+                price,
+                uuid: d.uuid.clone(),
+                parent_uuid: d.parent_uuid.clone(),
+                has_tool_load: false,
+            },
         );
     }
 
@@ -591,24 +595,19 @@ impl Cache {
         }
     }
 
-    #[expect(clippy::too_many_arguments, reason = "shared decoded-reply path")]
     fn apply_reply(
         &mut self,
         s: &Session,
-        in_window: bool,
         reply_id: &CompactId,
         reply: &Reply<'_>,
-        price: Option<f64>,
-        uuid: Option<CompactId>,
-        parent_uuid: Option<CompactId>,
-        has_tool_load: bool,
+        meta: AppliedReplyMeta,
     ) {
         self.mark_readable(reply_id);
         let (cause, rebuilt) = self.cause(reply);
         let u = &reply.usage;
         self.busts.on_reply(ReplyCtx {
             scope: s.scope(),
-            in_window,
+            in_window: meta.in_window,
             model: reply.model,
             prev_model: self.previous.as_ref().map(|p| p.model.as_str()),
             gap: self
@@ -620,21 +619,21 @@ impl Cache {
             write: u.write,
             rebuilt,
             write_mult: u.multiplier,
-            price,
+            price: meta.price,
             fresh: self.fresh,
-            uuid,
-            parent_uuid,
-            has_tool_load,
+            uuid: meta.uuid,
+            parent_uuid: meta.parent_uuid,
+            has_tool_load: meta.has_tool_load,
         });
-        if in_window {
+        if meta.in_window {
             self.counted = true;
             self.without_split += u64::from(!u.split);
             let scope = s.scope();
             if cause == Cause::First {
-                self.add(scope, Cause::First, u.write, u, price);
+                self.add(scope, Cause::First, u.write, u, meta.price);
             } else {
-                self.add(scope, Cause::New, u.write - rebuilt, u, price);
-                self.add(scope, cause, rebuilt, u, price);
+                self.add(scope, Cause::New, u.write - rebuilt, u, meta.price);
+                self.add(scope, cause, rebuilt, u, meta.price);
                 self.idle |= cause == Cause::Idle && rebuilt > 0;
             }
         }
@@ -714,6 +713,14 @@ impl Cache {
             .or_default()
             .add(tokens, u.multiplier, price);
     }
+}
+
+struct AppliedReplyMeta {
+    in_window: bool,
+    price: Option<f64>,
+    uuid: Option<CompactId>,
+    parent_uuid: Option<CompactId>,
+    has_tool_load: bool,
 }
 
 #[cfg(test)]

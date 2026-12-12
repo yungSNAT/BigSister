@@ -30,6 +30,27 @@ impl PartialEq for CompactId {
 
 impl Eq for CompactId {}
 
+impl PartialEq<&str> for CompactId {
+    #[inline]
+    fn eq(&self, other: &&str) -> bool {
+        self.as_str() == *other
+    }
+}
+
+impl PartialOrd for CompactId {
+    #[inline]
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for CompactId {
+    #[inline]
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.as_str().cmp(other.as_str())
+    }
+}
+
 impl std::hash::Hash for CompactId {
     #[inline]
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {

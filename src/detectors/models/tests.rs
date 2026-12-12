@@ -24,6 +24,19 @@ fn days_list_latest_first_and_the_limit_keeps_the_latest() {
 }
 
 #[test]
+fn local_date_cache_respects_midnight_dst_fallback() {
+    let mut m = models();
+    m.tz = TimeZone::get("America/St_Johns").expect("tz");
+    let before = parse_ts("2010-11-07T02:30:00Z").expect("ts");
+    let after = parse_ts("2010-11-07T02:31:00Z").expect("ts");
+    assert_eq!(m.local_date(before), Date::constant(2010, 11, 7));
+    assert_eq!(m.local_date(after), Date::constant(2010, 11, 6));
+    assert_eq!(m.local_date(after), Date::constant(2010, 11, 6));
+    m.tz = TimeZone::UTC;
+    assert_eq!(m.local_date(Timestamp::MAX), Date::constant(9999, 12, 30));
+}
+
+#[test]
 fn a_branch_prints_as_its_slash_separated_names_or_other() {
     assert_eq!(printed_branch_str("ryan/fix-1.2"), "ryan/fix-1.2");
     for odd in ["a//b", "/a", "a b", "a/\u{1b}[31m", &"x".repeat(129)] {

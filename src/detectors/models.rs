@@ -134,7 +134,7 @@ pub struct Models {
     /// session id to mark.
     here: HashSet<String>,
     skipped_here: bool,
-    groups: BTreeMap<(&'static str, String, String, String), Group>,
+    groups: BTreeMap<(&'static str, CompactId, CompactId, CompactId), Group>,
     /// By Git branch, as the reply's record gives it.
     branches: BTreeMap<String, Group>,
     /// By the local day of the reply's time, or `None` when unreadable.

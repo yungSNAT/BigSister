@@ -51,6 +51,7 @@ struct Scanner<'a> {
     bytes: &'a [u8],
     pos: usize,
     depth: usize,
+    has_raw_value_key: bool,
 }
 
 impl<'a> Scanner<'a> {
@@ -60,6 +61,7 @@ impl<'a> Scanner<'a> {
             bytes: src.as_bytes(),
             pos: 0,
             depth: 0,
+            has_raw_value_key: false,
         }
     }
 
@@ -247,10 +249,7 @@ impl<'a> Scanner<'a> {
         }
         let s = &self.src[start..self.pos];
         if is_float || int_overflow || s.parse::<i64>().is_err() {
-            let f = s.parse::<f64>().map_err(|_| ())?;
-            if !f.is_finite() {
-                return Err(());
-            }
+            serde_json::from_str::<serde_json::Number>(s).map_err(|_| ())?;
         }
         Ok(OptU64::Other)
     }
@@ -317,6 +316,9 @@ impl<'a> Scanner<'a> {
         loop {
             self.skip_ws();
             let key = self.read_str()?;
+            if key.as_ref() == "$serde_json::private::RawValue" {
+                self.has_raw_value_key = true;
+            }
             self.skip_ws();
             self.expect(b':')?;
             if !on_field(key.as_ref(), self)? {
@@ -386,16 +388,13 @@ impl<'a> Scanner<'a> {
             return Ok(SlimCacheCreation::Invalid);
         }
         let (mut five, mut hour) = (OptU64::Missing, OptU64::Missing);
-        self.scan_object(|key, s| match key {
-            "ephemeral_5m_input_tokens" => {
-                five = s.read_opt_u64()?;
-                Ok(true)
+        self.scan_object(|key, s| {
+            match key {
+                "ephemeral_5m_input_tokens" => five = s.read_opt_u64()?,
+                "ephemeral_1h_input_tokens" => hour = s.read_opt_u64()?,
+                _ => return Ok(false),
             }
-            "ephemeral_1h_input_tokens" => {
-                hour = s.read_opt_u64()?;
-                Ok(true)
-            }
-            _ => Ok(false),
+            Ok(true)
         })?;
         Ok(SlimCacheCreation::Present { five, hour })
     }
@@ -407,60 +406,39 @@ impl<'a> Scanner<'a> {
             return Ok(None);
         }
         let mut u = SlimUsage::default();
-        self.scan_object(|key, s| match key {
-            "input_tokens" => {
-                u.input = s.read_opt_u64()?;
-                Ok(true)
+        self.scan_object(|key, s| {
+            match key {
+                "input_tokens" => u.input = s.read_opt_u64()?,
+                "output_tokens" => u.output = s.read_opt_u64()?,
+                "cache_read_input_tokens" => u.cache_read = s.read_opt_u64()?,
+                "cache_creation_input_tokens" => u.cache_write = s.read_opt_u64()?,
+                "cache_creation" => u.cache_creation = s.read_cache_creation()?,
+                _ => return Ok(false),
             }
-            "output_tokens" => {
-                u.output = s.read_opt_u64()?;
-                Ok(true)
-            }
-            "cache_read_input_tokens" => {
-                u.cache_read = s.read_opt_u64()?;
-                Ok(true)
-            }
-            "cache_creation_input_tokens" => {
-                u.cache_write = s.read_opt_u64()?;
-                Ok(true)
-            }
-            "cache_creation" => {
-                u.cache_creation = s.read_cache_creation()?;
-                Ok(true)
-            }
-            _ => Ok(false),
+            Ok(true)
         })?;
         Ok(Some(u))
     }
 
     fn read_message(&mut self, out: &mut SlimAssistant) -> Result<(), ()> {
         self.skip_ws();
-        if self.peek() != Some(b'{') {
-            self.skip_value()?;
-            out.message_is_object = false;
-            out.msg_id = None;
-            out.model = None;
-            out.usage = None;
-            return Ok(());
-        }
-        out.message_is_object = true;
         out.msg_id = None;
         out.model = None;
         out.usage = None;
-        self.scan_object(|key, s| match key {
-            "id" => {
-                out.msg_id = s.read_opt_id()?;
-                Ok(true)
+        if self.peek() != Some(b'{') {
+            self.skip_value()?;
+            out.message_is_object = false;
+            return Ok(());
+        }
+        out.message_is_object = true;
+        self.scan_object(|key, s| {
+            match key {
+                "id" => out.msg_id = s.read_opt_id()?,
+                "model" => out.model = s.read_opt_id()?,
+                "usage" => out.usage = s.read_usage()?,
+                _ => return Ok(false),
             }
-            "model" => {
-                out.model = s.read_opt_id()?;
-                Ok(true)
-            }
-            "usage" => {
-                out.usage = s.read_usage()?;
-                Ok(true)
-            }
-            _ => Ok(false),
+            Ok(true)
         })
     }
 
@@ -491,10 +469,15 @@ impl<'a> Scanner<'a> {
 
     fn finish(mut self) -> Result<(), ()> {
         self.skip_ws();
-        if self.pos == self.bytes.len() {
-            Ok(())
+        if self.pos != self.bytes.len() {
+            return Err(());
+        }
+        if self.has_raw_value_key {
+            serde_json::from_str::<serde_json::Value>(self.src)
+                .map(|_| ())
+                .map_err(|_| ())
         } else {
-            Err(())
+            Ok(())
         }
     }
 }
