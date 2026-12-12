@@ -18,6 +18,7 @@ plus `SHA256SUMS`, SPDX SBOMs and signed build provenance. To build instead, use
 - [Install](https://github.com/yungSNAT/BigSister#install): release executables, the verifying installer and building from source.
 - [Use](https://github.com/yungSNAT/BigSister#use): each subcommand and the measures it reports.
 - [Antigravity tool errors](https://github.com/yungSNAT/BigSister#how-do-i-check-antigravity-tool-errors) covers desktop and CLI reports.
+- [Antigravity token totals](https://github.com/yungSNAT/BigSister#where-are-the-antigravity-token-totals) explains the source totals and the limits of the comparison table.
 - [Privacy](https://github.com/yungSNAT/BigSister#privacy): what the output holds and the one optional network request.
 - [Limits](https://github.com/yungSNAT/BigSister#limits): transcript formats it reads and what it does not measure.
 

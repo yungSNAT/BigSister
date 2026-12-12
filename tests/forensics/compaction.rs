@@ -158,22 +158,31 @@ fn codex_compaction_lines() -> Vec<String> {
 fn spaced_assistant_reply_measures_compaction_without_a_tool_call() {
     let dir = super::temp_dir("ct", "spaced-reply");
     let ts = "2026-11-08T01:00:00Z";
-    let lines = [
-        boundary(ts, "auto", 10_000, None),
-        reply(ts, "post", "claude-opus-5-5", 100, 0, 0, json!([])).replacen(
-            r#""type":"assistant""#,
-            "\"type\" :\t\"assistant\"",
-            1,
-        ),
-    ];
-    super::write_jsonl(&dir, "proj/session.jsonl", &lines);
-    let doc = super::run_json(
-        "rereads",
-        &["--agent", "claude", "--claude-root", dir.to_str().unwrap()],
-    );
-    let summary = &doc["detectors"]["rereads"]["summary"];
-    assert_eq!(summary["compactions_measured"], 1);
-    assert_eq!(summary["extreme_loss_compactions"], 1);
+    for field in [
+        r#""type":"assistant""#,
+        r#""type": "assistant""#,
+        "\"type\" :\t\"assistant\"",
+    ] {
+        let lines = [
+            boundary(ts, "auto", 10_000, None),
+            json!({"type":"user", "timestamp":ts,
+                   "message":{"role":"assistant", "usage":{"input_tokens":9000}}})
+            .to_string(),
+            reply(ts, "post", "claude-opus-5-5", 100, 0, 0, json!([])).replacen(
+                r#""type":"assistant""#,
+                field,
+                1,
+            ),
+        ];
+        super::write_jsonl(&dir, "proj/session.jsonl", &lines);
+        let doc = super::run_json(
+            "rereads",
+            &["--agent", "claude", "--claude-root", dir.to_str().unwrap()],
+        );
+        let summary = &doc["detectors"]["rereads"]["summary"];
+        assert_eq!(summary["compactions_measured"], 1, "{field}");
+        assert_eq!(summary["extreme_loss_compactions"], 1, "{field}");
+    }
 }
 
 #[test]
