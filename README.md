@@ -16,13 +16,15 @@
 
 </div>
 
-`bigsister` is a free command-line tool that shows developers where a coding agent's tokens and checks go, from the transcripts the agent already saves. It reads the transcripts that Claude Code, Codex, [pi](https://github.com/earendil-works/pi), [OpenCode](https://github.com/anomalyco/opencode), [Gemini CLI](https://github.com/google-gemini/gemini-cli), [Qwen Code](https://github.com/QwenLM/qwen-code), Antigravity and [Cline](https://github.com/cline/cline) save on your machine and reports where they are wasted, from context loaded before the first reply to slow hooks; the table under [Use](#use) lists each measure. For any other agent that records OpenTelemetry GenAI spans, it reads the OTLP/JSON trace files in a folder you name (`--otlp-root`) for cost by model and tool errors.
+BigSister is a free command-line tool for finding repeated work and token costs in coding agent transcripts. Run `bigsister all` to see which commands ran again, which files the agent reread and where it spent tokens.
+
+It reads the transcripts that Claude Code, Codex, [pi](https://github.com/earendil-works/pi), [OpenCode](https://github.com/anomalyco/opencode), [Gemini CLI](https://github.com/google-gemini/gemini-cli), [Qwen Code](https://github.com/QwenLM/qwen-code), Antigravity (desktop and CLI), [Cline](https://github.com/cline/cline), Cursor and GitHub Copilot save on your machine. The [report guide](#use) lists which sources support each measure, from context loaded before the first reply to slow hooks. For any other agent that records OpenTelemetry GenAI spans, it reads the OTLP/JSON trace files in a folder you name (`--otlp-root`) for cost by model and tool errors.
 
 It prints names, paths, counts, sizes and times, as listed under [Privacy](#privacy). It never prints message text, tool inputs or tool outputs, and it makes no network call unless you pass `--prices-update`.
 
 ## Install
 
-Each [release](https://github.com/yungSNAT/BigSister/releases) carries 6 prebuilt executables for Linux (`x86_64` and `aarch64`, statically linked with musl), macOS (`x86_64` and `aarch64`) and Windows (`x86_64` and `aarch64`), with a `SHA256SUMS` file, SPDX SBOMs and signed build provenance.
+[BigSister v0.6.1](https://github.com/yungSNAT/BigSister/releases/tag/v0.6.1) ships 6 prebuilt executables for Linux (`x86_64` and `aarch64`, statically linked with musl), macOS (`x86_64` and `aarch64`) and Windows (`x86_64` and `aarch64`), with a `SHA256SUMS` file, SPDX SBOMs and signed build provenance.
 
 BigSister was called ShaphansAudit at v0.1.0 (executable `shaphan`, repository `yungSNAT/ShaphansAudit`); [RELEASE_NOTES.md](RELEASE_NOTES.md) lists what changed in v0.2.0 for an existing v0.1.0 install.
 
@@ -30,21 +32,21 @@ With the [GitHub CLI](https://cli.github.com/) installed, the installer from [re
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/ryanduguid/release-policy/ffbeffd5ff595b9b2fcaa885395ffb21108aaa2b/scripts/install.sh |
-  sh -s -- --modify-path yungSNAT/BigSister v0.6.0
+  sh -s -- --modify-path yungSNAT/BigSister v0.6.1
 ```
 
 On Windows, in PowerShell:
 
 ```powershell
 $url = 'https://raw.githubusercontent.com/ryanduguid/release-policy/ffbeffd5ff595b9b2fcaa885395ffb21108aaa2b/scripts/install.ps1'
-& ([scriptblock]::Create((Invoke-RestMethod $url))) yungSNAT/BigSister v0.6.0 -ModifyPath
+& ([scriptblock]::Create((Invoke-RestMethod $url))) yungSNAT/BigSister v0.6.1 -ModifyPath
 ```
 
-Without the GitHub CLI, check the checksum yourself. On Linux and macOS, this downloads v0.6.0 (swap `x86_64-unknown-linux-musl` for `aarch64-unknown-linux-musl`, `x86_64-apple-darwin` or `aarch64-apple-darwin` as needed, and use `shasum -a 256 --check` on macOS), stops if the file does not match `SHA256SUMS`, and installs to `~/.local/bin`, which must be on your `PATH`:
+Without the GitHub CLI, check the checksum yourself. The commands below download v0.6.1 for Linux x86_64, stop if the checksum differs and install to `~/.local/bin`. Include that directory in your `PATH`. For other targets, replace `x86_64-unknown-linux-musl` with `aarch64-unknown-linux-musl`, `x86_64-apple-darwin` or `aarch64-apple-darwin`. On macOS use `shasum -a 256 --check`.
 
 ```bash
-base=https://github.com/yungSNAT/BigSister/releases/download/v0.6.0
-asset=bigsister-0.6.0-x86_64-unknown-linux-musl.tar.gz
+base=https://github.com/yungSNAT/BigSister/releases/download/v0.6.1
+asset=bigsister-0.6.1-x86_64-unknown-linux-musl.tar.gz
 curl -fsSLO "$base/$asset" && curl -fsSLO "$base/SHA256SUMS" &&
   awk -v f="$asset" '$2 == f' SHA256SUMS | sha256sum --check &&
   mkdir -p ~/.local/bin && tar -xzf "$asset" -C ~/.local/bin bigsister &&
@@ -54,8 +56,8 @@ curl -fsSLO "$base/$asset" && curl -fsSLO "$base/SHA256SUMS" &&
 On Windows, in PowerShell (swap `x86_64-pc-windows-msvc` for `aarch64-pc-windows-msvc` on arm64):
 
 ```powershell
-$base = 'https://github.com/yungSNAT/BigSister/releases/download/v0.6.0'
-$asset = 'bigsister-0.6.0-x86_64-pc-windows-msvc.zip'
+$base = 'https://github.com/yungSNAT/BigSister/releases/download/v0.6.1'
+$asset = 'bigsister-0.6.1-x86_64-pc-windows-msvc.zip'
 Invoke-WebRequest "$base/$asset" -OutFile $asset
 Invoke-WebRequest "$base/SHA256SUMS" -OutFile SHA256SUMS
 $sum = (Select-String -Path SHA256SUMS -SimpleMatch $asset).Line.Split(' ')[0]
@@ -64,7 +66,7 @@ Expand-Archive $asset "$env:LOCALAPPDATA\Programs\bigsister" -Force
 & "$env:LOCALAPPDATA\Programs\bigsister\bigsister.exe" --version
 ```
 
-A matching checksum shows the download is intact, not who built it. To check that too, run `gh attestation verify <file> --repo yungSNAT/BigSister --signer-workflow ryanduguid/release-policy/.github/workflows/release-binary.yml --source-ref refs/tags/v0.6.0` with the [GitHub CLI](https://cli.github.com/) (for v0.1.0, use `--repo yungSNAT/ShaphansAudit --source-ref refs/tags/v0.1.0`); [Verify a release](https://github.com/ryanduguid/release-policy/blob/main/docs/verify-a-release.md) explains what it proves.
+A matching checksum verifies the download's integrity. To check who built it, run `gh attestation verify <file> --repo yungSNAT/BigSister --signer-workflow ryanduguid/release-policy/.github/workflows/release-binary.yml --source-ref refs/tags/v0.6.1` with the [GitHub CLI](https://cli.github.com/) (for v0.1.0, use `--repo yungSNAT/ShaphansAudit --source-ref refs/tags/v0.1.0`); [Verify a release](https://github.com/ryanduguid/release-policy/blob/main/docs/verify-a-release.md) explains what it proves.
 
 ### From source
 
@@ -88,7 +90,11 @@ cargo install --locked --path .
 bigsister all
 ```
 
-This reads the last 7 days of `~/.claude/projects`, `~/.codex/sessions`, `~/.codex/archived_sessions`, `~/.pi/agent/sessions`, `~/.local/share/opencode`, `~/.gemini/tmp`, `~/.qwen/projects`, `~/.gemini/antigravity/brain`, `~/.cline/data/sessions`, `~/.cline/data/tasks` and VS Code's `saoudrizwan.claude-dev/tasks` folder and prints one section per detector. If none of them exists, it exits 1, names each missing folder (except `~/.codex/archived_sessions`, and only `~/.cline/data/sessions` for Cline when none of its folders exists), and suggests the sample below. If the folders exist but no record in them falls in the window, it prints `Nothing scanned` above the sections, whose zeros then mean no records rather than no waste, and exits 0; `--json` gives `records_scanned: false` and each root's `files_with_records`. Run one detector by name, for example `bigsister hooks --since 24h`. With the v0.1.0 release, run `shaphan` instead; it predates `context`, `tools`, `cache`, `models`, `ranked`, `diff`, `--sample` and the pi, OpenCode, Gemini CLI and Qwen Code readers.
+By default, `bigsister all` scans the last 7 days of local transcripts. The [options table](#options) lists the folders for each source. To run one detector over a shorter period, try `bigsister hooks --since 24h`.
+
+If BigSister finds no transcript folders, it exits with code 1 and suggests the sample below. If the folders exist but contain no records in the time window, BigSister prints `Nothing scanned` and exits with code 0. In that case the zeros mean there was no data to check. In JSON, look for `records_scanned: false` and each root's `files_with_records` count.
+
+For v0.1.0, run `shaphan`. That release predates `context`, `tools`, `cache`, `models`, `ranked`, `diff`, `--sample` and the pi, OpenCode, Gemini CLI and Qwen Code readers.
 
 To see a full report before you have transcripts of your own, run it on the sample transcripts built into `bigsister`:
 
@@ -104,7 +110,7 @@ From a clone, this runs it on the synthetic test transcripts:
 bigsister all --since 2026-11-01 --claude-root tests/fixtures/claude --codex-root tests/fixtures/codex
 ```
 
-Part of its output on a machine without `rtk`, with the `startup`, `context`, `schemas`, `polls` and `rereads` sections left out (hook labels name only programs found on your machine):
+This excerpt from a v0.6.0 build omits the `startup`, `context`, `schemas`, `polls` and `rereads` sections. The machine had no `rtk`. Hook labels depend on which programs BigSister finds.
 
 ```text
 bigsister 0.6.0: records since 2026-11-01 00:00 +11:00
@@ -152,30 +158,41 @@ bigsister context --sample
 | `startup` | Claude | Characters loaded before the first non-synthetic reply of each main session, by source: instruction files, hook output, listings, tool schemas and MCP instructions; also the input tokens recorded for that first reply |
 | `context` | Claude | Each request Claude Code's request log records, rebuilt: its input's characters by part (system prompt, built-in tools, MCP tools, system messages, reminders, tool results, tool calls, thinking, text, other blocks) and by MCP server, its recorded input tokens split across the parts by their share, and the largest requests; a request naming a message its transcript does not hold counts as partly rebuilt, in no table |
 | `schemas` | Claude | Per tool or MCP server: sessions that loaded its schema, sessions that called it, and the characters loaded in sessions that never called it; the same for each skill listed against the skills used |
-| `pipes` | Claude, Codex, pi, OpenCode, Gemini, Qwen, Antigravity (desktop), Cline | Known test, build and lint runners (see [DESIGN](docs/DESIGN.md)) piped into `tail`, `head` or another filter such as `grep` without `pipefail` or `PIPESTATUS`, and how many printed a failure whilst the call reported success; commands ending `\|\| true` or similar (clean-ups and searches aside) and how many still printed an error; and, in Claude Code sessions only, failed commands showing an error line that the session neither ran again exactly nor mentioned; in total and by agent |
-| `polls` | Claude, Codex, pi, OpenCode, Gemini, Qwen, Antigravity (desktop), Cline | Commands repeated within a session, exactly but for `sleep` and `timeout` durations, split into polls (no file edit since the last run) and reruns after an edit, the polls of a command whose previous run's result was an error, the characters polls returned, each verb class's total command result characters and identical commands re-run within 2 turns of a truncated or stashed output |
+| `pipes` | Claude, Codex, pi, OpenCode, Gemini, Qwen, Antigravity (desktop and CLI), Cline | Known test, build and lint runners (see [DESIGN](docs/DESIGN.md)) piped into `tail`, `head` or another filter such as `grep` without `pipefail` or `PIPESTATUS`, and how many printed a failure whilst the call reported success; commands ending `\|\| true` or similar (clean-ups and searches aside) and how many still printed an error; and, in Claude Code sessions only, failed commands showing an error line that the session neither ran again exactly nor mentioned; in total and by agent |
+| `polls` | Claude, Codex, pi, OpenCode, Gemini, Qwen, Antigravity (desktop and CLI), Cline | Commands repeated within a session, exactly but for `sleep` and `timeout` durations, split into polls (no file edit since the last run) and reruns after an edit, the polls of a command whose previous run's result was an error, the characters polls returned, each verb class's total command result characters and identical commands re-run within 2 turns of a truncated or stashed output |
 | `rereads` | Claude, Codex, pi, OpenCode, Qwen | Files read again after a context compaction that had been read before it, and the characters those re-reads returned; files read again with no change seen (the same path and range, with no edit, writing shell command or other tool call that may write between; changes by the user or a background process are not seen); also compactions by recorded trigger (auto or manual) and compaction health: post/pre retention ratio (flagging > 95% drops), thrashing (< 10% saved across 2+ consecutive passes) and post-compaction file-churn/revert loops |
-| `tools` | Claude, pi, OpenCode, Gemini, Qwen, Antigravity (desktop), Cline, OTLP | Per tool: calls, the characters their results returned, errors, and image and document blocks; also runs of 3 or more errors in a row (cascades) and calls repeated with the same input after erring twice (retry churn) |
+| `tools` | Claude, pi, OpenCode, Gemini, Qwen, Antigravity (desktop and CLI), Cline, Cursor, GitHub Copilot, OTLP | Per tool: calls, the characters their results returned, errors, and image and document blocks; also runs of 3 or more errors in a row (cascades) and calls repeated with the same input after erring twice (retry churn) |
 | `cache` | Claude | Cache write tokens split into new context and context cached again (rebuilt) after an idle gap, a model switch or otherwise, plus sub-TTL (< 5 minute) cache busts classified by cause with raw token share vs cache-weighted USD share divergence |
 | `models` | Claude, OTLP | Input-side cost by scope, model, reasoning effort and subagent type, and how many subagent sessions ran on their parent session's top-priced model |
 | `hooks` | Claude | Hook runs, cancellations, timeouts and durations, by event, matcher and hook |
 | `permissions` | Claude | The permission decisions Claude Code 2.1.299 and later records on tool results: allowed and blocked, each by one cause (you, answering a prompt; a hook; the safety check; auto mode; a permission rule; the permission mode), by the recorded fields, by tool, and auto mode's blocks by category; tool results with no decision recorded are counted apart |
-| `diff` | Claude, Codex, pi, OpenCode, Gemini, Qwen, Antigravity (desktop), Cline | Side-by-side comparison (`bigsister diff <before> <after>`) of turns, tokens, cache hit %, cost, sub-TTL cache busts, compactions and waste across 2 session folders or `START..END` time windows |
+| `diff` | Claude, Codex, pi, OpenCode, Gemini, Qwen, Antigravity (desktop and CLI), Cline | Side-by-side comparison (`bigsister diff <before> <after>`) of turns, tokens, cache hit %, cost, sub-TTL cache busts, compactions and waste across 2 session folders or `START..END` time windows |
 
-Antigravity ingestion reads desktop transcripts under `~/.gemini/antigravity/brain` only; Antigravity CLI sessions and dollar pricing are excluded, and unavailable metrics render as `-`.
+### How do I check Antigravity tool errors?
+
+Run `bigsister tools --agent antigravity` to see desktop and CLI results separately. Choose `--agent antigravity-desktop` or `--agent antigravity-cli` to read just one source. Add `--json` for counts by source and tool.
+
+BigSister pairs calls with results in transcript order when their counts match. It reports calls, errors and result sizes. It does not report tool durations or count `CHECKPOINT` events as context compactions.
+
+### Options
 
 | Option | Default | Meaning |
 |---|---|---|
 | `--since` | `7d` | Start of the window: `Nd`, `Nh`, a date (local midnight) or an RFC 3339 time |
 | `--sample` | off | Read the sample transcripts built into `bigsister` instead of your folders, from 2026-11-01; not with `--since` or a folder option |
-| `--agent` | `all` | `claude`, `codex`, `pi`, `opencode`, `gemini`, `qwen`, `antigravity`, `cline`, `otlp` or `all` |
+| `--agent` | `all` | `claude`, `codex`, `pi`, `opencode`, `gemini`, `qwen`, `antigravity`, `antigravity-desktop`, `antigravity-cli`, `cline`, `cursor`, `copilot-cli`, `copilot-vscode`, `copilot-app`, `otlp` or `all` |
 | `--claude-root DIR` | `~/.claude/projects` | Claude Code transcript folder; give it once for each folder to read, such as each account's config folder |
 | `--codex-root DIR` | `~/.codex/sessions` and `~/.codex/archived_sessions` | Codex transcript folder; a given folder replaces both |
 | `--pi-root DIR` | `~/.pi/agent/sessions` | pi session folder |
 | `--opencode-root DIR` | `~/.local/share/opencode` | OpenCode data folder, holding `opencode.db` |
 | `--gemini-root DIR` | `~/.gemini/tmp` | Gemini CLI session folder |
 | `--qwen-root DIR` | `~/.qwen/projects` | Qwen Code session folder |
-| `--antigravity-root DIR` | `~/.gemini/antigravity/brain` | Antigravity conversation folder |
+| `--antigravity-root DIR` | `~/.gemini/antigravity/brain` | Antigravity desktop conversations |
+| `--antigravity-cli-root DIR` | `~/.gemini/antigravity-cli/brain` | Antigravity CLI conversations |
+| `--cursor-root DIR` | `~/.cursor/projects` | Cursor project transcripts |
+| `--copilot-cli-root DIR` | `~/.copilot/session-state` | GitHub Copilot CLI sessions |
+| `--copilot-vscode-root DIR` | `~/.config/Code/User/workspaceStorage` | GitHub Copilot sessions in VS Code |
+| `--copilot-app-root DIR` | `~/.copilot/app` | GitHub Copilot App sessions |
 | `--cline-root DIR` | `~/.cline/data/sessions`, `~/.cline/data/tasks` and VS Code `saoudrizwan.claude-dev/tasks` | Cline transcript folder; a given folder replaces the defaults |
 | `--otlp-root DIR` | none | Folder of OTLP/JSON trace files holding GenAI spans (`*.json`, `*.jsonl`, `*.jsonl.zst`), as a collector's file exporter writes them; read only when given |
 | `--json` | off | Print one JSON object with `schema_version` 2 |
@@ -225,8 +242,8 @@ On a runner where a coding agent has worked, these steps put the report in the j
 ```yaml
       - name: Install bigsister
         run: |
-          base=https://github.com/yungSNAT/BigSister/releases/download/v0.6.0
-          asset=bigsister-0.6.0-x86_64-unknown-linux-musl.tar.gz
+          base=https://github.com/yungSNAT/BigSister/releases/download/v0.6.1
+          asset=bigsister-0.6.1-x86_64-unknown-linux-musl.tar.gz
           curl -fsSLO "$base/$asset" && curl -fsSLO "$base/SHA256SUMS"
           awk -v f="$asset" '$2 == f' SHA256SUMS | sha256sum --check
           mkdir -p ~/.local/bin && tar -xzf "$asset" -C ~/.local/bin bigsister
@@ -267,7 +284,7 @@ The tests run on synthetic fixtures. They plant sentinel strings in message text
 
 ## Limits
 
-Claude Code's, Codex's, Gemini CLI's and Qwen Code's transcript formats are undocumented and change between releases; Gemini CLI's and Qwen Code's are read as versions 0.69.0 and 0.28.0 wrote them on 19 November 2026, and Gemini CLI's older `.json` sessions are not read. Codex `/side` conversations are ephemeral forks that Codex does not write to rollout JSONL files, so `bigsister` cannot reconstruct them from saved transcripts (and does not scrape undocumented internal SQLite logs); when OTLP export is enabled, `--otlp-root` ingests exported spans without claiming complete `/side` attribution. Antigravity's desktop transcripts are read as written up to 26 November 2026 (its command-line tool is not read). OTLP spans follow the GenAI semantic conventions as at November 2026, which are still in development; spans carry no message text or tool input, so OTLP files feed only `models` and `tools`, with no result sizes, cascades or retry churn, and unreported cache counts are priced as uncached input. `bigsister` skips lines it cannot parse and reports how many it skipped, along with Codex commands whose results it could not pair (`codex_commands_not_paired`). [docs/DESIGN.md](docs/DESIGN.md#inputs) defines how each format is read, paired and deduplicated, and how each measure is taken.
+Claude Code's, Codex's, Gemini CLI's and Qwen Code's transcript formats are undocumented and change between releases; Gemini CLI's and Qwen Code's are read as versions 0.69.0 and 0.28.0 wrote them on 19 November 2026, and Gemini CLI's older `.json` sessions are not read. Codex `/side` conversations are ephemeral forks that Codex does not write to rollout JSONL files, so `bigsister` cannot reconstruct them from saved transcripts (and does not scrape undocumented internal SQLite logs); when OTLP export is enabled, `--otlp-root` ingests exported spans without claiming complete `/side` attribution. The Antigravity reader looks for `transcript_full.jsonl` in each conversation's `.system_generated/logs` folder and falls back to `transcript.jsonl`. The format is undocumented. OTLP spans follow the GenAI semantic conventions as at November 2026, which are still in development; spans carry no message text or tool input, so OTLP files feed only `models` and `tools`, with no result sizes, cascades or retry churn, and unreported cache counts are priced as uncached input. `bigsister` skips lines it cannot parse and reports how many it skipped, along with Codex commands whose results it could not pair (`codex_commands_not_paired`). [docs/DESIGN.md](docs/DESIGN.md#inputs) defines how each format is read, paired and deduplicated, and how each measure is taken.
 
 For full usage and cost totals, use a dedicated usage counter. Comparable third-party tools and [Claude Code](https://github.com/anthropics/claude-code) 2.1.323 `/usage` report priced setup waste, cache rehydration, unused tool schemas and skills, lower-cost model suggestions or hook failures and blocks, and comparable tools export records as JSON or CSV. None documented reporting test failures hidden by a pipe, polls split from reruns after an edit, re-reads after a compaction or per-hook duration percentiles from saved transcripts without telemetry. Claude Code's `/usage`, [`/doctor`](https://code.claude.com/docs/en/skills), [`/skill-doctor`](https://code.claude.com/docs/en/commands) and Codex's `/status` are built in, where `bigsister` needs an install; `bigsister` reads past transcripts across all 8 supported agents in one report without a model. Claude Code's [OpenTelemetry](https://code.claude.com/docs/en/monitoring-usage) event `claude_code.hook_execution_complete` and span `claude_code.hook` (the span only under detailed beta tracing) give each hook event's cancelled hooks and the duration of all its matching hooks together, for sessions run with telemetry on; `bigsister`'s `hooks` section adds timeouts and each hook's median, 90th percentile and maximum, from transcripts already saved.
 
