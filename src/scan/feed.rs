@@ -8,8 +8,9 @@ use jiff::Timestamp;
 use serde_json::Value;
 
 use super::files::Lines;
-use super::prep::{Prep, PrepareOpts, PreparedEvent};
-use super::{Agent, Detector, Prefilter, Record, RootStats, Session};
+use super::prep::{ParsedRecord, Prep, PrepareOpts, PreparedEvent};
+use super::prune::{CompactId, SlimAssistant, SlimRecord};
+use super::{Agent, Detector, LineHints, Prefilter, Record, RootStats, Session};
 use crate::detectors::codex_usage::TimestampProvenance;
 use crate::gemini::Rewrite;
 use crate::prices::Prices;
@@ -28,40 +29,37 @@ pub(super) struct Window<'a> {
 /// id of each Claude Code reply. Gemini CLI, Qwen Code and OpenCode sessions do not copy
 /// records across files and use per-session short IDs such as `g-0`, so they are not
 /// stored or checked here.
-///
-/// shortcut: every uuid and message id of the scan is held as a string, about 100 bytes
-/// each (a million uuids added 96 MB of peak memory, 14 November 2026). Holding a uuid as
-/// the 128-bit number it spells would cut that to about a quarter.
 #[derive(Default)]
 pub(super) struct Earlier {
     /// Claude Code's, all together: a resumed session does not name the file it copies.
-    claude: HashSet<String>,
+    claude: HashSet<CompactId>,
     /// Claude Code's reply message ids: a reply's block can be written again in another
     /// file under a new uuid.
-    replies: HashSet<String>,
+    replies: HashSet<CompactId>,
     /// pi's, by session file name: a fork's header names the file it copies, whose own
     /// uuids include those it copied in turn.
-    pi: HashMap<String, HashSet<String>>,
+    pi: HashMap<String, HashSet<CompactId>>,
 }
 
 impl Earlier {
-    /// Holds the `uuids` and reply message ids `replies` of `agent`'s file `path`, once it
-    /// is read.
-    pub(super) fn add(
+    /// Holds the `uuids` and reply message ids `replies` of `agent`'s file `path`, draining
+    /// the caller's scratch sets so their backing allocations can be reused.
+    pub(super) fn extend_drain(
         &mut self,
         agent: Agent,
         path: &Path,
-        uuids: HashSet<String>,
-        replies: HashSet<String>,
+        uuids: &mut HashSet<CompactId>,
+        replies: &mut HashSet<CompactId>,
     ) {
         match agent {
             Agent::Claude => {
-                self.claude.extend(uuids);
-                self.replies.extend(replies);
+                self.claude.extend(uuids.drain());
+                self.replies.extend(replies.drain());
             }
             Agent::Pi => {
                 let name = path.file_name().unwrap_or_default().to_string_lossy();
-                self.pi.insert(name.into_owned(), uuids);
+                self.pi.insert(name.into_owned(), std::mem::take(uuids));
+                replies.clear();
             }
             Agent::Codex
             | Agent::OpenCode
@@ -74,8 +72,23 @@ impl Earlier {
             | Agent::CopilotCli
             | Agent::CopilotVscode
             | Agent::CopilotApp
-            | Agent::Otlp => {}
+            | Agent::Otlp => {
+                uuids.clear();
+                replies.clear();
+            }
         }
+    }
+
+    /// Holds the `uuids` and reply message ids `replies` of `agent`'s file `path`, once it
+    /// is read.
+    pub(super) fn add(
+        &mut self,
+        agent: Agent,
+        path: &Path,
+        mut uuids: HashSet<CompactId>,
+        mut replies: HashSet<CompactId>,
+    ) {
+        self.extend_drain(agent, path, &mut uuids, &mut replies);
     }
 }
 
@@ -116,15 +129,13 @@ pub(super) fn scan_file(
     for &i in active {
         dets[i].begin(&session);
     }
-    let opts = PrepareOpts {
+    let opts = PrepareOpts::simple(
         agent,
-        root: Path::new(""),
-        prefilters: prefilters.as_deref(),
-        prices: window.prices,
-        max_events: usize::MAX,
-        max_raw_bytes: usize::MAX,
-        antigravity_hierarchy: None,
-    };
+        prefilters.as_deref(),
+        window.prices,
+        usize::MAX,
+        usize::MAX,
+    );
     let mut prep = Prep::new(session, &opts, rewrite);
     let mut feed = Feed::new(session, window, earlier, dets, active, st);
     prep.drain_into(&first, &mut feed);
@@ -198,9 +209,9 @@ pub(super) struct Feed<'a, 'b> {
     /// The model the latest Codex `turn_context` names, if any.
     codex_model: Option<String>,
     /// The `uuid` of each Claude record parsed so far in the file.
-    uuids: HashSet<String>,
+    uuids: HashSet<CompactId>,
     /// The message id of each Claude Code reply parsed so far in the file.
-    replies: HashSet<String>,
+    replies: HashSet<CompactId>,
     earlier: &'a Earlier,
     /// A pi session's parent file name, when its header named one.
     pi_parent: Option<String>,
@@ -209,17 +220,24 @@ pub(super) struct Feed<'a, 'b> {
     dets: &'a mut [&'b mut (dyn Detector + 'static)],
     active: &'a [usize],
     wanting_buf: Vec<usize>,
+    skip_api_request_detectors: bool,
     pub(super) st: &'a mut RootStats,
 }
 
 impl<'a, 'b> Feed<'a, 'b> {
-    pub(super) fn new(
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "reuses feed scratch sets across files"
+    )]
+    pub(super) fn with_scratch(
         session: Session,
         window: &Window<'a>,
         earlier: &'a Earlier,
         dets: &'a mut [&'b mut (dyn Detector + 'static)],
         active: &'a [usize],
         st: &'a mut RootStats,
+        uuids: HashSet<CompactId>,
+        replies: HashSet<CompactId>,
     ) -> Self {
         Feed {
             session,
@@ -229,16 +247,41 @@ impl<'a, 'b> Feed<'a, 'b> {
             last_time: None,
             saw_record: false,
             codex_model: None,
-            uuids: HashSet::new(),
-            replies: HashSet::new(),
+            uuids,
+            replies,
             earlier,
             pi_parent: None,
             replaying: false,
             dets,
             active,
             wanting_buf: Vec::with_capacity(active.len()),
+            skip_api_request_detectors: false,
             st,
         }
+    }
+
+    pub(super) fn new(
+        session: Session,
+        window: &Window<'a>,
+        earlier: &'a Earlier,
+        dets: &'a mut [&'b mut (dyn Detector + 'static)],
+        active: &'a [usize],
+        st: &'a mut RootStats,
+    ) -> Self {
+        Self::with_scratch(
+            session,
+            window,
+            earlier,
+            dets,
+            active,
+            st,
+            HashSet::new(),
+            HashSet::new(),
+        )
+    }
+
+    pub(super) fn set_skip_api_request_detectors(&mut self, skip: bool) {
+        self.skip_api_request_detectors = skip;
     }
 
     /// Notes the time of the latest record read.
@@ -258,7 +301,12 @@ impl<'a, 'b> Feed<'a, 'b> {
         after_since && before_until
     }
 
-    pub(super) fn apply_event(&mut self, event: &PreparedEvent, raw_buf: &str) {
+    pub(super) fn apply_event(
+        &mut self,
+        event: &PreparedEvent,
+        raw_buf: &str,
+        slim_buf: &[SlimAssistant],
+    ) {
         match event {
             PreparedEvent::PiParent(parent) => self.pi_parent = parent.clone(),
             PreparedEvent::Branch(path) => {
@@ -267,33 +315,43 @@ impl<'a, 'b> Feed<'a, 'b> {
                 }
                 self.replaying = true;
                 for ev in path {
-                    self.apply_event(ev, raw_buf);
+                    self.apply_event(ev, raw_buf, slim_buf);
                 }
                 self.replaying = false;
             }
             PreparedEvent::Timestamp(t) => self.at(*t),
+            PreparedEvent::SlimUser { uuid, timestamp } => {
+                if let Some(id) = uuid
+                    && !self.uuids.insert(id.clone())
+                {
+                    return;
+                }
+                if let Some(t) = *timestamp {
+                    self.at(t);
+                }
+            }
             PreparedEvent::Candidate(c) => {
                 let raw = &raw_buf[c.raw.clone()];
-                self.fill_wanting(raw, c.blob, c.exact_mask, c.check_mask);
+                self.fill_wanting(raw, c.hints, c.blob, c.exact_mask, c.check_mask);
                 if c.blob && self.wanting_buf.is_empty() {
                     return;
                 }
                 if c.codex_model
-                    && let Some(value) = c.parsed.as_ref()
+                    && let Some(ParsedRecord::Value(value)) = c.parsed.as_ref()
                 {
                     self.codex_model(value);
                 }
                 if self.wanting_buf.is_empty() && c.reply.is_none() {
-                    if let Some(t) = raw_timestamp(raw) {
+                    if let Some(t) = c.raw_ts.or_else(|| raw_timestamp(raw)) {
                         self.at(t);
                     }
                     return;
                 }
-                let Some(value) = c.parsed.as_ref() else {
-                    self.st.bad_lines += 1;
-                    return;
-                };
-                self.dispatch_value(value, c.reply);
+                match c.parsed.as_ref() {
+                    Some(ParsedRecord::Value(value)) => self.dispatch_value(value, c.reply),
+                    Some(ParsedRecord::Slim(idx)) => self.dispatch_slim(&slim_buf[*idx], c.reply),
+                    None => self.st.bad_lines += 1,
+                }
             }
         }
     }
@@ -318,15 +376,60 @@ impl<'a, 'b> Feed<'a, 'b> {
         }
         let rec = Record { value, in_window };
         for &i in &self.wanting_buf {
+            if self.skip_api_request_detectors && self.dets[i].needs_api_request() {
+                continue;
+            }
             self.dets[i].record(&self.session, &rec);
         }
+    }
+
+    fn dispatch_slim(&mut self, slim: &SlimAssistant, reply: Option<Option<f64>>) {
+        let Some(copied) = self.copied_slim(slim) else {
+            return;
+        };
+        if let Some(t) = slim.timestamp {
+            self.at(t);
+        }
+        let in_window = !copied && self.in_window();
+        if let Some(price) = reply
+            && !copied
+        {
+            self.read_by(price, in_window);
+        }
+        let rec = SlimRecord {
+            data: slim,
+            in_window,
+        };
+        for &i in &self.wanting_buf {
+            if self.skip_api_request_detectors && self.dets[i].needs_api_request() {
+                continue;
+            }
+            self.dets[i].record_slim(&self.session, &rec);
+        }
+    }
+
+    fn copied_slim(&mut self, slim: &SlimAssistant) -> Option<bool> {
+        let Some(uuid) = slim.uuid.as_ref() else {
+            return Some(false);
+        };
+        if !self.uuids.insert(uuid.clone()) {
+            return None;
+        }
+        let reply = slim.msg_id.as_ref().filter(|_| slim.is_assistant);
+        if let Some(id) = reply {
+            self.replies.insert(id.clone());
+        }
+        Some(
+            self.earlier.claude.contains(uuid)
+                || reply.is_some_and(|id| self.earlier.replies.contains(id)),
+        )
     }
 
     pub(super) fn finish(
         mut self,
         extra_bad: u64,
         read_err: Option<&str>,
-    ) -> (HashSet<String>, HashSet<String>) {
+    ) -> (HashSet<CompactId>, HashSet<CompactId>) {
         self.st.bad_lines += extra_bad;
         self.st.files_with_records += u64::from(self.saw_record);
         // A Codex turn's model reads its results; a Claude result no reply read stays
@@ -345,17 +448,31 @@ impl<'a, 'b> Feed<'a, 'b> {
 
     /// Fills `self.wanting_buf` with the active detectors that want `line`; a request
     /// blob goes only to those that read request blobs.
-    fn fill_wanting(&mut self, line: &str, blob: bool, exact_mask: u64, check_mask: u64) {
+    fn fill_wanting(
+        &mut self,
+        line: &str,
+        hints: LineHints,
+        blob: bool,
+        exact_mask: u64,
+        check_mask: u64,
+    ) {
         self.wanting_buf.clear();
         for (slot, &i) in self.active.iter().enumerate() {
             let exact = slot < 64 && exact_mask & (1u64 << slot) != 0;
             let check = slot >= 64 || check_mask & (1u64 << slot) != 0;
-            if exact
-                || (check
-                    && (!blob || self.dets[i].reads_request_blobs())
-                    && self.dets[i].wants(&self.session, line))
-            {
+            if exact {
                 self.wanting_buf.push(i);
+            } else if check && (!blob || self.dets[i].reads_request_blobs()) {
+                let wanted = if !blob && self.session.agent.claude_shaped() {
+                    self.dets[i]
+                        .wants_hints(&self.session, hints)
+                        .unwrap_or_else(|| self.dets[i].wants(&self.session, line))
+                } else {
+                    self.dets[i].wants(&self.session, line)
+                };
+                if wanted {
+                    self.wanting_buf.push(i);
+                }
             }
         }
     }
@@ -377,22 +494,28 @@ impl<'a, 'b> Feed<'a, 'b> {
         let Some(uuid) = value.get("uuid").and_then(Value::as_str) else {
             return Some(false);
         };
-        if !self.uuids.insert(uuid.to_owned()) {
+        let uuid_id = CompactId::from_str(uuid);
+        if !self.uuids.insert(uuid_id.clone()) {
             return None;
         }
         Some(if self.session.agent == Agent::Pi {
             self.pi_parent
                 .as_deref()
                 .and_then(|name| self.earlier.pi.get(name))
-                .is_some_and(|uuids| uuids.contains(uuid))
+                .is_some_and(|uuids| uuids.contains(&uuid_id))
         } else {
             let reply = value
                 .pointer("/message/id")
                 .and_then(Value::as_str)
-                .filter(|_| value.get("type").and_then(Value::as_str) == Some("assistant"));
-            self.replies.extend(reply.map(str::to_owned));
-            self.earlier.claude.contains(uuid)
-                || reply.is_some_and(|id| self.earlier.replies.contains(id))
+                .filter(|_| value.get("type").and_then(Value::as_str) == Some("assistant"))
+                .map(CompactId::from_str);
+            if let Some(id) = &reply {
+                self.replies.insert(id.clone());
+            }
+            self.earlier.claude.contains(&uuid_id)
+                || reply
+                    .as_ref()
+                    .is_some_and(|id| self.earlier.replies.contains(id))
         })
     }
 

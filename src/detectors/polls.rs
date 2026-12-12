@@ -169,6 +169,29 @@ impl Detector for Polls {
         Some(crate::scan::Prefilter::Superset(polls_prefilter))
     }
 
+    fn wants_hints(&self, s: &Session, h: crate::scan::LineHints) -> Option<bool> {
+        if !s.agent.claude_shaped() || h.has(crate::scan::LineHints::TOOL_RESULT) {
+            return None;
+        }
+        Some(
+            h.has(crate::scan::LineHints::TOOL_USE)
+                || (self.truncation.has_pending() && h.has(crate::scan::LineHints::TYPE_ASSISTANT)),
+        )
+    }
+
+    fn hints_skip_raw(&self, s: &Session, h: crate::scan::LineHints) -> bool {
+        s.agent.claude_shaped() && !h.has(crate::scan::LineHints::TOOL_RESULT)
+    }
+
+    fn allows_claude_pruning(&self) -> bool {
+        true
+    }
+
+    fn claude_scan_bits(&self) -> Option<(u64, u64)> {
+        use crate::scan::claude_bits as b;
+        Some((0, b::TOOL_USE_Q | b::TOOL_RESULT_Q | b::TYPE_ASSISTANT))
+    }
+
     fn begin(&mut self, _s: &Session) {
         self.last_seen.clear();
         self.edits = 0;

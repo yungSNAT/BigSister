@@ -117,6 +117,18 @@ impl Detector for Schemas {
         Some(crate::scan::Prefilter::Exact(schemas_wants))
     }
 
+    fn allows_claude_pruning(&self) -> bool {
+        true
+    }
+
+    fn claude_scan_bits(&self) -> Option<(u64, u64)> {
+        use crate::scan::claude_bits as b;
+        Some((
+            b::API_SHAPE_TYPE | b::TOOL_USE_Q | b::SKILL_LISTING_TYPE | b::SLASH,
+            0,
+        ))
+    }
+
     fn begin(&mut self, _s: &Session) {
         self.cur = Current::default();
     }

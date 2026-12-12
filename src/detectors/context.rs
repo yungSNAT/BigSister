@@ -294,6 +294,22 @@ impl Detector for Context {
         true
     }
 
+    fn needs_api_request(&self) -> bool {
+        true
+    }
+
+    fn allows_claude_pruning(&self) -> bool {
+        true
+    }
+
+    fn claude_scan_bits(&self) -> Option<(u64, u64)> {
+        use crate::scan::claude_bits as b;
+        Some((
+            b::TYPE_API_REQUEST_PREFIX | b::TYPE_ASSISTANT | b::TYPE_USER,
+            0,
+        ))
+    }
+
     fn begin(&mut self, _s: &Session) {
         self.cur = File::default();
     }

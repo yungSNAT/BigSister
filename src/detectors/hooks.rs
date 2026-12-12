@@ -58,6 +58,14 @@ impl Detector for Hooks {
         Some(crate::scan::Prefilter::Exact(hooks_wants))
     }
 
+    fn allows_claude_pruning(&self) -> bool {
+        true
+    }
+
+    fn claude_scan_bits(&self) -> Option<(u64, u64)> {
+        Some((crate::scan::claude_bits::HOOK_TYPE, 0))
+    }
+
     fn record(&mut self, _s: &Session, r: &Record<'_>) {
         if !r.in_window || r.kind() != "attachment" {
             return;

@@ -12,7 +12,6 @@ use ruzstd::decoding::{FrameDecoder, StreamingDecoder};
 use serde_json::Value;
 
 use super::RootStats;
-use crate::time::parse_ts;
 
 /// A `*.json` OTLP file, which holds one object, compact or not, as one compact line, so
 /// that it reads as a `*.jsonl` file of one line does. A file that is not one JSON value,
@@ -202,6 +201,32 @@ pub(super) fn antigravity_logs(
 /// The top-level `timestamp` of a transcript's first record that has one, or `None`
 /// when no record has one or the file cannot be read.
 pub(super) fn first_time(path: &Path) -> Option<Timestamp> {
+    if path.extension().is_none_or(|x| x != "zst")
+        && let Ok(mut file) = File::open(path)
+    {
+        let mut buf = [0u8; 4096];
+        if let Ok(n) = file.read(&mut buf) {
+            let chunk = &buf[..n];
+            let end = chunk.iter().position(|&b| b == b'\n');
+            if let Some(pos) = end
+                && let Ok(line) = std::str::from_utf8(&chunk[..pos])
+                && let Some(t) = super::json_scan::scan_first_timestamp(
+                    line.trim_start_matches('\u{feff}').trim_end(),
+                )
+            {
+                return Some(t);
+            }
+            if end.is_none()
+                && n < buf.len()
+                && let Ok(line) = std::str::from_utf8(chunk)
+                && let Some(t) = super::json_scan::scan_first_timestamp(
+                    line.trim_start_matches('\u{feff}').trim_end(),
+                )
+            {
+                return Some(t);
+            }
+        }
+    }
     first_time_in(open(path).ok()?)
 }
 
@@ -209,9 +234,7 @@ pub(super) fn first_time(path: &Path) -> Option<Timestamp> {
 pub(super) fn first_time_in(reader: Box<dyn BufRead>) -> Option<Timestamp> {
     let mut lines = Lines::new(reader);
     while let Ok(Some(line)) = lines.next_line() {
-        let value = serde_json::from_str::<Value>(line.trim_end()).ok();
-        let t = value.as_ref().and_then(|v| v.get("timestamp"));
-        if let Some(t) = t.and_then(Value::as_str).and_then(parse_ts) {
+        if let Some(t) = super::json_scan::scan_first_timestamp(line.trim_end()) {
             return Some(t);
         }
     }

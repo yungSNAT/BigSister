@@ -146,6 +146,29 @@ impl Detector for Pipes {
         Some(crate::scan::Prefilter::Superset(pipes_prefilter))
     }
 
+    fn wants_hints(&self, s: &Session, h: crate::scan::LineHints) -> Option<bool> {
+        if !s.agent.claude_shaped() || h.has(crate::scan::LineHints::TOOL_RESULT) {
+            return None;
+        }
+        Some(
+            h.has(crate::scan::LineHints::TOOL_USE)
+                || (!self.failed.is_empty() && h.has(crate::scan::LineHints::ASSISTANT)),
+        )
+    }
+
+    fn hints_skip_raw(&self, s: &Session, h: crate::scan::LineHints) -> bool {
+        s.agent.claude_shaped() && !h.has(crate::scan::LineHints::TOOL_RESULT)
+    }
+
+    fn allows_claude_pruning(&self) -> bool {
+        true
+    }
+
+    fn claude_scan_bits(&self) -> Option<(u64, u64)> {
+        use crate::scan::claude_bits as b;
+        Some((0, b::TOOL_USE_Q | b::TOOL_RESULT_Q | b::ASSISTANT_Q))
+    }
+
     fn begin(&mut self, _s: &Session) {
         self.claude.clear();
         self.failed.clear();

@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use super::models::read_multiplier;
 use super::{name_of, tool_uses};
 use crate::report::{Opts, Table, ratio};
-use crate::scan::Record;
+use crate::scan::{CompactId, Record};
 
 /// Threshold below which a cache rebuild cannot be explained by the 5-minute TTL.
 const SUB_TTL_SECS: i64 = 5 * 60;
@@ -65,7 +65,9 @@ pub(super) struct ReplyCtx<'a> {
     pub write_mult: f64,
     pub price: Option<f64>,
     pub fresh: bool,
-    pub value: &'a Value,
+    pub uuid: Option<CompactId>,
+    pub parent_uuid: Option<CompactId>,
+    pub has_tool_load: bool,
 }
 
 /// Aggregated sub-TTL cache busts for one `(scope, cause)` pair.
@@ -134,8 +136,9 @@ impl BustRow {
 pub(super) struct Tracker {
     last_shape: Option<String>,
     last_msg_count: Option<usize>,
-    seen_uuids: HashSet<String>,
-    prev_reply_uuids: Vec<String>,
+    seen_uuids: HashSet<CompactId>,
+    pending_seen_uuids: Vec<CompactId>,
+    prev_reply_uuids: Vec<CompactId>,
     tool_load_since_reply: bool,
     mid_edit_since_reply: bool,
     total_input: u64,
@@ -150,6 +153,7 @@ impl Tracker {
         self.last_shape = None;
         self.last_msg_count = None;
         self.seen_uuids.clear();
+        self.pending_seen_uuids.clear();
         self.prev_reply_uuids.clear();
         self.tool_load_since_reply = false;
         self.mid_edit_since_reply = false;
@@ -189,15 +193,24 @@ impl Tracker {
 
     /// Records tool-load calls and UUIDs on extra blocks of an already-counted reply.
     pub(super) fn observe_extra_block(&mut self, r: &Record<'_>) {
-        if let Some(uuid) = r.value.get("uuid").and_then(Value::as_str) {
-            self.prev_reply_uuids.push(uuid.to_owned());
+        let uuid = r
+            .value
+            .get("uuid")
+            .and_then(Value::as_str)
+            .map(CompactId::from_str);
+        self.observe_extra_block_id(uuid, has_tool_load_call(r));
+    }
+
+    pub(super) fn observe_extra_block_id(&mut self, uuid: Option<CompactId>, has_tool_load: bool) {
+        if let Some(uuid) = uuid {
+            self.prev_reply_uuids.push(uuid);
         }
-        if has_tool_load_call(r) {
+        if has_tool_load {
             self.tool_load_since_reply = true;
         }
     }
 
-    pub(super) fn on_reply(&mut self, r: &Record<'_>, ctx: ReplyCtx<'_>) {
+    pub(super) fn on_reply(&mut self, ctx: ReplyCtx<'_>) {
         let read_mult = read_multiplier(ctx.model);
         if ctx.in_window {
             self.add_total(&ctx, read_mult);
@@ -216,11 +229,11 @@ impl Tracker {
                 );
             }
         }
-        self.seen_uuids.extend(self.prev_reply_uuids.drain(..));
-        if let Some(uuid) = ctx.value.get("uuid").and_then(Value::as_str) {
-            self.prev_reply_uuids.push(uuid.to_owned());
+        self.pending_seen_uuids.append(&mut self.prev_reply_uuids);
+        if let Some(uuid) = ctx.uuid {
+            self.prev_reply_uuids.push(uuid);
         }
-        self.tool_load_since_reply = has_tool_load_call(r);
+        self.tool_load_since_reply = ctx.has_tool_load;
         self.mid_edit_since_reply = false;
     }
 
@@ -330,16 +343,26 @@ impl Tracker {
         }
     }
 
-    fn classify(&self, ctx: &ReplyCtx<'_>) -> BustCause {
+    fn classify(&mut self, ctx: &ReplyCtx<'_>) -> BustCause {
         if ctx.prev_model.is_some_and(|pm| pm != ctx.model) {
             BustCause::ModelSwap
         } else if self.tool_load_since_reply {
             BustCause::ToolLoad
-        } else if self.mid_edit_since_reply || is_rewind_reply(ctx.value, &self.seen_uuids) {
+        } else if self.mid_edit_since_reply || self.has_seen_parent(ctx.parent_uuid.as_ref()) {
             BustCause::MidHistoryEdit
         } else {
             BustCause::ProxyOrPrefix
         }
+    }
+
+    fn has_seen_parent(&mut self, parent: Option<&CompactId>) -> bool {
+        let Some(p) = parent else {
+            return false;
+        };
+        if !self.pending_seen_uuids.is_empty() {
+            self.seen_uuids.extend(self.pending_seen_uuids.drain(..));
+        }
+        self.seen_uuids.contains(p)
     }
 
     fn add_total(&mut self, ctx: &ReplyCtx<'_>, read_mult: f64) {
@@ -382,14 +405,8 @@ fn sum_finite(mut iter: impl Iterator<Item = Option<f64>>) -> Option<f64> {
     total.is_finite().then_some(total)
 }
 
-fn has_tool_load_call(r: &Record<'_>) -> bool {
+pub(super) fn has_tool_load_call(r: &Record<'_>) -> bool {
     tool_uses(r).any(|b| TOOL_LOAD_CALLS.contains(&name_of(b)))
-}
-
-fn is_rewind_reply(v: &Value, seen_uuids: &HashSet<String>) -> bool {
-    v.get("parentUuid")
-        .and_then(Value::as_str)
-        .is_some_and(|p| seen_uuids.contains(p))
 }
 
 fn round_cents(usd: Option<f64>) -> Value {

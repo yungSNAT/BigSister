@@ -8,7 +8,9 @@ use serde_json::{Value, json};
 
 use super::cache_bust::{self, ReplyCtx};
 use crate::report::{Opts, Section, Table, ratio};
-use crate::scan::{Agent, Detector, Record, Session};
+use crate::scan::{
+    Agent, CompactId, Detector, Record, Session, SlimCacheCreation, SlimRecord, SlimUsage,
+};
 use crate::time::parse_ts;
 
 /// Why a reply wrote to the cache, in report order.
@@ -100,9 +102,9 @@ pub struct Cache {
     /// A reply that did not read since the previous reply, by its message id
     /// if it has one, and whether it is in the window: unless a later block of the same
     /// reply is readable, the chain breaks and the reply counts as skipped.
-    unreadable: Option<(Option<String>, bool)>,
+    unreadable: Option<(Option<CompactId>, bool)>,
     /// The message ids of the session's replies so far.
-    ids: HashSet<String>,
+    ids: HashSet<CompactId>,
     /// The price the scan gave for the reply about to be recorded.
     price: Option<f64>,
     /// Whether the session had a reply in the window, and one rebuilt after an idle gap.
@@ -210,6 +212,25 @@ fn read_reply(v: &Value) -> Result<Reply<'_>, &'static str> {
     })
 }
 
+fn decode_slim_reply<'a>(
+    d: &'a crate::scan::SlimAssistant,
+    model: Option<&'a str>,
+) -> Result<Reply<'a>, &'static str> {
+    if !d.message_is_object {
+        return Err("message");
+    }
+    let id = d.msg_id.as_ref().ok_or("id")?.as_str();
+    let model = model.ok_or("model")?;
+    let at = d.timestamp.ok_or("timestamp")?;
+    let usage = read_slim_usage(d.usage.as_ref().ok_or("usage")?)?;
+    Ok(Reply {
+        id,
+        model,
+        at,
+        usage,
+    })
+}
+
 /// A `message.usage` object's cache counts, as [`Reply`] describes them.
 pub(super) fn read_usage(usage: &Value) -> Result<Usage, &'static str> {
     let split = match usage.get("cache_creation") {
@@ -220,6 +241,38 @@ pub(super) fn read_usage(usage: &Value) -> Result<Usage, &'static str> {
             Some((five, field(split, "ephemeral_1h_input_tokens", count)?))
         }
     };
+    build_usage(
+        usage.get("input_tokens").and_then(count).unwrap_or(0),
+        field(usage, "cache_read_input_tokens", count)?,
+        field(usage, "cache_creation_input_tokens", count)?,
+        split,
+    )
+}
+
+pub(super) fn read_slim_usage(usage: &SlimUsage) -> Result<Usage, &'static str> {
+    let bound = |opt: crate::scan::OptU64| opt.as_u64().filter(|&n| n <= MAX_COUNT);
+    let split = match usage.cache_creation {
+        SlimCacheCreation::Missing => None,
+        SlimCacheCreation::Invalid => return Err("cache_creation"),
+        SlimCacheCreation::Present { five, hour } => Some((
+            bound(five).ok_or("ephemeral_5m_input_tokens")?,
+            bound(hour).ok_or("ephemeral_1h_input_tokens")?,
+        )),
+    };
+    build_usage(
+        bound(usage.input).unwrap_or(0),
+        bound(usage.cache_read).ok_or("cache_read_input_tokens")?,
+        bound(usage.cache_write).ok_or("cache_creation_input_tokens")?,
+        split,
+    )
+}
+
+fn build_usage(
+    uncached_input: u64,
+    read: u64,
+    write: u64,
+    split: Option<(u64, u64)>,
+) -> Result<Usage, &'static str> {
     let (five, hour) = split.unwrap_or((0, 0));
     let both = five + hour;
     #[expect(
@@ -232,9 +285,9 @@ pub(super) fn read_usage(usage: &Value) -> Result<Usage, &'static str> {
         WRITE_5M
     };
     Ok(Usage {
-        uncached_input: usage.get("input_tokens").and_then(count).unwrap_or(0),
-        read: field(usage, "cache_read_input_tokens", count)?,
-        write: field(usage, "cache_creation_input_tokens", count)?,
+        uncached_input,
+        read,
+        write,
         multiplier,
         one_hour: hour > 0,
         split: split.is_some(),
@@ -262,6 +315,15 @@ impl Detector for Cache {
 
     fn prefilter(&self) -> Option<crate::scan::Prefilter> {
         Some(crate::scan::Prefilter::Exact(cache_wants))
+    }
+
+    fn allows_claude_pruning(&self) -> bool {
+        true
+    }
+
+    fn claude_scan_bits(&self) -> Option<(u64, u64)> {
+        use crate::scan::claude_bits as b;
+        Some((b::TYPE_ASSISTANT | b::COMPACT_Q | b::CACHE_META, 0))
     }
 
     fn begin(&mut self, _s: &Session) {
@@ -305,41 +367,80 @@ impl Detector for Cache {
             }
             Entry::Skipped(id) => {
                 // A later block of a reply already counted or skipped adds nothing.
-                if !id.is_some_and(|id| self.ids.contains(id)) {
+                let id = id.map(CompactId::from_str);
+                if !id.as_ref().is_some_and(|id| self.ids.contains(id)) {
                     self.unreadable(id, r.in_window);
                 }
                 return;
             }
             Entry::Reply(reply) => reply,
         };
-        if self.ids.contains(reply.id) {
+        let reply_id = CompactId::from_str(reply.id);
+        if !self.ids.insert(reply_id.clone()) {
             self.busts.observe_extra_block(r);
             return;
         }
-        self.readable(reply.id);
-        let (cause, rebuilt) = self.cause(&reply);
-        let u = &reply.usage;
-        self.record_bust(s, r, &reply, rebuilt, price);
-        if r.in_window {
-            self.counted = true;
-            self.without_split += u64::from(!u.split);
-            let scope = s.scope();
-            if cause == Cause::First {
-                self.add(scope, Cause::First, u.write, u, price);
-            } else {
-                self.add(scope, Cause::New, u.write - rebuilt, u, price);
-                self.add(scope, cause, rebuilt, u, price);
-                self.idle |= cause == Cause::Idle && rebuilt > 0;
-            }
+        let uuid = r
+            .value
+            .get("uuid")
+            .and_then(Value::as_str)
+            .map(CompactId::from_str);
+        let parent_uuid = r
+            .value
+            .get("parentUuid")
+            .and_then(Value::as_str)
+            .map(CompactId::from_str);
+        self.apply_reply(
+            s,
+            &reply_id,
+            &reply,
+            AppliedReplyMeta {
+                in_window: r.in_window,
+                price,
+                uuid,
+                parent_uuid,
+                has_tool_load: cache_bust::has_tool_load_call(r),
+            },
+        );
+    }
+
+    fn record_slim(&mut self, s: &Session, r: &SlimRecord<'_>) {
+        let price = self.price.take();
+        let d = r.data;
+        if !d.is_assistant {
+            return;
         }
-        self.one_hour |= u.one_hour;
-        self.fresh = false;
-        self.previous = Some(Previous {
-            read: u.read,
-            write: u.write,
-            model: reply.model.to_owned(),
-            at: reply.at,
-        });
+        let model = d.model.as_ref().map(CompactId::as_str);
+        if model == Some("<synthetic>") {
+            return;
+        }
+        let decoded = decode_slim_reply(d, model);
+        let reply = match decoded {
+            Ok(reply) => reply,
+            Err(_) => {
+                if !d.msg_id.as_ref().is_some_and(|id| self.ids.contains(id)) {
+                    self.unreadable(d.msg_id.clone(), r.in_window);
+                }
+                return;
+            }
+        };
+        let reply_id = d.msg_id.as_ref().expect("validated above");
+        if !self.ids.insert(reply_id.clone()) {
+            self.busts.observe_extra_block_id(d.uuid.clone(), false);
+            return;
+        }
+        self.apply_reply(
+            s,
+            reply_id,
+            &reply,
+            AppliedReplyMeta {
+                in_window: r.in_window,
+                price,
+                uuid: d.uuid.clone(),
+                parent_uuid: d.parent_uuid.clone(),
+                has_tool_load: false,
+            },
+        );
     }
 
     fn section(&self, opts: &Opts) -> Section {
@@ -454,10 +555,10 @@ impl Cache {
     }
 
     /// Whether the pending unreadable reply has message id `id`: a later block of it.
-    fn pending(&self, id: Option<&str>) -> bool {
+    fn pending(&self, id: Option<&CompactId>) -> bool {
         self.unreadable
             .as_ref()
-            .is_some_and(|(bad, _)| bad.is_some() && bad.as_deref() == id)
+            .is_some_and(|(bad, _)| bad.is_some() && bad.as_ref() == id)
     }
 
     /// Counts the pending unreadable reply, if any, as skipped when it is in the window,
@@ -473,26 +574,91 @@ impl Cache {
 
     /// Notes a reply with message id `id`, if it has one, that does not read. After an
     /// earlier such reply other than this one, the chain is broken whatever follows.
-    fn unreadable(&mut self, id: Option<&str>, in_window: bool) {
-        if self.pending(id) {
+    fn unreadable(&mut self, id: Option<CompactId>, in_window: bool) {
+        if self.pending(id.as_ref()) {
             return;
         }
         if self.skip() {
             self.fresh = true;
         }
-        self.unreadable = Some((id.map(str::to_owned), in_window));
+        self.unreadable = Some((id, in_window));
     }
 
     /// Notes a reply with message id `id` that reads. After an unreadable reply other than
     /// this one, what the previous reply left cached is unknown, so nothing counts as
     /// rebuilt.
-    fn readable(&mut self, id: &str) {
+    fn mark_readable(&mut self, id: &CompactId) {
         if self.pending(Some(id)) {
             self.unreadable = None;
         } else if self.skip() {
             self.fresh = true;
         }
-        self.ids.insert(id.to_owned());
+    }
+
+    fn apply_reply(
+        &mut self,
+        s: &Session,
+        reply_id: &CompactId,
+        reply: &Reply<'_>,
+        meta: AppliedReplyMeta,
+    ) {
+        self.mark_readable(reply_id);
+        let (cause, rebuilt) = self.cause(reply);
+        let u = &reply.usage;
+        self.busts.on_reply(ReplyCtx {
+            scope: s.scope(),
+            in_window: meta.in_window,
+            model: reply.model,
+            prev_model: self.previous.as_ref().map(|p| p.model.as_str()),
+            gap: self
+                .previous
+                .as_ref()
+                .map(|p| reply.at.duration_since(p.at)),
+            uncached_input: u.uncached_input,
+            read: u.read,
+            write: u.write,
+            rebuilt,
+            write_mult: u.multiplier,
+            price: meta.price,
+            fresh: self.fresh,
+            uuid: meta.uuid,
+            parent_uuid: meta.parent_uuid,
+            has_tool_load: meta.has_tool_load,
+        });
+        if meta.in_window {
+            self.counted = true;
+            self.without_split += u64::from(!u.split);
+            let scope = s.scope();
+            if cause == Cause::First {
+                self.add(scope, Cause::First, u.write, u, meta.price);
+            } else {
+                self.add(scope, Cause::New, u.write - rebuilt, u, meta.price);
+                self.add(scope, cause, rebuilt, u, meta.price);
+                self.idle |= cause == Cause::Idle && rebuilt > 0;
+            }
+        }
+        self.one_hour |= u.one_hour;
+        self.fresh = false;
+        self.set_previous(u, reply);
+    }
+
+    fn set_previous(&mut self, u: &Usage, reply: &Reply<'_>) {
+        if let Some(prev) = self.previous.as_mut() {
+            prev.read = u.read;
+            prev.write = u.write;
+            if prev.model != reply.model {
+                prev.model.clear();
+                prev.model.push_str(reply.model);
+            }
+            prev.at = reply.at;
+        } else {
+            self.previous = Some(Previous {
+                read: u.read,
+                write: u.write,
+                model: reply.model.to_owned(),
+                at: reply.at,
+            });
+        }
     }
 
     /// The table by scope and cause, with dollars at the bundled prices or the given rate.
@@ -530,38 +696,6 @@ impl Cache {
         table
     }
 
-    fn record_bust(
-        &mut self,
-        s: &Session,
-        r: &Record<'_>,
-        reply: &Reply<'_>,
-        rebuilt: u64,
-        price: Option<f64>,
-    ) {
-        let u = &reply.usage;
-        self.busts.on_reply(
-            r,
-            ReplyCtx {
-                scope: s.scope(),
-                in_window: r.in_window,
-                model: reply.model,
-                prev_model: self.previous.as_ref().map(|p| p.model.as_str()),
-                gap: self
-                    .previous
-                    .as_ref()
-                    .map(|p| reply.at.duration_since(p.at)),
-                uncached_input: u.uncached_input,
-                read: u.read,
-                write: u.write,
-                rebuilt,
-                write_mult: u.multiplier,
-                price,
-                fresh: self.fresh,
-                value: r.value,
-            },
-        );
-    }
-
     fn add(
         &mut self,
         scope: &'static str,
@@ -579,6 +713,14 @@ impl Cache {
             .or_default()
             .add(tokens, u.multiplier, price);
     }
+}
+
+struct AppliedReplyMeta {
+    in_window: bool,
+    price: Option<f64>,
+    uuid: Option<CompactId>,
+    parent_uuid: Option<CompactId>,
+    has_tool_load: bool,
 }
 
 #[cfg(test)]

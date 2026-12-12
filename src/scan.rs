@@ -2,14 +2,20 @@
 
 mod feed;
 mod files;
+mod json_scan;
+mod pipeline;
 mod prep;
+mod prune;
 #[cfg(test)]
 mod tests;
 
 use feed::{Earlier, Window, scan_file};
 pub(crate) use files::{Lines, MAX_LINE, read_error};
 use files::{antigravity_logs, cline_logs, first_time, first_time_in, list_files, one_line};
-use prep::{scan_copilot_app, scan_copilot_vscode, scan_files, scan_opencode};
+use pipeline::{scan_copilot_app, scan_copilot_vscode, scan_files, scan_opencode};
+pub use prune::SlimRecord;
+pub(crate) use prune::bits as claude_bits;
+pub(crate) use prune::{CompactId, OptLabel, OptU64, SlimAssistant, SlimCacheCreation, SlimUsage};
 
 use std::collections::BTreeMap;
 use std::io::BufRead;
@@ -171,6 +177,35 @@ pub trait Detector {
     fn reads_request_blobs(&self) -> bool {
         false
     }
+    /// Whether the detector produces findings only from files that contain at least one
+    /// top-level `type == "api-request"` record, so replay can skip its `record` calls on
+    /// prepared files that contain none.
+    fn needs_api_request(&self) -> bool {
+        false
+    }
+    /// Whether `wants` can be decided from precomputed [`LineHints`] without copying the raw
+    /// line into `raw_buf`. Returns `None` when raw line inspection is required.
+    fn wants_hints(&self, _s: &Session, _hints: LineHints) -> Option<bool> {
+        None
+    }
+    /// Whether [`Self::wants_hints`] is guaranteed to return `Some` for `(s, hints)`.
+    fn hints_skip_raw(&self, _s: &Session, _hints: LineHints) -> bool {
+        false
+    }
+    /// Whether the detector reads only the metadata fields preserved by pruned Claude JSON
+    /// parsing on lines free of tool/meta/api-request markers.
+    fn allows_claude_pruning(&self) -> bool {
+        false
+    }
+    /// Bitmasks `(exact_bits, check_bits)` over [`claude_bits`] equivalent to `prefilter`
+    /// for `Agent::Claude`, enabling a single-pass Aho-Corasick prefilter.
+    fn claude_scan_bits(&self) -> Option<(u64, u64)> {
+        None
+    }
+    /// Fast path for a slim prepared Claude assistant record (no tool/meta/api-request
+    /// content). Only called when all active detectors return `true` from
+    /// [`Self::allows_claude_pruning`].
+    fn record_slim(&mut self, _s: &Session, _r: &SlimRecord<'_>) {}
     fn section(&self, opts: &Opts) -> Section;
 }
 
@@ -510,4 +545,53 @@ pub enum Prefilter {
     Exact(fn(&Session, &str) -> bool),
     /// A superset of `wants`: matching lines are parsed in parallel, then checked with `wants`.
     Superset(fn(&Session, &str) -> bool),
+}
+
+/// Precomputed substring flags for a prepared line so stateful Claude detectors can answer
+/// `wants` without copying the raw line text into `raw_buf`.
+#[derive(Clone, Copy, Default)]
+pub struct LineHints(u8);
+
+impl LineHints {
+    pub(crate) const TYPE_ASSISTANT: u8 = 1 << 0;
+    pub(crate) const ASSISTANT: u8 = 1 << 1;
+    pub(crate) const TOOL_USE: u8 = 1 << 2;
+    pub(crate) const TOOL_RESULT: u8 = 1 << 3;
+    pub(crate) const COMPACT_BOUNDARY: u8 = 1 << 4;
+    pub(crate) const ATTACHMENT: u8 = 1 << 5;
+    pub(crate) const API_REQUEST_SHAPE: u8 = 1 << 6;
+
+    pub(crate) fn compute(line: &str) -> Self {
+        let mut bits = 0u8;
+        if line.contains("\"type\":\"assistant\"") {
+            bits |= Self::TYPE_ASSISTANT | Self::ASSISTANT;
+        } else if line.contains("\"assistant\"") {
+            bits |= Self::ASSISTANT;
+        }
+        if line.contains("\"tool_use\"") {
+            bits |= Self::TOOL_USE;
+        }
+        if line.contains("\"tool_result\"") {
+            bits |= Self::TOOL_RESULT;
+        }
+        if line.contains("\"compact_boundary\"") {
+            bits |= Self::COMPACT_BOUNDARY;
+        }
+        if line.contains("\"type\":\"attachment\"") {
+            bits |= Self::ATTACHMENT;
+        }
+        if line.contains("\"type\":\"api-request-shape\"") {
+            bits |= Self::API_REQUEST_SHAPE;
+        }
+        Self(bits)
+    }
+
+    pub(crate) const fn from_bits(bits: u8) -> Self {
+        Self(bits)
+    }
+
+    #[must_use]
+    pub(crate) fn has(self, flag: u8) -> bool {
+        self.0 & flag != 0
+    }
 }
