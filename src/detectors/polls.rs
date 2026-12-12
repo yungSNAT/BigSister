@@ -117,7 +117,7 @@ pub struct Polls {
 fn polls_prefilter(s: &Session, line: &str) -> bool {
     match s.agent {
         Agent::Codex => super::tool_prefilter(s, line) || super::codex_turn_line(line),
-        _ => line.contains("\"type\":\"assistant\"") || super::tool_prefilter(s, line),
+        _ => line.contains("\"assistant\"") || super::tool_prefilter(s, line),
     }
 }
 
@@ -153,7 +153,7 @@ impl Detector for Polls {
             | Agent::Otlp => {
                 line.contains("\"tool_use\"")
                     || self.claude.wants(line)
-                    || (self.truncation.has_pending() && line.contains("\"type\":\"assistant\""))
+                    || (self.truncation.has_pending() && line.contains("\"assistant\""))
             }
             Agent::Codex => {
                 codex_call_line(line) || self.codex.wants(line) || super::codex_turn_line(line)
@@ -175,7 +175,7 @@ impl Detector for Polls {
         }
         Some(
             h.has(crate::scan::LineHints::TOOL_USE)
-                || (self.truncation.has_pending() && h.has(crate::scan::LineHints::TYPE_ASSISTANT)),
+                || (self.truncation.has_pending() && h.has(crate::scan::LineHints::ASSISTANT)),
         )
     }
 
@@ -189,7 +189,7 @@ impl Detector for Polls {
 
     fn claude_scan_bits(&self) -> Option<(u64, u64)> {
         use crate::scan::claude_bits as b;
-        Some((0, b::TOOL_USE_Q | b::TOOL_RESULT_Q | b::TYPE_ASSISTANT))
+        Some((0, b::TOOL_USE_Q | b::TOOL_RESULT_Q | b::ASSISTANT_Q))
     }
 
     fn begin(&mut self, _s: &Session) {

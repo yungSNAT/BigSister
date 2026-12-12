@@ -155,6 +155,28 @@ fn codex_compaction_lines() -> Vec<String> {
 }
 
 #[test]
+fn spaced_assistant_reply_measures_compaction_without_a_tool_call() {
+    let dir = super::temp_dir("ct", "spaced-reply");
+    let ts = "2026-11-08T01:00:00Z";
+    let lines = [
+        boundary(ts, "auto", 10_000, None),
+        reply(ts, "post", "claude-opus-5-5", 100, 0, 0, json!([])).replacen(
+            r#""type":"assistant""#,
+            "\"type\" :\t\"assistant\"",
+            1,
+        ),
+    ];
+    super::write_jsonl(&dir, "proj/session.jsonl", &lines);
+    let doc = super::run_json(
+        "rereads",
+        &["--agent", "claude", "--claude-root", dir.to_str().unwrap()],
+    );
+    let summary = &doc["detectors"]["rereads"]["summary"];
+    assert_eq!(summary["compactions_measured"], 1);
+    assert_eq!(summary["extreme_loss_compactions"], 1);
+}
+
+#[test]
 fn compaction_health_detects_extreme_loss_thrashing_and_reverts() {
     let dir = super::temp_dir("ct", "compaction");
     super::write_jsonl(&dir, "claude/proj/s1.jsonl", &claude_compaction_lines());

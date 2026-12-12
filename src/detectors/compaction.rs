@@ -83,7 +83,7 @@ impl Health {
     }
 
     pub(super) fn wants_claude(&self, line: &str) -> bool {
-        self.wants_claude_assistant() && line.contains("\"type\":\"assistant\"")
+        self.wants_claude_assistant() && line.contains("\"assistant\"")
     }
 
     pub(super) fn wants_codex(&self, line: &str) -> bool {

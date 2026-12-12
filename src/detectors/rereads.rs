@@ -107,7 +107,7 @@ fn rereads_prefilter(s: &Session, line: &str) -> bool {
         }
         _ => {
             line.contains("\"compact_boundary\"")
-                || line.contains("\"type\":\"assistant\"")
+                || line.contains("\"assistant\"")
                 || super::tool_prefilter(s, line)
         }
     }
@@ -169,7 +169,7 @@ impl Detector for Rereads {
             h.has(crate::scan::LineHints::COMPACT_BOUNDARY)
                 || h.has(crate::scan::LineHints::TOOL_USE)
                 || (self.health.wants_claude_assistant()
-                    && h.has(crate::scan::LineHints::TYPE_ASSISTANT)),
+                    && h.has(crate::scan::LineHints::ASSISTANT)),
         )
     }
 
@@ -185,7 +185,7 @@ impl Detector for Rereads {
         use crate::scan::claude_bits as b;
         Some((
             0,
-            b::COMPACT_Q | b::TOOL_USE_Q | b::TOOL_RESULT_Q | b::TYPE_ASSISTANT,
+            b::COMPACT_Q | b::TOOL_USE_Q | b::TOOL_RESULT_Q | b::ASSISTANT_Q,
         ))
     }
 

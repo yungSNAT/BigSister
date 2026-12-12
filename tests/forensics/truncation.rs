@@ -149,6 +149,31 @@ fn truncation_codex_lines() -> Vec<String> {
 }
 
 #[test]
+fn spaced_assistant_replies_expire_a_truncated_command() {
+    let dir = super::temp_dir("tr", "spaced-replies");
+    let ts = "2026-11-08T01:00:00Z";
+    let turn = |id, content| reply(ts, id, "claude-opus-5-5", 10, 0, 0, content);
+    let text =
+        |id| turn(id, json!([])).replacen(r#""type":"assistant""#, r#""type": "assistant""#, 1);
+    let lines = [
+        turn("p1", bash_use("first", "cargo test")),
+        tool_res(ts, "first", json!("[output truncated]")),
+        text("p2"),
+        text("p3"),
+        turn("p4", bash_use("again", "cargo test")),
+        tool_res(ts, "again", json!("ok")),
+    ];
+    super::write_jsonl(&dir, "proj/session.jsonl", &lines);
+    let doc = super::run_json(
+        "polls",
+        &["--agent", "claude", "--claude-root", dir.to_str().unwrap()],
+    );
+    let summary = &doc["detectors"]["polls"]["summary"];
+    assert_eq!(summary["truncated_outputs"], 1);
+    assert_eq!(summary["truncation_reruns"], 0);
+}
+
+#[test]
 fn truncation_reruns_flag_repeats_within_two_turns_only() {
     // Patrick Jane always notices when the same command repeats within 2 turns of a cut output.
     let dir = super::temp_dir("tr", "truncation");
