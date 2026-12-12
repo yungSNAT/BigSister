@@ -248,7 +248,12 @@ As written, this job passes when no record falls in the window. To enforce the g
 
 ## Benchmark
 
-On 12 December 2026, `bigsister` v0.5.0 was benchmarked offline on Linux x86-64 against CodeBurn v0.9.28 over 100 synthetic Claude Code sessions (6,000 replies, 20,417,000 tokens, 25,742,000 bytes): BigSister was 6.4x smaller than the rival's `node_modules` alone (7,228,960 vs 46,544,948 bytes, excluding Node.js), 78.8x faster on cold `--version` (16.618 vs 1,309.291 ms), 298.6x faster warm (2.507 vs 748.578 ms), 6.2x faster scanning all 100 sessions (235.587 vs 1,449.327 ms) and used 2.4x less peak RSS during the scan (115,128 vs 271,356 KiB). See [docs/transcript-scan-benchmark.md](docs/transcript-scan-benchmark.md) for the method, checksums and caveats.
+On 12 December 2026, `bigsister` (`main` commit `93779de1`, static `x86_64-unknown-linux-musl` binary) was benchmarked offline on Linux x86-64 against agenttrace v0.10.1 and CodeBurn v0.9.28 over 100 synthetic Claude Code sessions (6,000 replies, 20,399,000 tokens, 22,576,200 bytes), winning all 7 pre-registered rows against both tools:
+
+- **vs agenttrace v0.10.1:** 1.50x smaller binary (7,795,120 vs 11,721,312 bytes), 1.32x faster cold `--version` (26.126 vs 34.495 ms), 2.41x faster warm `--version` (1.003 vs 2.420 ms) with 3.47x lower peak RSS (1,672 vs 5,808 KiB), 1.47x faster scanning all 100 sessions (28.873 vs 42.556 ms) and 2.54x lower scan peak RSS (10,824 vs 27,460 KiB).
+- **vs CodeBurn v0.9.28:** 5.97x smaller than `node_modules` alone (7,795,120 vs 46,544,948 bytes, excluding Node.js), 51.95x faster cold `--version` (26.126 vs 1,357.272 ms), 776.93x faster warm `--version` (1.003 vs 779.264 ms), 49.84x faster scanning all 100 sessions (28.873 vs 1,439.107 ms) and 23.29x lower scan peak RSS (10,824 vs 252,132 KiB).
+
+See [docs/transcript-scan-benchmark.md](docs/transcript-scan-benchmark.md) for the full tables, method, checksums and caveats.
 
 ## Privacy
 
