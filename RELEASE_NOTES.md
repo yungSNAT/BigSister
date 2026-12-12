@@ -1,9 +1,10 @@
-# v0.6.0
+# v0.6.1
 
-BigSister v0.6.0 adds saved pre-pruning baselines with CI delta gating, new transcript adapters for Cursor and GitHub Copilot (CLI, VS Code and App), richer Antigravity and Codex discovery, and effective-date pricing schedules with an offline drift checker.
+BigSister v0.6.1 cuts Claude Code JSONL scan latency and static musl RSS, publishes the 12 December 2026 offline transcript scan benchmark, updates the binary release workflow to `release-policy v0.12.1` for Windows ARM64 packaging, and carries forward all v0.6.0 features (whose release workflow failed on Windows ARM64 before publishing).
 
 ## New since v0.5.0
 
+- Faster Claude Code JSONL scanning and lower musl RSS: zero-allocation RFC 8259 scanner, single-pass DFA prefilter, bounded 8-worker pipeline, inline `CompactId`, fast `-V`/`--version` path, lazy `PATH` scan and static musl allocator cleanup (28.9 ms / 10.8 MiB RSS on the 100-session offline benchmark).
 - Saved baselines and CI delta gate: save pre-pruning snapshots and run `diff --fail-on-delta` to catch regressions across runs.
 - Transcript adapters: support Cursor, GitHub Copilot CLI, Copilot VS Code and Copilot App SQLite stores with snapshot reconciliation.
 - Antigravity and Codex coverage: add CLI/desktop labels, Protobuf/JSON metadata, hierarchy rollups for Antigravity, and session-cleanup-archive discovery plus normalized side-event handling for Codex.
@@ -11,7 +12,12 @@ BigSister v0.6.0 adds saved pre-pruning baselines with CI delta gating, new tran
 
 ## Fixes and maintenance since v0.5.0
 
-- Security and dependency updates: update `serde_json` to `>=1.0.157` (RUSTSEC-2026-0649/0650), update `serde` from yanked `1.0.229` to `1.0.230`, and disable unused `rusqlite` default features.
+- Release packaging: pin `ryanduguid/release-policy` to `v0.12.1` (`c86cd15102fb`) and `taiki-e/install-action` to `v2.90.14` so Windows ARM64 release builds succeed without `unzip`.
+- Security and dependency updates: update `serde_json` to `>=1.0.157` (RUSTSEC-2026-0649/0650), update `serde` from yanked `1.0.229` to `1.0.230`, update workspace Rust dependencies (`#179`) and disable unused `rusqlite` default features.
+
+# v0.6.0
+
+(Superseded before publication by v0.6.1 after Windows ARM64 `unzip` packaging failure in release run 48681252668.)
 
 # v0.5.0
 
