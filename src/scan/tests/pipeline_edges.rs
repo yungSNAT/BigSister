@@ -226,10 +226,6 @@ fn effective_test_prices() -> Rc<Prices> {
 
 fn ts_policy_body() -> String {
     let u = r#""usage":{"input_tokens":1000000,"output_tokens":5,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}"#;
-    let t4 = format!(
-        r#"{{"type":"assistant","sessionId":"s1","timestamp":"2026-11-10T12:00:00Z","uuid":"t4","message":{{"model":"claude-sonnet-4-6","id":"m4",{u}}}}}"#
-    );
-    let raw_t4 = serde_json::json!({"$serde_json::private::RawValue": t4}).to_string();
     format!(
         concat!(
             r#"{{"type":"assistant","sessionId":"s1","timestamp": "2026-11-10T12:00:00Z","uuid":"t1","message":{{"model":"claude-sonnet-4-6","id":"m1",{u}}}}}"#,
@@ -237,10 +233,13 @@ fn ts_policy_body() -> String {
             r#"{{"type":"assistant","sessionId":"s1","timestamp":"2026-11-09T12:00:00Z","timestamp":"2026-11-10T12:00:00Z","uuid":"t2","message":{{"model":"claude-sonnet-4-6","id":"m2",{u}}}}}"#,
             "\n",
             r#"{{"type":"assistant","sessionId":"s1","timestamp":"not-a-date","uuid":"t3","message":{{"model":"claude-sonnet-4-6","id":"m3","timestamp":"2026-11-10T12:00:00Z",{u}}}}}"#,
-            "\n{raw_t4}\n"
+            "\n",
+            r#"{{"type":"assistant","sessionId":"s1","timestamp":"2026-11-10T12:00:00Z","uuid":"t4","message":{{"model":"claude-sonnet-4-6","id":"m4",{u}}},"extra":{{"$serde_json::private::RawValue":"0"}}}}"#,
+            "\n",
+            r#"{{"type":"assistant","sessionId":"s1","timestamp":"2026-11-10T12:00:00Z","uuid":"t5","message":{{"model":"claude-sonnet-4-6","id":"m5",{u}}},"extra":{{"$serde_json::private::RawValue":"not-json"}}}}"#,
+            "\n"
         ),
-        u = u,
-        raw_t4 = raw_t4
+        u = u
     )
 }
 
@@ -284,15 +283,21 @@ fn timestamp_policy_matches_across_slim_and_full_paths() {
     assert_eq!(s_slim.summary, s_full.summary);
     assert_eq!(s_slim.tables[0].rows, s_full.tables[0].rows);
     assert_eq!(s_slim.tables[1].rows, s_full.tables[1].rows);
-    let unpriced = s_slim.summary.iter().find(|(k, _)| k == "replies_unpriced");
-    assert_eq!(unpriced.map(|(_, v)| v), Some(&serde_json::json!(1)));
-    assert!(s_slim.tables[0].rows[0].contains(&serde_json::json!(200.0)));
+    let field = |k| s_slim.summary.iter().find(|(n, _)| n == k).map(|(_, v)| v);
+    assert_eq!(field("replies"), Some(&serde_json::json!(4)));
+    assert_eq!(field("replies_unpriced"), Some(&serde_json::json!(1)));
+    assert!(s_slim.tables[0].rows[0].contains(&serde_json::json!(300.0)));
+    let expected_day = crate::time::parse_ts("2026-11-10T12:00:00Z")
+        .expect("ts")
+        .to_zoned_datetime(jiff::tz::TimeZone::system())
+        .date()
+        .to_string();
     assert!(s_slim.tables[1].rows.iter().any(|r| r[0] == "(none)"));
     assert!(
         s_slim.tables[1]
             .rows
             .iter()
-            .any(|r| r[0] != "(none)" && r.contains(&serde_json::json!(200.0)))
+            .any(|r| r[0] == expected_day && r.contains(&serde_json::json!(300.0)))
     );
     fs::remove_dir_all(&dir).expect("clean up");
 }
