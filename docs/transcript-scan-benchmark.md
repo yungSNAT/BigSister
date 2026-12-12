@@ -28,7 +28,7 @@ On 12 December 2026, `bigsister` (`main` commit `93779de1`, static `x86_64-unkno
 
 ## Method
 
-- **Machine:** Linux x86-64 (AMD Ryzen 7 4800H, 16 threads, 30.75 GiB RAM, CachyOS Linux 7.3.8, Node.js v22.23.5). Load average was `1.28 0.95 1.03` before timing and `1.62 1.07 1.06` afterwards. All binaries and corpus files resided on disk-backed storage so `drop_caches` evicted executable pages genuinely before every cold trial.
+- **Machine:** Linux x86-64 (AMD Ryzen 7 4800H, 16 threads, 30.75 GiB RAM, CachyOS Linux 7.3.8, Node.js v22.23.5). Load average was `1.28 0.95 1.03` before timing and `1.62 1.07 1.06` afterwards. All binaries and corpus files were placed on disk-backed storage (rather than tmpfs) before running `sync; echo 3 > /proc/sys/vm/drop_caches` prior to each cold trial.
 - **Versions and artifacts:**
   - BigSister `main` commit `93779de1a6feea812f85353ad74fe237bbb45bfb` built with `cargo build --locked --release --target x86_64-unknown-linux-musl` (standalone static binary `7,795,120` bytes, SHA-256 `b30983604681025057b2ab375dc9fb5808d496f672807ff546957f26e8f3b0b1`).
   - agenttrace v0.10.1 (`agenttrace-linux-amd64`, `11,721,312` bytes, SHA-256 `3f0159f2eca56717cc5e76a317e495b464fbdc5c9f2610665ef574c6a6d311b6`).
