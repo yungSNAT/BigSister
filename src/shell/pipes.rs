@@ -5,7 +5,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::{command_words, is_assignment, program, split, ssh_remote};
+use super::{Segment, command_words, is_assignment, program, split, ssh_remote};
 
 /// A test, build or lint runner at the start of a command, optionally behind a package
 /// runner.
@@ -62,8 +62,65 @@ pub struct PipeCheck {
     pub filtered: bool,
     /// The piped runner runs over `ssh`, where the remote shell's settings are unknown.
     pub remote: bool,
-    /// Sets `pipefail` or reads `PIPESTATUS`.
+    /// Each runner piped into a filter runs with `pipefail` on, or the command right
+    /// after its pipeline reads `PIPESTATUS` (zsh: `pipestatus`).
     pub guarded: bool,
+}
+
+/// Whether a simple command turns `pipefail` on (`Some(true)`) or off
+/// (`Some(false)`): `set -o`/`+o pipefail` (or a flag cluster such as `-euo`),
+/// `shopt -so`/`-uo pipefail`, or zsh's `setopt`/`unsetopt pipefail`, whose option
+/// names ignore case and underscores and take a `no` prefix. A subshell or group,
+/// as in `(set -o pipefail; …)`, sets it for the commands inside.
+fn pipefail_setting(words: &[&str]) -> Option<bool> {
+    let words: Vec<&str> = words
+        .iter()
+        .map(|w| w.trim_start_matches(['(', '{']))
+        .filter(|w| !w.is_empty())
+        .collect();
+    let (first, rest) = words.split_first()?;
+    match program(first).as_str() {
+        "set" => rest.windows(2).rev().find_map(|p| {
+            let flags = p[0].strip_suffix('o').filter(|_| p[1] == "pipefail")?;
+            let on = flags.strip_prefix('-').map(|_| true);
+            on.or_else(|| flags.strip_prefix('+').map(|_| false))
+        }),
+        "shopt" if rest.contains(&"pipefail") => {
+            let flags: String = rest.iter().filter_map(|w| w.strip_prefix('-')).collect();
+            match (
+                flags.contains('o'),
+                flags.contains('s'),
+                flags.contains('u'),
+            ) {
+                (true, true, false) => Some(true),
+                (true, false, true) => Some(false),
+                _ => None,
+            }
+        }
+        cmd @ ("setopt" | "unsetopt") => rest.iter().rev().find_map(|w| {
+            let on = cmd == "setopt";
+            match w.to_ascii_lowercase().replace('_', "").as_str() {
+                "pipefail" => Some(on),
+                "nopipefail" => Some(!on),
+                _ => None,
+            }
+        }),
+        _ => None,
+    }
+}
+
+/// Whether the command right after the pipeline that segment `i` starts reads that
+/// pipeline's exit statuses; any later command has replaced them with its own.
+fn status_read_after(segs: &[Segment], i: usize) -> bool {
+    (i..segs.len())
+        .find(|&k| !segs[k].piped)
+        .is_some_and(|end| {
+            segs.get(end + 1).is_some_and(|next| {
+                next.words
+                    .iter()
+                    .any(|w| w.contains("PIPESTATUS") || w.contains("pipestatus"))
+            })
+        })
 }
 
 /// Judges each segment of a command: a runner whose segment pipes into a filter, or an
@@ -71,49 +128,55 @@ pub struct PipeCheck {
 #[must_use]
 pub fn pipe_check(cmd: &str) -> PipeCheck {
     let segs = split(cmd);
-    let mut check = PipeCheck {
-        guarded: segs
-            .iter()
-            .flat_map(|s| &s.words)
-            .any(|w| w.contains("pipefail") || w.contains("PIPESTATUS")),
-        ..PipeCheck::default()
-    };
+    let mut check = PipeCheck::default();
+    let mut pipefail = false;
+    let mut local_pipe = false;
+    let mut all_guarded = true;
     for (i, seg) in segs.iter().enumerate() {
         let words = command_words(&seg.words);
-        let next = segs
-            .get(i + 1)
-            .filter(|_| seg.piped)
-            .and_then(|next| command_words(&next.words).first().map(|w| program(w)));
-        let into_tail = next
-            .as_deref()
-            .is_some_and(|p| matches!(p, "tail" | "head"));
-        let into_filter = next.as_deref().is_some_and(|p| FILTERS.contains(&p));
+        if let Some(on) = pipefail_setting(&words) {
+            pipefail = on;
+        }
+        let (into_tail, into_filter) = piped_into(&segs, i);
         let remote = match words.first() {
             Some(w) if program(w) == "ssh" => ssh_remote(&words[1..]).map(|r| pipe_check(&r)),
             _ => None,
         };
-        match remote {
+        let runner = match remote {
             Some(inner) if inner.runner => {
-                check.runner = true;
-                if into_tail || into_filter {
-                    check.piped |= into_tail;
-                    check.filtered |= into_filter;
-                } else if inner.piped || inner.filtered {
+                if !(into_tail || into_filter) && (inner.piped || inner.filtered) {
                     check.piped |= inner.piped;
                     check.filtered |= inner.filtered;
                     check.remote = true;
                 }
+                true
             }
-            Some(_) => {}
-            None if runs_tests(&words) => {
-                check.runner = true;
-                check.piped |= into_tail;
-                check.filtered |= into_filter;
-            }
-            None => {}
+            Some(_) => false,
+            None => runs_tests(&words),
+        };
+        check.runner |= runner;
+        if runner && (into_tail || into_filter) {
+            check.piped |= into_tail;
+            check.filtered |= into_filter;
+            local_pipe = true;
+            all_guarded &= pipefail || status_read_after(&segs, i);
         }
     }
+    check.guarded = local_pipe && all_guarded;
     check
+}
+
+/// Whether segment `i` pipes into `tail` or `head`, and whether into another filter.
+fn piped_into(segs: &[Segment], i: usize) -> (bool, bool) {
+    let next = segs
+        .get(i + 1)
+        .filter(|_| segs[i].piped)
+        .and_then(|next| command_words(&next.words).first().map(|w| program(w)));
+    let next = next.as_deref();
+    (
+        next.is_some_and(|p| matches!(p, "tail" | "head")),
+        next.is_some_and(|p| FILTERS.contains(&p)),
+    )
 }
 
 /// Programs that run the command after them, as in `agent-heavy -- cargo test`.

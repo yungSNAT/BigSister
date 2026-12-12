@@ -227,6 +227,49 @@ fn pipe_checks() {
 }
 
 #[test]
+fn pipe_checks_guard_only_when_pipefail_is_on_or_the_status_is_read() {
+    for guarded in [
+        "set -o pipefail; cargo test | tail -5",
+        "set -euo pipefail\ncargo test 2>&1 | tail -5",
+        "set -e -o pipefail && pytest -q | grep -v PASSED",
+        "shopt -so pipefail; cargo test | tail",
+        "shopt -s -o pipefail; cargo test | tail",
+        "setopt pipefail; cargo test | tail",
+        "setopt PIPE_FAIL; cargo test | tail",
+        "setopt pipefail extended_glob; cargo test | tail",
+        "cargo test | tail -5; exit ${PIPESTATUS[0]}",
+        "cargo test | tail -5; exit $pipestatus[1]",
+        "cargo test 2>&1 | tail -5 && exit ${PIPESTATUS[0]}",
+        "set -o pipefail; cargo build | tail; cargo test | tail",
+        "(set -o pipefail; cargo test | tail -5)",
+        "{ set -o pipefail; cargo test | tail -5; }",
+        "set -o pipefail; ssh build-box cargo test | tail",
+    ] {
+        assert!(pipe_check(guarded).guarded, "{guarded}");
+    }
+    for unguarded in [
+        "set +o pipefail; cargo test | tail -5",
+        "set -o pipefail; set +o pipefail; cargo test | tail -5",
+        "shopt -uo pipefail; cargo test | tail",
+        "shopt -s pipefail; cargo test | tail",
+        "unsetopt pipefail; cargo test | tail",
+        "setopt no_pipefail; cargo test | tail",
+        "cargo test | tail -5; set -o pipefail",
+        "cargo test | tail -5; echo pipefail",
+        "echo ${PIPESTATUS[0]}; cargo test | tail -5",
+        "cargo test | tail -5; ls; echo ${PIPESTATUS[0]}",
+        "cargo test | tail -5 | grep -c x; echo ok; echo ${PIPESTATUS[0]}",
+        "cargo build | tail; set -o pipefail; cargo test | tail",
+        "cargo test --features pipefail | tail",
+        "ssh build-box cargo test | tail",
+        "set -o pipefail; ssh build-box 'cargo test | tail'",
+        "set -o pipefail; cargo test",
+    ] {
+        assert!(!pipe_check(unguarded).guarded, "{unguarded}");
+    }
+}
+
+#[test]
 fn pipe_checks_ignore_quoted_text() {
     assert!(!pipe_check(r#"git commit -m "fix cargo test | tail output""#).runner);
     let local = pipe_check("cargo test -p ssh-config 2>&1 | tail -3");
