@@ -306,7 +306,7 @@ fn timestamp_policy_matches_across_slim_and_full_paths() {
 fn reply_priced_whatever_the_order_or_spacing_of_its_message_keys() {
     let dir = test_dir("model-key-order");
     let _ = fs::remove_dir_all(&dir);
-    let u = r#""usage":{"input_tokens":1000000,"output_tokens":5}"#;
+    let u = r#""usage":{"input_tokens":1000000,"output_tokens":5,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}"#;
     // `model` after other keys, then spaced, then a synthetic reply in the same order.
     let body = format!(
         concat!(
