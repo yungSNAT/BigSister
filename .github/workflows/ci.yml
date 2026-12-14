@@ -65,6 +65,7 @@ jobs:
             cargo clippy --locked --manifest-path bench/Cargo.toml --all-targets -- -D warnings
             cargo test --locked --manifest-path bench/Cargo.toml
             shellcheck bench/run.sh
+            gcc -Wall -Werror -O2 -static -o /dev/null bench/sup.c
           fi
           cargo build --locked --release
       - name: Run the release build on the fixtures

@@ -1,4 +1,4 @@
-/* vfork + wait4 supervisor: sup <uid> <gid> <stdout-file> <prog> [args...] -> "ns maxrss_kib status"
+/* vfork + wait4 supervisor: sup <uid> <gid> <stdout-file> <prog> [args...] -> "ns<TAB>maxrss_kib<TAB>status"
  * Build it static (gcc -O2 -static): until execve the vforked child shares this process's
  * memory, which its ru_maxrss also counts, so the supervisor must stay tiny. */
 #define _GNU_SOURCE
@@ -20,6 +20,7 @@ int main(int argc, char **argv) {
     struct timespec a, b;
     clock_gettime(CLOCK_MONOTONIC, &a);
     pid_t pid = vfork();
+    if (pid < 0) return 2;
     if (pid == 0) {
         dup2(out, 1);
         if (setgroups(0, NULL) || setgid(gid) || setuid(uid)) _exit(126);
@@ -28,9 +29,9 @@ int main(int argc, char **argv) {
     }
     int st;
     struct rusage ru;
-    wait4(pid, &st, 0, &ru);
+    if (wait4(pid, &st, 0, &ru) != pid) return 2;
     clock_gettime(CLOCK_MONOTONIC, &b);
     long long ns = (b.tv_sec - a.tv_sec) * 1000000000LL + (b.tv_nsec - a.tv_nsec);
-    printf("%lld %ld %d\n", ns, ru.ru_maxrss, st);
+    printf("%lld\t%ld\t%d\n", ns, ru.ru_maxrss, st);
     return 0;
 }

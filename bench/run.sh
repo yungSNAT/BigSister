@@ -10,6 +10,7 @@
 set -euo pipefail
 
 BIGSISTER_VERSION=0.6.1
+BIGSISTER_SHA256=9778d7d9406f2ee9a8bdf7223b7d4e9342a34bd1939a470356500e70ec3ac613
 AGENTTRACE_VERSION=0.10.1
 AGENTTRACE_SHA256=3f0159f2eca56717cc5e76a317e495b464fbdc5c9f2610665ef574c6a6d311b6
 NODE_VERSION=22.23.5
@@ -40,21 +41,24 @@ timed() {
 	work=$1 uid=$2 gid=$3
 	[ "$(id -u)" = 0 ] || die "--timed needs root"
 	[ "$(tail -n +3 /proc/net/dev | cut -d: -f1 | tr -d ' ')" = lo ] || die "--timed must run in a new network namespace (unshare -n)"
+	[ -e "${work:?}/.bigsister-bench" ] || die "$work was not made by run.sh"
 	umask 022
 	cd "$work"
 	local home=$work/home c
 	projects=$home/.claude/projects
 	cb=$work/codeburn/node_modules/codeburn/dist/cli.js
 	export PATH=/usr/bin:/bin HOME=$home LANG=C.UTF-8
-	sup() { "$work/bin/sup" "$uid" "$gid" "$@"; }
-	wipe() { find "$home" -mindepth 1 -maxdepth 1 ! -name .claude -exec rm -rf {} +; }
+	# Tools read no terminal, and their stderr goes to out/stderr.log, outside the timing.
+	sup() { "$work/bin/sup" "$uid" "$gid" "$@" </dev/null 2>>out/stderr.log; }
+	# Every tool cache and config folder goes; only the corpus stays.
+	wipe() { find "$home" "$home/.claude" -mindepth 1 -maxdepth 1 ! -name .claude ! -name projects -exec rm -rf {} +; }
 	drop() {
-		sync
+		sync -f "$work"
 		echo 3 >/proc/sys/vm/drop_caches
 	}
 	run() {
 		cmd "$1" "$2"
-		printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$(sup /dev/null "${c[@]}" | tr ' ' '\t')" >>results.tsv
+		printf '%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$(sup /dev/null "${c[@]}")" >>results.tsv
 	}
 	order() {
 		case $(($1 % 3)) in
@@ -67,7 +71,7 @@ timed() {
 	local t status
 	for t in bs at cb; do
 		cmd scan "$t"
-		status=$(sup "out/$t.json" "${c[@]}" | cut -d' ' -f3)
+		status=$(sup "out/$t.json" "${c[@]}" | cut -f3)
 		[ "$status" = 0 ] || die "$t scan for the parity check exited with wait status $status"
 	done
 	"$work/target/release/bench-kit" parity out
@@ -94,8 +98,10 @@ if [ "${1:-}" = --timed ]; then
 fi
 
 [ $# = 1 ] || die "usage: bench/run.sh <work-dir>"
+[ "$(id -u)" != 0 ] || die "run as a normal user; the timed phase uses sudo"
 mkdir -p "$1"
 work=$(cd "$1" && pwd)
+[ "$(stat -f -c %T "$work")" != tmpfs ] || die "$work is on tmpfs, where dropping the page cache does nothing"
 # Refuse to clear a folder this script did not make.
 if [ -n "$(ls -A "$work")" ] && [ ! -e "$work/.bigsister-bench" ]; then
 	die "$work is not empty and was not made by run.sh"
@@ -112,10 +118,9 @@ sum "$AGENTTRACE_SHA256" "$work/bin/agenttrace"
 tgz=bigsister-$BIGSISTER_VERSION-x86_64-unknown-linux-musl.tar.gz
 rel=https://github.com/yungSNAT/BigSister/releases/download/v$BIGSISTER_VERSION
 fetch "$rel/$tgz" "$work/dl/$tgz"
-fetch "$rel/SHA256SUMS" "$work/dl/SHA256SUMS"
-(cd "$work/dl" && grep " $tgz\$" SHA256SUMS | sha256sum -c --quiet)
 tar -xzf "$work/dl/$tgz" -C "$work/dl"
 find "$work/dl" -type f -name bigsister -exec cp {} "$work/bin/bigsister" \;
+sum "$BIGSISTER_SHA256" "$work/bin/bigsister"
 chmod 755 "$work/bin/bigsister" "$work/bin/agenttrace"
 
 node=node-v$NODE_VERSION-linux-x64
