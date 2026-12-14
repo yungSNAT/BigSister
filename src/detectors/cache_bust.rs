@@ -428,24 +428,17 @@ impl Tracker {
         if ctx.one_hour_session || ctx.one_hour_write {
             return;
         }
-        #[expect(
-            clippy::cast_precision_loss,
-            reason = "token counts stay far below 2^52"
-        )]
-        if ctx.write > 0 {
-            let extra_m = (ctx.write as f64 / 1e6) * TTL_1H_PREMIUM;
-            self.ttl_1h_extra_mtok += extra_m;
-            if let Some(usd) = ctx.price {
-                self.ttl_1h_extra_usd += extra_m * usd;
-            }
-        }
         let in_ttl_band = ctx.gap.is_some_and(|g| {
             g > SignedDuration::from_secs(SUB_TTL_SECS)
-                && g <= SignedDuration::from_secs(ONE_HOUR_SECS)
+                && g < SignedDuration::from_secs(ONE_HOUR_SECS)
         });
-        if !ctx.fresh
+        let non_ttl_bust = self.tool_load_since_reply
+            || self.mid_edit_since_reply
+            || self.has_seen_parent(ctx.parent_uuid.as_ref());
+        let avoided = if !ctx.fresh
             && ctx.rebuilt > 0
             && in_ttl_band
+            && !non_ttl_bust
             && ctx.prev_model.is_none_or(|pm| pm == ctx.model)
         {
             self.ttl_1h_avoidable_rebuilds += 1;
@@ -457,6 +450,21 @@ impl Tracker {
             self.ttl_1h_saved_mtok += saved_m;
             if let Some(usd) = ctx.price {
                 self.ttl_1h_saved_usd += saved_m * usd;
+            }
+            ctx.rebuilt
+        } else {
+            0
+        };
+        let remaining_writes = ctx.write.saturating_sub(avoided);
+        if remaining_writes > 0 {
+            #[expect(
+                clippy::cast_precision_loss,
+                reason = "token counts stay far below 2^52"
+            )]
+            let extra_m = (remaining_writes as f64 / 1e6) * TTL_1H_PREMIUM;
+            self.ttl_1h_extra_mtok += extra_m;
+            if let Some(usd) = ctx.price {
+                self.ttl_1h_extra_usd += extra_m * usd;
             }
         }
     }
@@ -565,25 +573,35 @@ mod tests {
     #[test]
     fn ttl_1h_roi_distinguishes_avoidable_rebuilds_from_keep_5m_and_1h_sessions() {
         let mut t = Tracker::default();
-        // 1M 5m write -> extra 0.75 * $3 = $2.25; 10-min idle rebuild of 1M -> saves 1.15 * $3 = $3.45; net = +$1.20.
+        // 1M 5m write entirely rebuilt at 10-min gap -> avoided write pays $0 extra, saves 1.15 * $3 = $3.45.
+        t.on_reply(reply(Some(600), 1_000_000, 1_000_000, false));
+        // Partial rebuild: 1M written, 400k rebuilt -> 600k new writes pay 0.75 * $3 = $1.35; 400k saved = $1.38.
+        t.on_reply(reply(Some(600), 1_000_000, 400_000, false));
+        // Boundaries: exactly 300s and exactly 3600s are NOT avoidable (1M each pays $2.25 extra).
+        t.on_reply(reply(Some(300), 1_000_000, 1_000_000, false));
+        t.on_reply(reply(Some(3600), 1_000_000, 1_000_000, false));
+        // Non-TTL invalidation (tool load) at 10-min gap is NOT avoidable.
+        t.tool_load_since_reply = true;
         t.on_reply(reply(Some(600), 1_000_000, 1_000_000, false));
         // 1h session is excluded from 5m->1h switching ROI.
         t.on_reply(reply(Some(600), 1_000_000, 1_000_000, true));
 
         let opts = Opts::default();
         let summary: BTreeMap<String, Value> = t.summary(&opts).into_iter().collect();
-        assert_eq!(summary["ttl_1h_avoidable_rebuilds"], json!(1));
-        assert_eq!(summary["ttl_1h_saved_usd_est"], json!(3.45));
-        assert_eq!(summary["ttl_1h_extra_write_usd_est"], json!(2.25));
-        assert_eq!(summary["ttl_1h_net_usd_est"], json!(1.2));
+        assert_eq!(summary["ttl_1h_avoidable_rebuilds"], json!(2));
+        // Saved: (1.0 + 0.4) * 1.15 * $3 = $4.83.
+        assert_eq!(summary["ttl_1h_saved_usd_est"], json!(4.83));
+        // Extra: (0.0 + 0.6 + 1.0 + 1.0 + 1.0) * 0.75 * $3 = 3.6 * 2.25 = $8.10.
+        assert_eq!(summary["ttl_1h_extra_write_usd_est"], json!(8.1));
+        assert_eq!(summary["ttl_1h_net_usd_est"], json!(-3.27));
 
         let rate_opts = Opts {
             usd_per_mtok: Some(10.0),
             ..Opts::default()
         };
         let rated: BTreeMap<String, Value> = t.summary(&rate_opts).into_iter().collect();
-        assert_eq!(rated["ttl_1h_saved_usd_est"], json!(11.5));
-        assert_eq!(rated["ttl_1h_extra_write_usd_est"], json!(7.5));
-        assert_eq!(rated["ttl_1h_net_usd_est"], json!(4.0));
+        assert_eq!(rated["ttl_1h_saved_usd_est"], json!(16.1));
+        assert_eq!(rated["ttl_1h_extra_write_usd_est"], json!(27.0));
+        assert_eq!(rated["ttl_1h_net_usd_est"], json!(-10.9));
     }
 }
