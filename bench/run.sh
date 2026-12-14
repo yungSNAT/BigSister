@@ -24,6 +24,10 @@ die() {
 	exit 1
 }
 
+# Whether folder $1 belongs to user $2 and nobody else can write to it, so the root phase
+# can trust what is inside.
+private() { [ "$(stat -c %u "$1")" = "$2" ] && [ -z "$(find "$1" -maxdepth 0 -perm /022)" ]; }
+
 # The command for one row and tool, in the caller's array c.
 cmd() {
 	case $1:$2 in
@@ -41,19 +45,22 @@ timed() {
 	work=$1 uid=$2 gid=$3
 	[ "$(id -u)" = 0 ] || die "--timed needs root"
 	[ "$(tail -n +3 /proc/net/dev | cut -d: -f1 | tr -d ' ')" = lo ] || die "--timed must run in a new network namespace (unshare -n)"
-	[ -e "${work:?}/.bigsister-bench" ] || die "$work was not made by run.sh"
+	# Root works only inside the pinned folder, by relative paths.
+	cd -P "${work:?}"
+	private . "$uid" || die "$work must belong to user $uid and be writable by nobody else"
+	[ -e .bigsister-bench ] || die "$work was not made by run.sh"
 	umask 022
-	cd "$work"
 	local home=$work/home c
 	projects=$home/.claude/projects
 	cb=$work/codeburn/node_modules/codeburn/dist/cli.js
 	export PATH=/usr/bin:/bin HOME=$home LANG=C.UTF-8
 	# Tools read no terminal, and their stderr goes to out/stderr.log, outside the timing.
-	sup() { "$work/bin/sup" "$uid" "$gid" "$@" </dev/null 2>>out/stderr.log; }
+	sup() { ./bin/sup "$uid" "$gid" "$@" </dev/null 2>>out/stderr.log; }
 	# Every tool cache and config folder goes; only the corpus stays.
-	wipe() { find "$home" "$home/.claude" -mindepth 1 -maxdepth 1 ! -name .claude ! -name projects -exec rm -rf {} +; }
+	# find follows no symlink, so a linked home or .claude is not walked through.
+	wipe() { find ./home -mindepth 1 -maxdepth 2 ! -path ./home/.claude ! -path ./home/.claude/projects -exec rm -rf {} +; }
 	drop() {
-		sync -f "$work"
+		sync -f . /usr
 		echo 3 >/proc/sys/vm/drop_caches
 	}
 	run() {
@@ -74,7 +81,7 @@ timed() {
 		status=$(sup "out/$t.json" "${c[@]}" | cut -f3)
 		[ "$status" = 0 ] || die "$t scan for the parity check exited with wait status $status"
 	done
-	"$work/target/release/bench-kit" parity out
+	./target/release/bench-kit parity out
 
 	: >results.tsv
 	echo "load before: $(cut -d' ' -f1-3 /proc/loadavg)"
@@ -101,6 +108,7 @@ fi
 [ "$(id -u)" != 0 ] || die "run as a normal user; the timed phase uses sudo"
 mkdir -p "$1"
 work=$(cd "$1" && pwd)
+private "$work" "$(id -u)" || die "$work must be yours and writable by nobody else"
 [ "$(stat -f -c %T "$work")" != tmpfs ] || die "$work is on tmpfs, where dropping the page cache does nothing"
 # Refuse to clear a folder this script did not make.
 if [ -n "$(ls -A "$work")" ] && [ ! -e "$work/.bigsister-bench" ]; then
