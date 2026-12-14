@@ -60,6 +60,11 @@ jobs:
           if [ "$RUNNER_OS" = Linux ]; then
             # The fuzz target runs only on a schedule; check that it still builds.
             cargo check --locked --manifest-path fuzz/Cargo.toml
+            # bench/run.sh needs root, so it runs by hand; check the kit's code and script.
+            cargo fmt --check --manifest-path bench/Cargo.toml
+            cargo clippy --locked --manifest-path bench/Cargo.toml --all-targets -- -D warnings
+            cargo test --locked --manifest-path bench/Cargo.toml
+            shellcheck bench/run.sh
           fi
           cargo build --locked --release
       - name: Run the release build on the fixtures
