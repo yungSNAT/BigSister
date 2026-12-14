@@ -621,6 +621,8 @@ impl Cache {
             write_mult: u.multiplier,
             price: meta.price,
             fresh: self.fresh,
+            one_hour_session: self.one_hour,
+            one_hour_write: u.one_hour,
             uuid: meta.uuid,
             parent_uuid: meta.parent_uuid,
             has_tool_load: meta.has_tool_load,

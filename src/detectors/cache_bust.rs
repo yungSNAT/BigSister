@@ -14,6 +14,10 @@ use crate::scan::{CompactId, Record};
 
 /// Threshold below which a cache rebuild cannot be explained by the 5-minute TTL.
 const SUB_TTL_SECS: i64 = 5 * 60;
+/// Upper bound of idle gaps that a 1-hour cache TTL would have survived.
+const ONE_HOUR_SECS: i64 = 60 * 60;
+/// Extra write-price multiplier (2.0 - 1.25) paid when moving 5-minute writes to 1-hour TTL.
+const TTL_1H_PREMIUM: f64 = 0.75;
 
 /// Tool calls that load new tool definitions or swap modes and can invalidate a prefix.
 const BUST_COLUMNS: [&str; 10] = [
@@ -65,6 +69,8 @@ pub(super) struct ReplyCtx<'a> {
     pub write_mult: f64,
     pub price: Option<f64>,
     pub fresh: bool,
+    pub one_hour_session: bool,
+    pub one_hour_write: bool,
     pub uuid: Option<CompactId>,
     pub parent_uuid: Option<CompactId>,
     pub has_tool_load: bool,
@@ -145,6 +151,11 @@ pub(super) struct Tracker {
     priced_input: u64,
     total_mtok: f64,
     total_usd: f64,
+    ttl_1h_avoidable_rebuilds: u64,
+    ttl_1h_extra_mtok: f64,
+    ttl_1h_extra_usd: f64,
+    ttl_1h_saved_mtok: f64,
+    ttl_1h_saved_usd: f64,
     busts: BTreeMap<(&'static str, BustCause), BustRow>,
 }
 
@@ -214,6 +225,7 @@ impl Tracker {
         let read_mult = read_multiplier(ctx.model);
         if ctx.in_window {
             self.add_total(&ctx, read_mult);
+            self.add_ttl_roi(&ctx, read_mult);
             if !ctx.fresh
                 && ctx.rebuilt > 0
                 && ctx.gap.is_some_and(|g| {
@@ -251,6 +263,9 @@ impl Tracker {
         let write_usd = sum_finite(self.busts.values().map(|b| b.write_usd(opts.usd_per_mtok)));
         let penalty_usd = self.total_penalty_usd(opts.usd_per_mtok);
         let total_usd = self.total_usd(opts.usd_per_mtok);
+        let ttl_saved = self.ttl_1h_saved_usd(opts.usd_per_mtok);
+        let ttl_extra = self.ttl_1h_extra_usd(opts.usd_per_mtok);
+        let ttl_net = ttl_saved.zip(ttl_extra).map(|(s, e)| s - e);
         vec![
             ("sub_ttl_busts".to_owned(), json!(count)),
             ("sub_ttl_bust_tokens".to_owned(), json!(rebuilt)),
@@ -266,6 +281,16 @@ impl Tracker {
                 "sub_ttl_bust_penalty_usd_est".to_owned(),
                 round_cents(penalty_usd),
             ),
+            (
+                "ttl_1h_avoidable_rebuilds".to_owned(),
+                json!(self.ttl_1h_avoidable_rebuilds),
+            ),
+            ("ttl_1h_saved_usd_est".to_owned(), round_cents(ttl_saved)),
+            (
+                "ttl_1h_extra_write_usd_est".to_owned(),
+                round_cents(ttl_extra),
+            ),
+            ("ttl_1h_net_usd_est".to_owned(), round_cents(ttl_net)),
         ]
     }
 
@@ -398,6 +423,53 @@ impl Tracker {
         let v = rate.map_or(self.total_usd, |r| self.total_mtok * r);
         v.is_finite().then_some(v)
     }
+
+    fn add_ttl_roi(&mut self, ctx: &ReplyCtx<'_>, read_mult: f64) {
+        if ctx.one_hour_session || ctx.one_hour_write {
+            return;
+        }
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "token counts stay far below 2^52"
+        )]
+        if ctx.write > 0 {
+            let extra_m = (ctx.write as f64 / 1e6) * TTL_1H_PREMIUM;
+            self.ttl_1h_extra_mtok += extra_m;
+            if let Some(usd) = ctx.price {
+                self.ttl_1h_extra_usd += extra_m * usd;
+            }
+        }
+        let in_ttl_band = ctx.gap.is_some_and(|g| {
+            g > SignedDuration::from_secs(SUB_TTL_SECS)
+                && g <= SignedDuration::from_secs(ONE_HOUR_SECS)
+        });
+        if !ctx.fresh
+            && ctx.rebuilt > 0
+            && in_ttl_band
+            && ctx.prev_model.is_none_or(|pm| pm == ctx.model)
+        {
+            self.ttl_1h_avoidable_rebuilds += 1;
+            #[expect(
+                clippy::cast_precision_loss,
+                reason = "token counts stay far below 2^52"
+            )]
+            let saved_m = (ctx.rebuilt as f64 / 1e6) * (ctx.write_mult - read_mult).max(0.0);
+            self.ttl_1h_saved_mtok += saved_m;
+            if let Some(usd) = ctx.price {
+                self.ttl_1h_saved_usd += saved_m * usd;
+            }
+        }
+    }
+
+    fn ttl_1h_saved_usd(&self, rate: Option<f64>) -> Option<f64> {
+        let v = rate.map_or(self.ttl_1h_saved_usd, |r| self.ttl_1h_saved_mtok * r);
+        v.is_finite().then_some(v)
+    }
+
+    fn ttl_1h_extra_usd(&self, rate: Option<f64>) -> Option<f64> {
+        let v = rate.map_or(self.ttl_1h_extra_usd, |r| self.ttl_1h_extra_mtok * r);
+        v.is_finite().then_some(v)
+    }
 }
 
 fn sum_finite(mut iter: impl Iterator<Item = Option<f64>>) -> Option<f64> {
@@ -451,7 +523,7 @@ fn divergence(
 }
 
 /// Note explaining the sub-TTL cache-bust table and token-vs-dollar divergence.
-pub(super) const BUST_NOTE: &str = "Sub-TTL cache busts (< 5 min) flag replies that rebuilt cached tokens less than 5 minutes after the previous reply, before the shortest cache lifetime can expire, classified from transcript metadata into model swap, tool load / schema change (changed request shape, deferred tool delta, ToolSearch or plan-mode switch), mid-history edit / rewind (reduced api-request keep, rewind/microcompact system record or earlier parentUuid) or proxy or prefix change. Penalty usd est subtracts what warm cache reads would have cost at each model's cache read multiplier from write usd est; bust token share vs bust usd share and usd to token ratio show how cache-weighted dollars diverge from raw token share.";
+pub(super) const BUST_NOTE: &str = "Sub-TTL cache busts (< 5 min) flag replies that rebuilt cached tokens less than 5 minutes after the previous reply, before the shortest cache lifetime can expire, classified from transcript metadata into model swap, tool load / schema change (changed request shape, deferred tool delta, ToolSearch or plan-mode switch), mid-history edit / rewind (reduced api-request keep, rewind/microcompact system record or earlier parentUuid) or proxy or prefix change. Penalty usd est subtracts what warm cache reads would have cost at each model's cache read multiplier from write usd est; bust token share vs bust usd share and usd to token ratio show how cache-weighted dollars diverge from raw token share. The 1-hour TTL ROI lines (ttl 1h avoidable rebuilds, saved usd est, extra write usd est, net usd est) estimate whether moving 5-minute cache sessions to 1-hour TTL would save more on 5-to-60-minute idle rebuilds than the extra 0.75x write premium costs; positive net favours 1-hour TTL.";
 
 /// Extra transcript lines needed for sub-TTL cache-bust attribution.
 pub(super) fn wants_meta(line: &str) -> bool {
@@ -462,4 +534,56 @@ pub(super) fn wants_meta(line: &str) -> bool {
         || line.contains("\"tools_delta\"")
         || line.contains("\"rewind")
         || line.contains("\"microcompact")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn reply(gap_secs: Option<i64>, write: u64, rebuilt: u64, one_hour: bool) -> ReplyCtx<'static> {
+        ReplyCtx {
+            scope: "session",
+            in_window: true,
+            model: "claude-sonnet-4-6",
+            prev_model: Some("claude-sonnet-4-6"),
+            gap: gap_secs.map(SignedDuration::from_secs),
+            uncached_input: 0,
+            read: 0,
+            write,
+            rebuilt,
+            write_mult: if one_hour { 2.0 } else { 1.25 },
+            price: Some(3.0),
+            fresh: false,
+            one_hour_session: one_hour,
+            one_hour_write: one_hour,
+            uuid: None,
+            parent_uuid: None,
+            has_tool_load: false,
+        }
+    }
+
+    #[test]
+    fn ttl_1h_roi_distinguishes_avoidable_rebuilds_from_keep_5m_and_1h_sessions() {
+        let mut t = Tracker::default();
+        // 1M 5m write -> extra 0.75 * $3 = $2.25; 10-min idle rebuild of 1M -> saves 1.15 * $3 = $3.45; net = +$1.20.
+        t.on_reply(reply(Some(600), 1_000_000, 1_000_000, false));
+        // 1h session is excluded from 5m->1h switching ROI.
+        t.on_reply(reply(Some(600), 1_000_000, 1_000_000, true));
+
+        let opts = Opts::default();
+        let summary: BTreeMap<String, Value> = t.summary(&opts).into_iter().collect();
+        assert_eq!(summary["ttl_1h_avoidable_rebuilds"], json!(1));
+        assert_eq!(summary["ttl_1h_saved_usd_est"], json!(3.45));
+        assert_eq!(summary["ttl_1h_extra_write_usd_est"], json!(2.25));
+        assert_eq!(summary["ttl_1h_net_usd_est"], json!(1.2));
+
+        let rate_opts = Opts {
+            usd_per_mtok: Some(10.0),
+            ..Opts::default()
+        };
+        let rated: BTreeMap<String, Value> = t.summary(&rate_opts).into_iter().collect();
+        assert_eq!(rated["ttl_1h_saved_usd_est"], json!(11.5));
+        assert_eq!(rated["ttl_1h_extra_write_usd_est"], json!(7.5));
+        assert_eq!(rated["ttl_1h_net_usd_est"], json!(4.0));
+    }
 }
