@@ -1,3 +1,17 @@
+# v0.6.2
+
+BigSister v0.6.2 adds 1-hour cache TTL ROI summary metrics, fixes spaced JSON and non-first-key model parsing in Claude Code transcripts, adds a reproducible offline benchmark rerun kit, and enables tokenless Codecov uploads for public fork pull requests.
+
+## New since v0.6.1
+
+- Cache TTL ROI metrics (`#192`): report 1-hour cache TTL return-on-investment summaries alongside existing cache token breakdowns.
+- Offline benchmark kit (`#188`, `#186`, `#193`): add a one-command offline rerun kit (`bench/run.sh`) and publish the 14–15 December 2026 re-check figures.
+
+## Fixes and maintenance since v0.6.1
+
+- Transcript parsing (`#182`, `#187`, `#191`): count assistant turns and replies in spaced JSON transcripts across model, cache and startup scanners, and price Claude replies when `model` is not the first message key.
+- CI and quality gates (`#181`, `#184`, `#194`): add RAII temp-dir cleanup in tests, publish the verified mutation score workflow, and add a read-only tokenless `codecov-fork` job for public fork pull requests.
+
 # v0.6.1
 
 BigSister v0.6.1 cuts Claude Code JSONL scan latency and static musl RSS, publishes the 12 December 2026 offline transcript scan benchmark, updates the binary release workflow to `release-policy v0.12.1` for Windows ARM64 packaging, and carries forward all v0.6.0 features (whose release workflow failed on Windows ARM64 before publishing).
