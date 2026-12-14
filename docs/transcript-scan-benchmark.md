@@ -26,6 +26,24 @@ On 12 December 2026, `bigsister` (`main` commit `93779de1`, static `x86_64-unkno
 | 100-session JSONL scan, warm median (range), ms | 28.873 (26.144 to 39.883) | 1,439.107 (1,417.240 to 1,469.744) | 49.84x |
 | 100-session JSONL scan, peak RSS median, KiB | 10,824 | 252,132 | 23.29x |
 
+## Re-check on the v0.6.1 release
+
+On 14 December 2026 the released `bigsister` v0.6.1 was run on the same machine against the same agenttrace v0.10.1 binary and CodeBurn v0.9.28, over a corpus regenerated in the shape of the first run: 100 sessions of 60 user and assistant turn pairs, 6,000 replies, 4,770,000 input, 777,000 output, 14,850,000 cache-read and 20,000 cache-creation tokens (20,417,000 in total), 25,742,000 bytes. All 3 tools reported 100 sessions, none skipped, and these token totals; BigSister and CodeBurn also reported 6,000 replies (agenttrace's overview has no reply count). BigSister won all 7 rows against both tools.
+
+| Metric | BigSister v0.6.1 (static musl) | agenttrace v0.10.1 | CodeBurn v0.9.28 (Node.js v22.23.5) | agenttrace / BigSister | CodeBurn / BigSister |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Installed payload (bytes) | 7,644,584 | 11,721,312 | 46,545,788 (`node_modules`, excl. Node.js) | 1.53x | 6.09x |
+| Cold `--version`, median (range), ms | 23.259 (21.542 to 24.157) | 37.660 (34.772 to 42.340) | 1,488.332 (1,440.690 to 1,514.625) | 1.62x | 63.99x |
+| Cold `--version`, peak RSS median, KiB | 1,024 | 5,548 | 152,496 | 5.42x | 148.92x |
+| Warm `--version`, median (range), ms | 1.051 (0.563 to 1.100) | 3.515 (1.970 to 3.895) | 846.865 (828.335 to 858.104) | 3.34x | 805.77x |
+| Warm `--version`, peak RSS median, KiB | 960 | 5,700 | 153,564 | 5.94x | 159.96x |
+| 100-session JSONL scan, warm median (range), ms | 33.596 (29.111 to 45.249) | 49.535 (45.191 to 50.222) | 1,931.606 (1,916.807 to 1,986.099) | 1.47x | 57.50x |
+| 100-session JSONL scan, peak RSS median, KiB | 10,800 | 29,504 | 216,332 | 2.73x | 20.03x |
+
+- **Artifacts:** `bigsister-0.6.1-x86_64-unknown-linux-musl.tar.gz` from the v0.6.1 release, checked against its `SHA256SUMS` (binary SHA-256 `9778d7d9406f2ee9a8bdf7223b7d4e9342a34bd1939a470356500e70ec3ac613`); agenttrace checked against the SHA-256 above; CodeBurn installed with `npm install --no-save --ignore-scripts codeburn@0.9.28`, whose `node_modules` came to 46,545,788 bytes.
+- **Method changes:** commands, offline namespace, supervisor, cache wiping and trial counts are as below, except that the page cache was dropped before each tool's cold trial and the tools ran in a rotating order each round.
+- **Load:** `0.92 2.77 3.52` before timing and `1.33 2.67 3.46` afterwards. An earlier pass the same day, with load rising from `1.38` to `3.22`, also gave BigSister the better median on all 7 rows against both tools.
+
 ## Method
 
 - **Machine:** Linux x86-64 (AMD Ryzen 7 4800H, 16 threads, 30.75 GiB RAM, CachyOS Linux 7.3.8, Node.js v22.23.5). Load average was `1.28 0.95 1.03` before timing and `1.62 1.07 1.06` afterwards. All binaries and corpus files were placed on disk-backed storage (rather than tmpfs) before running `sync; echo 3 > /proc/sys/vm/drop_caches` prior to each cold trial.

@@ -276,6 +276,8 @@ On 12 December 2026, `bigsister` (`main` commit `93779de1`, static `x86_64-unkno
 - **vs agenttrace v0.10.1:** 1.50x smaller binary (7,795,120 vs 11,721,312 bytes), 1.32x faster cold `--version` (26.126 vs 34.495 ms), 2.41x faster warm `--version` (1.003 vs 2.420 ms) with 3.47x lower peak RSS (1,672 vs 5,808 KiB), 1.47x faster scanning all 100 sessions (28.873 vs 42.556 ms) and 2.54x lower scan peak RSS (10,824 vs 27,460 KiB).
 - **vs CodeBurn v0.9.28:** 5.97x smaller than `node_modules` alone (7,795,120 vs 46,544,948 bytes, excluding Node.js), 51.95x faster cold `--version` (26.126 vs 1,357.272 ms), 776.93x faster warm `--version` (1.003 vs 779.264 ms), 49.84x faster scanning all 100 sessions (28.873 vs 1,439.107 ms) and 23.29x lower scan peak RSS (10,824 vs 252,132 KiB).
 
+On 14 December 2026 the released v0.6.1 was re-checked against both tools over a regenerated 25,742,000-byte corpus (20,417,000 tokens) and again won all 7 rows; the [re-check](docs/transcript-scan-benchmark.md#re-check-on-the-v061-release) has the figures.
+
 See [docs/transcript-scan-benchmark.md](docs/transcript-scan-benchmark.md) for the full tables, method, checksums and caveats.
 
 ## Privacy
