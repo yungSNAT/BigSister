@@ -44,6 +44,22 @@ On 14 December 2026 the released `bigsister` v0.6.1 was run on the same machine 
 - **Method changes:** commands, offline namespace, supervisor, cache wiping and trial counts are as below, except that the page cache was dropped before each tool's cold trial and the tools ran in a rotating order each round.
 - **Load:** `0.92 2.77 3.52` before timing and `1.33 2.67 3.46` afterwards. An earlier pass the same day, with load rising from `1.38` to `3.22`, also gave BigSister the better median on all 7 rows against both tools.
 
+## Re-check against agenttrace v0.11.0
+
+On 15 December 2026 the same `bigsister` v0.6.1 binary was re-checked with `bench/run.sh` against agenttrace v0.11.0 (`agenttrace-linux-amd64`, `12,872,280` bytes, SHA-256 `be0d47bccc3dc1509697703c33c5d6df1732c00f16b6bd9ae874360e9e4c587a`) and CodeBurn v0.9.28 (`node_modules` `46,547,943` bytes, Node.js v22.23.5) over the same 100-session corpus (6,000 replies, 20,417,000 tokens, 25,742,000 bytes). Parity passed across all 3 tools, and BigSister again won all 7 pre-registered rows against both tools.
+
+| Metric | BigSister v0.6.1 (static musl) | agenttrace v0.11.0 | CodeBurn v0.9.28 (Node.js v22.23.5) | agenttrace / BigSister | CodeBurn / BigSister |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Installed payload (bytes) | 7,644,584 | 12,872,280 | 46,547,943 (`node_modules`, excl. Node.js) | 1.68x | 6.09x |
+| Cold `--version`, median (range), ms | 214.602 (86.008 to 332.947) | 255.468 (70.228 to 1,348.728) | 7,434.810 (6,053.013 to 15,699.402) | 1.19x | 34.64x |
+| Cold `--version`, peak RSS median, KiB | 1,024 | 5,740 | 155,212 | 5.61x | 151.57x |
+| Warm `--version`, median (range), ms | 1.008 (0.599 to 1.195) | 2.127 (2.002 to 3.763) | 880.560 (846.606 to 919.328) | 2.11x | 873.57x |
+| Warm `--version`, peak RSS median, KiB | 960 | 5,984 | 154,308 | 6.23x | 160.74x |
+| 100-session JSONL scan, warm median (range), ms | 32.637 (32.304 to 41.071) | 116.404 (106.337 to 132.731) | 4,236.246 (2,545.683 to 5,194.762) | 3.57x | 129.80x |
+| 100-session JSONL scan, peak RSS median, KiB | 9,360 | 16,328 | 217,668 | 1.74x | 23.26x |
+
+- **Load:** `7.11 6.43 7.43` before timing and `6.91 6.87 7.49` afterwards (same Linux x86-64 machine under `agent-heavy`).
+
 ## Method
 
 - **Machine:** Linux x86-64 (AMD Ryzen 7 4800H, 16 threads, 30.75 GiB RAM, CachyOS Linux 7.3.8, Node.js v22.23.5). Load average was `1.28 0.95 1.03` before timing and `1.62 1.07 1.06` afterwards. All binaries and corpus files were placed on disk-backed storage (rather than tmpfs) before running `sync; echo 3 > /proc/sys/vm/drop_caches` prior to each cold trial.
