@@ -159,8 +159,7 @@ fn compact_id_and_line_hints_edge_cases() {
     let line = r#"{"role":"assistant"}"#;
     let h1 = LineHints::compute(line);
     let h2 = ClaudeLineScan::scan(line).hints();
-    assert!(h1.has(LineHints::ASSISTANT) && !h1.has(LineHints::TYPE_ASSISTANT));
-    assert!(h2.has(LineHints::ASSISTANT) && !h2.has(LineHints::TYPE_ASSISTANT));
+    assert!(h1.has(LineHints::ASSISTANT) && h2.has(LineHints::ASSISTANT));
 }
 
 struct NoopPrunable;

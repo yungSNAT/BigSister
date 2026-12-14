@@ -553,7 +553,6 @@ pub enum Prefilter {
 pub struct LineHints(u8);
 
 impl LineHints {
-    pub(crate) const TYPE_ASSISTANT: u8 = 1 << 0;
     pub(crate) const ASSISTANT: u8 = 1 << 1;
     pub(crate) const TOOL_USE: u8 = 1 << 2;
     pub(crate) const TOOL_RESULT: u8 = 1 << 3;
@@ -563,9 +562,7 @@ impl LineHints {
 
     pub(crate) fn compute(line: &str) -> Self {
         let mut bits = 0u8;
-        if line.contains("\"type\":\"assistant\"") {
-            bits |= Self::TYPE_ASSISTANT | Self::ASSISTANT;
-        } else if line.contains("\"assistant\"") {
+        if line.contains("\"assistant\"") {
             bits |= Self::ASSISTANT;
         }
         if line.contains("\"tool_use\"") {

@@ -370,9 +370,7 @@ impl ClaudeLineScan {
 
     pub(super) fn hints(self) -> LineHints {
         let mut h = 0u8;
-        if self.mask & bits::TYPE_ASSISTANT != 0 {
-            h |= LineHints::TYPE_ASSISTANT | LineHints::ASSISTANT;
-        } else if self.mask & bits::ASSISTANT_Q != 0 {
+        if self.mask & bits::ASSISTANT_Q != 0 {
             h |= LineHints::ASSISTANT;
         }
         if self.mask & bits::TOOL_USE_Q != 0 {
