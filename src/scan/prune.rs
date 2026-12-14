@@ -363,9 +363,10 @@ impl ClaudeLineScan {
     }
 
     pub(super) fn model_name(self, line: &str) -> Option<&str> {
-        let end = self.model_end?;
-        let model = line[end..].split('"').next().unwrap_or("");
-        (model != "<synthetic>").then_some(model)
+        match self.model_end {
+            Some(end) => super::feed::real_model(line[end..].split('"').next().unwrap_or("")),
+            None => super::feed::message_model(line),
+        }
     }
 
     pub(super) fn hints(self) -> LineHints {

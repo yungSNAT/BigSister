@@ -177,8 +177,8 @@ fn kind(v: &Value) -> &str {
     v.get("type").and_then(Value::as_str).unwrap_or("")
 }
 
-/// A Claude `assistant` record. Written as text: `model` must come first in the message,
-/// where the scan looks for a reply's model, and a JSON object would sort its keys.
+/// A Claude `assistant` record. Written as text: `model` comes first in the message,
+/// where the scan reads a reply's model without parsing, and a JSON object would sort its keys.
 fn assistant(
     n: u64,
     model: Option<&Value>,

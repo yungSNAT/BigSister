@@ -130,7 +130,7 @@ impl MergedRecord {
         let id_json = serde_json::to_string(&scoped_id).expect("id json");
         let content = serde_json::to_string(&self.tool_uses).expect("content json");
         let usage_part = usage.map_or_else(String::new, |u| format!(",\"usage\":{u}"));
-        // Keep `"model"` first inside `"message"` so `scan::feed::claude_model_name` prices it.
+        // Keep `"model"` first inside `"message"`: `scan::feed::claude_model_name` reads it unparsed.
         out.push(format!(
             "{{\"type\":\"assistant\",\"timestamp\":{ts},\"sessionId\":{sess},\"message\":{{\"model\":{model},\"id\":{id_json},\"content\":{content}{usage_part}}}}}"
         ));

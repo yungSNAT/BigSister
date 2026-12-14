@@ -303,6 +303,67 @@ fn timestamp_policy_matches_across_slim_and_full_paths() {
 }
 
 #[test]
+fn reply_priced_whatever_the_order_or_spacing_of_its_message_keys() {
+    let dir = test_dir("model-key-order");
+    let _ = fs::remove_dir_all(&dir);
+    let u = r#""usage":{"input_tokens":1000000,"output_tokens":5}"#;
+    // `model` after other keys, then spaced, then a synthetic reply in the same order.
+    let body = format!(
+        concat!(
+            r#"{{"type":"assistant","sessionId":"s1","timestamp":"2026-11-10T12:00:00Z","uuid":"t1","message":{{"id":"m1","type":"message","role":"assistant","model":"claude-sonnet-4-5-20250929",{u}}}}}"#,
+            "\n",
+            r#"{{"type":"assistant","sessionId":"s1","timestamp":"2026-11-10T12:00:00Z","uuid":"t2","message": {{"model": "claude-sonnet-4-5-20250929","id":"m2",{u}}}}}"#,
+            "\n",
+            r#"{{"type":"assistant","sessionId":"s1","timestamp":"2026-11-10T12:00:00Z","uuid":"t3","message":{{"id":"m3","model":"<synthetic>",{u}}}}}"#,
+            "\n"
+        ),
+        u = u
+    );
+    let (slim_dir, full_dir) = (dir.join("slim"), dir.join("full"));
+    fs::create_dir_all(&slim_dir).expect("slim");
+    fs::create_dir_all(&full_dir).expect("full");
+    fs::write(slim_dir.join("a.jsonl"), &body).expect("write slim");
+    fs::write(
+        full_dir.join("a.jsonl"),
+        format!(
+            "{body}{{\"type\":\"api-request\",\"timestamp\":\"2026-11-10T12:00:00Z\",\"uuid\":\"ar1\"}}\n"
+        ),
+    )
+    .expect("write full");
+    let prices = Rc::new(Prices::bundled());
+    let (s_slim, s_full) = (
+        scan_models_section(slim_dir, &prices),
+        scan_models_section(full_dir, &prices),
+    );
+    assert_eq!(s_slim.summary, s_full.summary);
+    let field = |k| s_slim.summary.iter().find(|(n, _)| n == k).map(|(_, v)| v);
+    assert_eq!(field("replies"), Some(&serde_json::json!(2)));
+    assert_eq!(field("replies_unpriced"), Some(&serde_json::json!(0)));
+    assert_eq!(field("unpriced_input_tokens"), Some(&serde_json::json!(0)));
+    // 2 million input tokens at USD 3 per million.
+    assert!(s_slim.tables[0].rows[0].contains(&serde_json::json!(6.0)));
+    fs::remove_dir_all(&dir).expect("clean up");
+}
+
+#[test]
+fn message_model_reads_only_a_string_model_inside_an_object_message() {
+    use crate::scan::feed::message_model;
+    assert_eq!(
+        message_model(r#"{"message":{"id":"m","model":"x"}}"#),
+        Some("x")
+    );
+    assert_eq!(
+        message_model(r#"{"message":{"id":"m","model":"<synthetic>"}}"#),
+        None
+    );
+    assert_eq!(message_model(r#"{"message":{"id":"m"}}"#), None);
+    assert_eq!(message_model(r#"{"model":"x"}"#), None);
+    assert_eq!(message_model(r#"{"message":"model"}"#), None);
+    assert_eq!(message_model(r#"{"message":{"model":null}}"#), None);
+    assert_eq!(message_model(r#"{"message":{"model":"x""#), None);
+}
+
+#[test]
 fn duplicate_type_key_preserves_reply_id_for_cross_file_dedup() {
     let dir = test_dir("dup-type-key");
     let _ = fs::remove_dir_all(&dir);
