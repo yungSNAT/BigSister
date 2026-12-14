@@ -295,7 +295,7 @@ fn build_usage(
 }
 
 fn cache_wants(_s: &Session, line: &str) -> bool {
-    line.contains("\"type\":\"assistant\"")
+    line.contains("\"assistant\"")
         || line.contains("\"compact_boundary\"")
         || cache_bust::wants_meta(line)
 }
@@ -323,7 +323,7 @@ impl Detector for Cache {
 
     fn claude_scan_bits(&self) -> Option<(u64, u64)> {
         use crate::scan::claude_bits as b;
-        Some((b::TYPE_ASSISTANT | b::COMPACT_Q | b::CACHE_META, 0))
+        Some((b::ASSISTANT_Q | b::COMPACT_Q | b::CACHE_META, 0))
     }
 
     fn begin(&mut self, _s: &Session) {
