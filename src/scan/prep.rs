@@ -8,7 +8,9 @@ use std::path::Path;
 use jiff::Timestamp;
 use serde_json::Value;
 
-use super::feed::{Feed, claude_model_name, codex_model_line, is_subagent, raw_timestamp};
+use super::feed::{
+    Feed, claude_model_name, codex_model_line, has_late_model, is_subagent, raw_timestamp,
+};
 use super::files::{Lines, Open, one_line, open, open_cline, read_error};
 use super::prune::{
     ClaudeLineScan, CompactId, SlimAssistant, SlimParse, SlimUsage, parse_slim_assistant,
@@ -171,6 +173,8 @@ struct LineScan<'a> {
     exact_mask: u64,
     check_mask: u64,
     claude_model: Option<&'a str>,
+    /// No model where `claude_model_name` looks, but a `"model"` key elsewhere.
+    late_model: bool,
     claude_scan: Option<ClaudeLineScan>,
     prunable: bool,
 }
@@ -333,11 +337,27 @@ impl<'a> Prep<'a> {
         scan.prunable
             && scan.check_mask == 0
             && scan.claude_model.is_none()
+            && !scan.late_model
             && (scan.exact_mask & !self.opts.api_request_mask) == 0
             && scan
                 .claude_scan
                 .is_some_and(|sc| sc.mask & super::prune::bits::ASSISTANT_Q == 0)
             && !line.contains("$serde_json::private::")
+    }
+
+    /// A reply's model where Claude Code writes it, and otherwise whether a later `"model"`
+    /// key may name one in the line's parsed record.
+    fn claude_model<'l>(
+        &self,
+        line: &'l str,
+        blob: bool,
+        claude_scan: Option<ClaudeLineScan>,
+    ) -> (Option<&'l str>, bool) {
+        if blob || !self.session.agent.claude_shaped() {
+            return (None, false);
+        }
+        let model = claude_scan.map_or_else(|| claude_model_name(line), |sc| sc.model_name(line));
+        (model, model.is_none() && has_late_model(line))
     }
 
     fn push_line(&mut self, line: &str, out: &mut Vec<PreparedEvent>) {
@@ -358,10 +378,8 @@ impl<'a> Prep<'a> {
             _ => self.match_masks(line, blob),
         };
         let codex_model = self.session.agent == Agent::Codex && codex_model_line(line);
-        let claude_model = (!blob && self.session.agent.claude_shaped())
-            .then(|| claude_scan.map_or_else(|| claude_model_name(line), |sc| sc.model_name(line)))
-            .flatten();
-        if exact_mask == 0 && check_mask == 0 && !codex_model && claude_model.is_none() {
+        let (claude_model, late_model) = self.claude_model(line, blob, claude_scan);
+        if (exact_mask | check_mask) == 0 && !codex_model && claude_model.is_none() && !late_model {
             if !blob && push_timestamp(out, line) {
                 self.event_count += 1;
             }
@@ -376,6 +394,7 @@ impl<'a> Prep<'a> {
             exact_mask,
             check_mask,
             claude_model,
+            late_model,
             claude_scan,
             prunable: self.allow_prune
                 && !blob
@@ -406,8 +425,19 @@ impl<'a> Prep<'a> {
 
     fn build_candidate(&mut self, line: &str, scan: LineScan<'_>) -> Candidate {
         let parsed = self.parse_record(line, scan.prunable);
+        // A model after another key of `message` comes from the record parsed anyway.
+        let late = || match parsed.as_ref()? {
+            ParsedRecord::Value(v) => v.pointer("/message/model")?.as_str(),
+            ParsedRecord::Slim(idx) => self.slim[*idx].model.as_ref().map(CompactId::as_str),
+        };
         let reply = scan
             .claude_model
+            .or_else(|| {
+                scan.late_model
+                    .then(late)
+                    .flatten()
+                    .filter(|m| *m != "<synthetic>")
+            })
             .map(|model| self.claude_reply_price(model, line, parsed.as_ref()));
         let hints = if scan.check_mask != 0 && self.session.agent.claude_shaped() && !scan.blob {
             scan.claude_scan

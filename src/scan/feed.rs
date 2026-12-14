@@ -579,29 +579,21 @@ impl<'a, 'b> Feed<'a, 'b> {
     }
 }
 
+const CLAUDE_MODEL_KEY: &str = "\"message\":{\"model\":\"";
+
 pub(super) fn claude_model_name(line: &str) -> Option<&str> {
-    const KEY: &str = "\"message\":{\"model\":\"";
-    match line.find(KEY) {
-        Some(at) => real_model(line[at + KEY.len()..].split('"').next().unwrap_or("")),
-        None => message_model(line),
-    }
-}
-
-/// `message.model` when another key or a space comes before it, read by parsing the line:
-/// Claude Code writes `model` first, but other writers order and space keys as they like.
-pub(super) fn message_model(line: &str) -> Option<&str> {
-    type Object<'a> = HashMap<&'a str, &'a serde_json::value::RawValue>;
-    if !line.contains("\"model\"") {
-        return None;
-    }
-    let record: Object<'_> = serde_json::from_str(line).ok()?;
-    let message: Object<'_> = serde_json::from_str(record.get("message")?.get()).ok()?;
-    real_model(serde_json::from_str(message.get("model")?.get()).ok()?)
-}
-
-/// Claude Code writes a synthetic reply itself; no model read anything.
-pub(super) fn real_model(model: &str) -> Option<&str> {
+    let at = line.find(CLAUDE_MODEL_KEY)?;
+    let rest = &line[at + CLAUDE_MODEL_KEY.len()..];
+    let model = rest.split('"').next().unwrap_or("");
+    // Claude Code writes a synthetic reply itself; no model read anything.
     (model != "<synthetic>").then_some(model)
+}
+
+/// Whether a Claude line may name a model where `claude_model_name` does not look: after
+/// another key of `message`, or spaced. Claude Code writes `model` first, other writers
+/// as they like; the line's parsed record then gives the model.
+pub(super) fn has_late_model(line: &str) -> bool {
+    line.contains("\"model\"") && !line.contains(CLAUDE_MODEL_KEY)
 }
 
 pub(super) fn codex_model_line(line: &str) -> bool {

@@ -346,21 +346,12 @@ fn reply_priced_whatever_the_order_or_spacing_of_its_message_keys() {
 }
 
 #[test]
-fn message_model_reads_only_a_string_model_inside_an_object_message() {
-    use crate::scan::feed::message_model;
-    assert_eq!(
-        message_model(r#"{"message":{"id":"m","model":"x"}}"#),
-        Some("x")
-    );
-    assert_eq!(
-        message_model(r#"{"message":{"id":"m","model":"<synthetic>"}}"#),
-        None
-    );
-    assert_eq!(message_model(r#"{"message":{"id":"m"}}"#), None);
-    assert_eq!(message_model(r#"{"model":"x"}"#), None);
-    assert_eq!(message_model(r#"{"message":"model"}"#), None);
-    assert_eq!(message_model(r#"{"message":{"model":null}}"#), None);
-    assert_eq!(message_model(r#"{"message":{"model":"x""#), None);
+fn late_model_is_any_model_key_but_the_first_of_message() {
+    use crate::scan::feed::has_late_model;
+    assert!(has_late_model(r#"{"message":{"id":"m","model":"x"}}"#));
+    assert!(has_late_model(r#"{"message": {"model": "x"}}"#));
+    assert!(!has_late_model(r#"{"message":{"model":"x","id":"m"}}"#));
+    assert!(!has_late_model(r#"{"message":{"id":"m"}}"#));
 }
 
 #[test]
