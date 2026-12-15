@@ -319,6 +319,50 @@ fn root_cwd_transitions_and_tool_level_cwd_override_prevent_stale_base() {
 }
 
 #[test]
+fn explicit_unresolvable_cwd_clears_stale_base_at_session_and_tool_levels() {
+    let mut det = Contested::default();
+    // Baseline session writing c:/repo/src/lib.rs.
+    feed_session(
+        &mut det,
+        Agent::Claude,
+        &[(
+            claude_edit_with_cwd("2026-11-08T10:00:00Z", "c:/repo", "src/lib.rs"),
+            true,
+        )],
+    );
+    // Session moves to explicit unresolvable drive-relative cwd "c:other" -> must clear stale c:/repo.
+    feed_session(
+        &mut det,
+        Agent::Claude,
+        &[
+            (
+                claude_edit_with_cwd("2026-11-08T10:00:00Z", "c:/repo", "other.rs"),
+                true,
+            ),
+            (
+                claude_edit_with_cwd("2026-11-08T10:00:00Z", "c:other", "src/lib.rs"),
+                true,
+            ),
+        ],
+    );
+    // Session has session cwd c:/repo but explicit unresolvable tool input.cwd "c:other" -> must NOT fall back.
+    let bad_tool_cwd = json!({
+        "type": "assistant",
+        "timestamp": "2026-11-08T10:00:00Z",
+        "cwd": "c:/repo",
+        "message": {
+            "content": [{
+                "type": "tool_use",
+                "name": "Edit",
+                "input": { "cwd": "c:other", "file_path": "src/lib.rs" }
+            }]
+        }
+    });
+    feed_session(&mut det, Agent::Claude, &[(bad_tool_cwd, true)]);
+    assert_eq!(det.gate_findings(), Some(0));
+}
+
+#[test]
 fn sums_fractional_second_overlaps_before_converting_to_whole_seconds() {
     let mut det = Contested::default();
     // First disjoint overlap: [10:00:00.000, 10:00:00.750] = 750ms.

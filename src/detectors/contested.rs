@@ -142,22 +142,26 @@ fn resolve_path(path: &str, cwd: Option<&str>) -> String {
 
 impl Contested {
     fn update_cwd(&mut self, s: &Session, r: &Record<'_>) {
-        let raw = if s.agent == Agent::Codex {
-            r.value
-                .get("payload")
-                .and_then(|p| p.get("cwd"))
-                .and_then(Value::as_str)
+        let field = if s.agent == Agent::Codex {
+            r.value.get("payload").and_then(|p| p.get("cwd"))
         } else {
-            r.value.get("cwd").and_then(Value::as_str)
+            r.value.get("cwd")
         };
-        if let Some(canon) = raw.and_then(canonical_cwd) {
-            self.cwd = Some(canon);
+        if let Some(val) = field
+            && !val.is_null()
+        {
+            self.cwd = val.as_str().and_then(canonical_cwd);
         }
     }
 
-    fn note_write(&mut self, path: &str, at: Timestamp, block_cwd: Option<&str>) {
-        let resolved_block_cwd = block_cwd.and_then(canonical_cwd);
-        let base = resolved_block_cwd.as_deref().or(self.cwd.as_deref());
+    fn note_write(&mut self, path: &str, at: Timestamp, block_cwd: Option<&Value>) {
+        let resolved_block_cwd;
+        let base = if let Some(val) = block_cwd.filter(|v| !v.is_null()) {
+            resolved_block_cwd = val.as_str().and_then(canonical_cwd);
+            resolved_block_cwd.as_deref()
+        } else {
+            self.cwd.as_deref()
+        };
         let key = resolve_path(path, base);
         if key.is_empty() {
             return;
@@ -357,10 +361,7 @@ impl Detector for Contested {
             }
         } else {
             for b in tool_uses(r) {
-                let block_cwd = b
-                    .get("input")
-                    .and_then(|i| i.get("cwd"))
-                    .and_then(Value::as_str);
+                let block_cwd = b.get("input").and_then(|i| i.get("cwd"));
                 for path in compaction::claude_edit_paths(b) {
                     self.note_write(&path, at, block_cwd);
                 }
