@@ -6,6 +6,10 @@ use crate::cli::Command;
 use crate::detectors;
 use crate::programs::Programs;
 use crate::scan::json_scan::{scan_first_timestamp, scan_slim_assistant, scan_slim_user};
+use crate::scan::prep::{
+    MAX_PREP_EVENTS, MAX_PREP_RAW_BYTES, ParsedRecord, PrepBuffers, PrepareOpts, PreparedEvent,
+    PreparedFile, prepare_file_with_bufs,
+};
 use crate::scan::prune::{
     ClaudeLineScan, CompactId, OptLabel, OptU64, SlimCacheCreation, SlimParse,
 };
@@ -284,7 +288,7 @@ fn write_pruned_contested_fixtures(dir: &Path, ts: &str) {
         &[
             format!(r#"{{"type":"user","cwd":"/repo","timestamp":"{ts}","uuid":"u2"}}"#),
             format!(
-                r#"{{"type":"assistant","timestamp":"{ts}","uuid":"a2","message":{{"id":"m2","model":"claude-sonnet-4-6","content":[{{"type":"text","text":"note \"cwd\""}}]}}}}"#
+                r#"{{"type":"assistant","timestamp":"{ts}","uuid":"a2","message":{{"id":"m2","model":"claude-sonnet-4-6","content":[{{"type":"text","text":"cwd"}}]}}}}"#
             ),
             edit.replace(r#""e""#, r#""e2""#),
         ],
@@ -297,40 +301,156 @@ fn write_pruned_contested_fixtures(dir: &Path, ts: &str) {
             edit.replace(r#""e""#, r#""e3""#),
         ],
     );
+    write(
+        "s4.jsonl",
+        &[
+            format!(
+                r#"{{"type":"user","cwd":"/a","cwd":"\u002frepo","timestamp":"{ts}","uuid":"u5"}}"#
+            ),
+            edit.replace(r#""e""#, r#""e4""#),
+        ],
+    );
+}
+
+struct ForceUnpruned;
+
+impl Detector for ForceUnpruned {
+    fn agents(&self) -> &'static [Agent] {
+        &[Agent::Claude]
+    }
+    fn wants(&self, _s: &Session, _line: &str) -> bool {
+        false
+    }
+    fn record(&mut self, _s: &Session, _r: &Record<'_>) {}
+    fn section(&self, _opts: &Opts) -> Section {
+        Section::default()
+    }
 }
 
 #[test]
-fn pruned_claude_cwd_tracks_str_null_and_invalid_for_contested() {
+fn slim_cwd_duplicate_and_escape_shapes() {
     assert!(matches!(
         scan_slim_assistant(r#"{"cwd":nope}"#),
         SlimParse::Invalid
     ));
+    assert!(matches!(
+        expect_asst(r#"{"cwd":"/a","cwd":null}"#).cwd,
+        OptLabel::Missing
+    ));
+    assert!(matches!(
+        expect_asst(r#"{"cwd":"/a","cwd":123}"#).cwd,
+        OptLabel::Invalid
+    ));
+    assert!(matches!(
+        &expect_asst(r#"{"cwd":"/a","cwd":"/b"}"#).cwd,
+        OptLabel::Str(id) if id.as_str() == "/b"
+    ));
+    assert!(!ClaudeLineScan::scan(r#"{"cwd":"\u002frepo"}"#).can_prune());
+}
+
+#[test]
+fn pruned_claude_cwd_tracks_str_null_and_invalid_for_contested() {
     let dir = test_dir("prune-contested-cwd");
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).expect("temp folder");
     write_pruned_contested_fixtures(&dir, "2026-11-10T10:00:00Z");
     let (prices, programs) = (Rc::new(Prices::bundled()), Rc::new(Programs::from_env()));
-    let mut dets = detectors::build(Command::All, &programs, &prices);
+    let mut pruned = detectors::build(Command::All, &programs, &prices);
     let _ = scan(
         &[(Agent::Claude, dir.clone())],
         Some(Timestamp::MIN),
         &prices,
-        &mut dets,
+        &mut pruned,
+    );
+    let mut unpruned = detectors::build(Command::All, &programs, &prices);
+    unpruned.push(Box::new(ForceUnpruned));
+    let _ = scan(
+        &[(Agent::Claude, dir.clone())],
+        Some(Timestamp::MIN),
+        &prices,
+        &mut unpruned,
     );
     let opts = Opts {
         paths: true,
         limit: 20,
         ..Opts::default()
     };
-    let contested = dets
+    for (p, u) in pruned.iter().zip(unpruned.iter().take(pruned.len())) {
+        let (ps, us) = (p.section(&opts), u.section(&opts));
+        assert_eq!(
+            (ps.name, ps.summary, ps.notes),
+            (us.name, us.summary, us.notes)
+        );
+        assert_eq!(ps.tables.len(), us.tables.len());
+        for (pt, ut) in ps.tables.iter().zip(&us.tables) {
+            assert_eq!(
+                (&pt.title, &pt.columns, &pt.rows, pt.omitted),
+                (&ut.title, &ut.columns, &ut.rows, ut.omitted)
+            );
+        }
+    }
+    let contested = pruned
         .iter()
         .find_map(|d| Some(d.section(&opts)).filter(|s| s.name == "contested"))
         .expect("contested section");
-    assert_eq!(contested.tables[1].rows.len(), 1);
     assert_eq!(
         contested.tables[1].rows[0][0],
         serde_json::json!("/repo/src/lib.rs")
     );
-    assert_eq!(contested.tables[1].rows[0][1], serde_json::json!(2));
+    assert_eq!(contested.tables[1].rows[0][1], serde_json::json!(3));
+    fs::remove_dir_all(&dir).expect("clean up");
+}
+
+#[test]
+fn bench_shaped_claude_lines_with_cwd_allocate_zero_json_values() {
+    let dir = test_dir("prune-bench-cwd");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("temp folder");
+    let file = dir.join("bench.jsonl");
+    let ts = "2026-12-02T00:00:00.000Z";
+    let body = format!(
+        concat!(
+            r#"{{"cwd":"/home/bench/proj0","type":"user","uuid":"u1","timestamp":"{ts}","message":{{"role":"user","content":"hi"}}}}"#,
+            "\n",
+            r#"{{"cwd":"/home/bench/proj0","type":"assistant","uuid":"a1","timestamp":"{ts}","message":{{"id":"m1","model":"claude-sonnet-4-5-20250929","content":[{{"type":"text","text":"ok"}}],"usage":{{"input_tokens":1,"output_tokens":1,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}}}}}"#,
+            "\n",
+        ),
+        ts = ts
+    );
+    fs::write(&file, body).expect("write bench");
+    let (prices, programs) = (Rc::new(Prices::bundled()), Rc::new(Programs::from_env()));
+    let dets = detectors::build(Command::All, &programs, &prices);
+    let active: Vec<_> = dets
+        .iter()
+        .filter(|d| d.agents().contains(&Agent::Claude))
+        .collect();
+    assert!(active.iter().all(|d| d.allows_claude_pruning()));
+    let prefilters: Vec<_> = active.iter().map(|d| d.prefilter().expect("pre")).collect();
+    let claude_bits: Vec<_> = active
+        .iter()
+        .map(|d| d.claude_scan_bits().expect("bits"))
+        .collect();
+    let opts = PrepareOpts {
+        agent: Agent::Claude,
+        root: &dir,
+        prefilters: Some(&prefilters),
+        claude_bits: Some(&claude_bits),
+        hints_skip_raw_mask: 0,
+        api_request_mask: 0,
+        allow_claude_pruning: true,
+        prices: &prices,
+        max_events: MAX_PREP_EVENTS,
+        max_raw_bytes: MAX_PREP_RAW_BYTES,
+        antigravity_hierarchy: None,
+    };
+    let PreparedFile::Ready(ready) = prepare_file_with_bufs(&file, &opts, PrepBuffers::default())
+    else {
+        panic!("expected ready file");
+    };
+    assert_eq!(ready.slim.len(), 2);
+    assert!(ready.events.iter().all(|e| !matches!(
+        e,
+        PreparedEvent::Candidate(c) if matches!(c.parsed, Some(ParsedRecord::Value(_)))
+    )));
     fs::remove_dir_all(&dir).expect("clean up");
 }
