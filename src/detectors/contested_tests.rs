@@ -30,6 +30,21 @@ fn claude_edit_with_cwd(ts: &str, cwd: &str, path: &str) -> Value {
     })
 }
 
+fn claude_edit_tool_cwd(ts: &str, cwd: &str, tool_cwd: &str, path: &str) -> Value {
+    json!({
+        "type": "assistant",
+        "timestamp": ts,
+        "cwd": cwd,
+        "message": {
+            "content": [{
+                "type": "tool_use",
+                "name": "Edit",
+                "input": { "cwd": tool_cwd, "file_path": path }
+            }]
+        }
+    })
+}
+
 fn codex_meta(cwd: &str) -> Value {
     json!({
         "timestamp": "2026-11-01T00:00:00Z",
@@ -75,6 +90,13 @@ fn opts() -> Opts {
     }
 }
 
+fn opts_paths() -> Opts {
+    Opts {
+        paths: true,
+        ..opts()
+    }
+}
+
 #[test]
 fn flags_interleaved_overlapping_writes_across_sessions_with_exact_overlap_secs() {
     let mut det = Contested::default();
@@ -111,9 +133,7 @@ fn flags_interleaved_overlapping_writes_across_sessions_with_exact_overlap_secs(
     );
     assert_eq!(sec.notes.len(), 2);
 
-    let mut with_paths = opts();
-    with_paths.paths = true;
-    let psec = det.section(&with_paths);
+    let psec = det.section(&opts_paths());
     assert_eq!(psec.tables.len(), 2);
     assert_eq!(
         psec.tables[1].rows[0],
@@ -201,9 +221,7 @@ fn canonicalises_path_aliases_and_detects_cross_agent_simultaneous_writes() {
             true,
         )],
     );
-    let mut with_paths = opts();
-    with_paths.paths = true;
-    let sec = det.section(&with_paths);
+    let sec = det.section(&opts_paths());
     assert_eq!(sec.summary[0], ("contested_files".to_owned(), json!(1)));
     assert_eq!(
         sec.tables[0].rows[0],
@@ -266,9 +284,7 @@ fn resolves_relative_paths_against_cwd_and_isolates_different_repositories() {
         ],
     );
     assert_eq!(det.gate_findings(), Some(1));
-    let mut with_paths = opts();
-    with_paths.paths = true;
-    let sec = det.section(&with_paths);
+    let sec = det.section(&opts_paths());
     assert_eq!(sec.tables[1].rows[0][0], json!("/repo-c/src/abs.rs"));
     assert_eq!(sec.tables[1].rows[0][4], json!("claude, codex"));
 }
@@ -298,22 +314,9 @@ fn root_cwd_transitions_and_tool_level_cwd_override_prevent_stale_base() {
             true,
         )],
     );
-    let tool_override = json!({
-        "type": "assistant",
-        "timestamp": "2026-11-08T10:00:00Z",
-        "cwd": "/repo",
-        "message": {
-            "content": [{
-                "type": "tool_use",
-                "name": "Edit",
-                "input": { "cwd": "/", "file_path": "src/lib.rs" }
-            }]
-        }
-    });
+    let tool_override = claude_edit_tool_cwd("2026-11-08T10:00:00Z", "/repo", "/", "src/lib.rs");
     feed_session(&mut det, Agent::Claude, &[(tool_override, true)]);
-    let mut with_paths = opts();
-    with_paths.paths = true;
-    let sec = det.section(&with_paths);
+    let sec = det.section(&opts_paths());
     assert_eq!(det.gate_findings(), Some(1));
     assert_eq!(sec.tables[1].rows[0][0], json!("/src/lib.rs"));
 }
@@ -346,18 +349,8 @@ fn explicit_unresolvable_cwd_clears_stale_base_at_session_and_tool_levels() {
         ],
     );
     // Session has session cwd c:/repo but explicit unresolvable tool input.cwd "c:other" -> must NOT fall back.
-    let bad_tool_cwd = json!({
-        "type": "assistant",
-        "timestamp": "2026-11-08T10:00:00Z",
-        "cwd": "c:/repo",
-        "message": {
-            "content": [{
-                "type": "tool_use",
-                "name": "Edit",
-                "input": { "cwd": "c:other", "file_path": "src/lib.rs" }
-            }]
-        }
-    });
+    let bad_tool_cwd =
+        claude_edit_tool_cwd("2026-11-08T10:00:00Z", "c:/repo", "c:other", "src/lib.rs");
     feed_session(&mut det, Agent::Claude, &[(bad_tool_cwd, true)]);
     assert_eq!(det.gate_findings(), Some(0));
 }
@@ -365,42 +358,19 @@ fn explicit_unresolvable_cwd_clears_stale_base_at_session_and_tool_levels() {
 #[test]
 fn sums_fractional_second_overlaps_before_converting_to_whole_seconds() {
     let mut det = Contested::default();
-    // First disjoint overlap: [10:00:00.000, 10:00:00.750] = 750ms.
-    feed_session(
-        &mut det,
-        Agent::Claude,
-        &[
-            (claude_edit("2026-11-08T10:00:00.000Z", "/proj/ms.rs"), true),
-            (claude_edit("2026-11-08T10:00:00.750Z", "/proj/ms.rs"), true),
-        ],
-    );
-    feed_session(
-        &mut det,
-        Agent::Claude,
-        &[
-            (claude_edit("2026-11-08T10:00:00.000Z", "/proj/ms.rs"), true),
-            (claude_edit("2026-11-08T10:00:00.750Z", "/proj/ms.rs"), true),
-        ],
-    );
-    // Second disjoint overlap: [10:01:00.000, 10:01:00.750] = 750ms -> total 1500ms = 1s.
-    feed_session(
-        &mut det,
-        Agent::Claude,
-        &[
-            (claude_edit("2026-11-08T10:01:00.000Z", "/proj/ms.rs"), true),
-            (claude_edit("2026-11-08T10:01:00.750Z", "/proj/ms.rs"), true),
-        ],
-    );
-    feed_session(
-        &mut det,
-        Agent::Claude,
-        &[
-            (claude_edit("2026-11-08T10:01:00.000Z", "/proj/ms.rs"), true),
-            (claude_edit("2026-11-08T10:01:00.750Z", "/proj/ms.rs"), true),
-        ],
-    );
-    let sec = det.section(&opts());
-    assert_eq!(sec.tables[0].rows[0][3], json!(1));
+    // Two disjoint 750ms overlaps (10:00:00.000..0.750 and 10:01:00.000..0.750) sum to 1500ms = 1s.
+    for (s, e) in [
+        ("2026-11-08T10:00:00.000Z", "2026-11-08T10:00:00.750Z"),
+        ("2026-11-08T10:01:00.000Z", "2026-11-08T10:01:00.750Z"),
+    ] {
+        let recs = [
+            (claude_edit(s, "/proj/ms.rs"), true),
+            (claude_edit(e, "/proj/ms.rs"), true),
+        ];
+        feed_session(&mut det, Agent::Claude, &recs);
+        feed_session(&mut det, Agent::Claude, &recs);
+    }
+    assert_eq!(det.section(&opts()).tables[0].rows[0][3], json!(1));
 }
 
 #[test]
@@ -441,9 +411,7 @@ fn merges_multiple_overlapping_intervals_and_ignores_invalid_or_out_of_window_re
         Agent::Claude,
         &[(claude_edit("2026-11-08T12:00:00Z", "/proj/f.rs"), true)],
     );
-    let mut with_paths = opts();
-    with_paths.paths = true;
-    let sec = det.section(&with_paths);
+    let sec = det.section(&opts_paths());
     assert_eq!(sec.tables[1].rows.len(), 1);
     assert_eq!(sec.tables[1].rows[0][1], json!(3));
     assert_eq!(sec.tables[1].rows[0][2], json!(6));
