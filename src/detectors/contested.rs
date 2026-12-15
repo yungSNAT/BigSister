@@ -81,7 +81,6 @@ fn canonical_abs(norm: &str, allow_root: bool) -> Option<String> {
     if !is_absolute_norm(norm) {
         return None;
     }
-    let abs = norm.starts_with('/');
     let mut parts: Vec<&str> = Vec::new();
     let mut drive: Option<&str> = None;
     for (idx, seg) in norm.split('/').enumerate() {
@@ -108,8 +107,7 @@ fn canonical_abs(norm: &str, allow_root: bool) -> Option<String> {
     }
     Some(match drive {
         Some(d) => format!("{d}/{}", parts.join("/")),
-        None if abs => format!("/{}", parts.join("/")),
-        None => parts.join("/"),
+        None => format!("/{}", parts.join("/")),
     })
 }
 
@@ -335,6 +333,15 @@ impl Detector for Contested {
         Some(Prefilter::Exact(contested_prefilter))
     }
 
+    fn allows_claude_pruning(&self) -> bool {
+        true
+    }
+
+    fn claude_scan_bits(&self) -> Option<(u64, u64)> {
+        use crate::scan::claude_bits as b;
+        Some((b::TOOL_USE_Q | b::CWD_Q, 0))
+    }
+
     fn begin(&mut self, _s: &Session) {
         self.cwd = None;
         self.current.clear();
@@ -366,6 +373,14 @@ impl Detector for Contested {
                     self.note_write(&path, at, block_cwd);
                 }
             }
+        }
+    }
+
+    fn record_slim(&mut self, _s: &Session, r: &crate::scan::SlimRecord<'_>) {
+        match &r.data.cwd {
+            crate::scan::OptLabel::Missing => {}
+            crate::scan::OptLabel::Str(s) => self.cwd = canonical_cwd(s.as_str()),
+            crate::scan::OptLabel::Invalid => self.cwd = None,
         }
     }
 

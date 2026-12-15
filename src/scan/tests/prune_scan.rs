@@ -261,3 +261,76 @@ fn pruned_claude_paths_handle_malformed_duplicates_and_bad_shapes() {
     assert_eq!(stats[0].unreadable, 0);
     fs::remove_dir_all(&dir).expect("clean up");
 }
+
+fn write_pruned_contested_fixtures(dir: &Path, ts: &str) {
+    let edit = format!(
+        r#"{{"type":"assistant","timestamp":"{ts}","uuid":"e","message":{{"content":[{{"type":"tool_use","name":"Edit","input":{{"file_path":"src/lib.rs"}}}}]}}}}"#
+    );
+    let write = |name: &str, lines: &[String]| {
+        fs::write(dir.join(name), lines.join("\n") + "\n").expect("write");
+    };
+    write(
+        "s1.jsonl",
+        &[
+            format!(r#"{{"type":"user","cwd":"/repo","timestamp":"{ts}","uuid":"u1"}}"#),
+            format!(
+                r#"{{"type":"assistant","cwd":null,"timestamp":"{ts}","uuid":"a1","message":{{"id":"m1","model":"claude-sonnet-4-6","content":[{{"type":"text","text":"ok"}}]}}}}"#
+            ),
+            edit.replace(r#""e""#, r#""e1""#),
+        ],
+    );
+    write(
+        "s2.jsonl",
+        &[
+            format!(r#"{{"type":"user","cwd":"/repo","timestamp":"{ts}","uuid":"u2"}}"#),
+            format!(
+                r#"{{"type":"assistant","timestamp":"{ts}","uuid":"a2","message":{{"id":"m2","model":"claude-sonnet-4-6","content":[{{"type":"text","text":"note \"cwd\""}}]}}}}"#
+            ),
+            edit.replace(r#""e""#, r#""e2""#),
+        ],
+    );
+    write(
+        "s3.jsonl",
+        &[
+            format!(r#"{{"type":"user","cwd":"/repo","timestamp":"{ts}","uuid":"u3"}}"#),
+            format!(r#"{{"type":"user","cwd":123,"timestamp":"{ts}","uuid":"u4"}}"#),
+            edit.replace(r#""e""#, r#""e3""#),
+        ],
+    );
+}
+
+#[test]
+fn pruned_claude_cwd_tracks_str_null_and_invalid_for_contested() {
+    assert!(matches!(
+        scan_slim_assistant(r#"{"cwd":nope}"#),
+        SlimParse::Invalid
+    ));
+    let dir = test_dir("prune-contested-cwd");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("temp folder");
+    write_pruned_contested_fixtures(&dir, "2026-11-10T10:00:00Z");
+    let (prices, programs) = (Rc::new(Prices::bundled()), Rc::new(Programs::from_env()));
+    let mut dets = detectors::build(Command::All, &programs, &prices);
+    let _ = scan(
+        &[(Agent::Claude, dir.clone())],
+        Some(Timestamp::MIN),
+        &prices,
+        &mut dets,
+    );
+    let opts = Opts {
+        paths: true,
+        limit: 20,
+        ..Opts::default()
+    };
+    let contested = dets
+        .iter()
+        .find_map(|d| Some(d.section(&opts)).filter(|s| s.name == "contested"))
+        .expect("contested section");
+    assert_eq!(contested.tables[1].rows.len(), 1);
+    assert_eq!(
+        contested.tables[1].rows[0][0],
+        serde_json::json!("/repo/src/lib.rs")
+    );
+    assert_eq!(contested.tables[1].rows[0][1], serde_json::json!(2));
+    fs::remove_dir_all(&dir).expect("clean up");
+}

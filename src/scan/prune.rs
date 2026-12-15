@@ -187,6 +187,7 @@ pub(crate) struct SlimAssistant {
     pub(crate) attribution_agent: OptLabel,
     pub(crate) git_branch: Option<CompactId>,
     pub(crate) entrypoint: Option<CompactId>,
+    pub(crate) cwd: OptLabel,
     pub(crate) message_is_object: bool,
     pub(crate) msg_id: Option<CompactId>,
     pub(crate) model: Option<CompactId>,
@@ -204,6 +205,7 @@ impl SlimAssistant {
             + self.attribution_agent.heap_bytes()
             + opt(&self.git_branch)
             + opt(&self.entrypoint)
+            + self.cwd.heap_bytes()
             + opt(&self.msg_id)
             + opt(&self.model)
     }
@@ -270,6 +272,7 @@ pub(crate) mod bits {
     pub const RAW_HOOK: u64 = 1 << 29;
     pub const UNICODE_ESC: u64 = 1 << 30;
     pub const TYPE_API_REQUEST_PREFIX: u64 = 1 << 32;
+    pub const CWD_Q: u64 = 1 << 33;
 
     pub const CACHE_META: u64 = API_REQUEST_Q
         | API_SHAPE_Q
@@ -297,7 +300,7 @@ pub(crate) mod bits {
         | UNICODE_ESC;
 }
 
-const CLAUDE_PATTERNS: [&str; 33] = [
+const CLAUDE_PATTERNS: [&str; 34] = [
     "\"type\":\"assistant\"",
     "\"type\":\"user\"",
     "\"assistant\"",
@@ -331,6 +334,7 @@ const CLAUDE_PATTERNS: [&str; 33] = [
     "\\u",
     "\"message\":{\"model\":\"",
     "\"type\":\"api-request",
+    "\"cwd\"",
 ];
 
 static CLAUDE_AC: LazyLock<AhoCorasick> = LazyLock::new(|| {
