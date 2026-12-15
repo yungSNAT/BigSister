@@ -37,6 +37,8 @@ pub const FILES: &[Memory] = &[
         "proj-x/s-ctx/subagents/agent-1.jsonl"
     ),
     fixture!(Agent::Claude, "permissions/claude", "proj-p/s-perm.jsonl"),
+    fixture!(Agent::Claude, "contested/claude", "proj-c/s-c1.jsonl"),
+    fixture!(Agent::Claude, "contested/claude", "proj-c/s-c2.jsonl"),
     fixture!(Agent::Codex, "codex", "2026/11/08/rollout-main.jsonl"),
     fixture!(Agent::Codex, "codex", "2026/11/08/rollout-sub.jsonl"),
     fixture!(

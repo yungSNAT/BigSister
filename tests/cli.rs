@@ -1716,8 +1716,8 @@ fn all_reports_each_root_and_counts_the_partial_last_line_once() {
     assert_eq!(roots[1]["files"], 2);
     assert_eq!(doc["schema_version"], 2);
     assert_eq!(doc["tool"], "bigsister");
-    // 11 detectors and the ranked figures.
-    assert_eq!(doc["detectors"].as_object().map(|o| o.len()), Some(12));
+    // 12 detectors and the ranked figures.
+    assert_eq!(doc["detectors"].as_object().map(|o| o.len()), Some(13));
 }
 
 /// `bigsister all` over the Claude transcripts in a fixture folder, which must hold 2.
@@ -4525,6 +4525,7 @@ fn sample_claude_root() -> PathBuf {
     copy_tree(Path::new(CLAUDE), &claude);
     copy_tree(Path::new(CONTEXT), &claude);
     copy_tree(Path::new(PERMISSIONS), &claude);
+    copy_tree(Path::new(CONTESTED), &claude);
     claude
 }
 
@@ -4566,7 +4567,7 @@ fn sample_reports_the_bundled_fixtures_with_no_transcripts_on_the_machine() {
     assert_eq!(
         roots,
         [
-            json!(["claude", "(bundled sample)", 6]),
+            json!(["claude", "(bundled sample)", 8]),
             json!(["codex", "(bundled sample)", 2]),
             json!(["pi", "(bundled sample)", 2])
         ]
@@ -4724,6 +4725,11 @@ fn antigravity_reads_one_log_per_conversation_preferring_the_full_one() {
 const PERMISSIONS: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/tests/fixtures/permissions/claude"
+);
+
+const CONTESTED: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/fixtures/contested/claude"
 );
 
 /// `permissions` over the permission fixture, as JSON.
@@ -5557,4 +5563,74 @@ fn cline_reports_unreadable_default_tasks_folder() {
     );
     std::fs::set_permissions(&tasks, std::fs::Permissions::from_mode(0o755)).expect("chmod 755");
     let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn contested_hides_paths_by_default_and_shows_them_with_paths() {
+    let (code, stdout, stderr) = run(&[
+        "contested",
+        "--claude-root",
+        CONTESTED,
+        "--since",
+        SINCE,
+        "--json",
+    ]);
+    assert_eq!(code, 0, "stderr: {stderr}");
+    assert!(!stdout.contains("/work/app/src/shared.rs"), "{stdout}");
+    let doc: Value = serde_json::from_str(&stdout).expect("valid JSON");
+    let c = &doc["detectors"]["contested"];
+    assert_eq!(c["summary"]["contested_files"], json!(1));
+    assert_eq!(c["summary"]["contested_writes"], json!(4));
+    assert_eq!(c["tables"].as_array().expect("tables").len(), 1);
+    assert_eq!(c["tables"][0]["rows"][0]["agents"], json!("claude"));
+    assert_eq!(c["tables"][0]["rows"][0]["overlap_secs"], json!(120));
+
+    let (code, stdout, stderr) = run(&[
+        "contested",
+        "--claude-root",
+        CONTESTED,
+        "--since",
+        SINCE,
+        "--paths",
+        "--json",
+    ]);
+    assert_eq!(code, 0, "stderr: {stderr}");
+    let doc: Value = serde_json::from_str(&stdout).expect("valid JSON");
+    let tables = doc["detectors"]["contested"]["tables"]
+        .as_array()
+        .expect("tables");
+    assert_eq!(tables.len(), 2);
+    assert_eq!(
+        tables[1]["rows"][0]["path"],
+        json!("/work/app/src/shared.rs")
+    );
+    assert_eq!(tables[1]["rows"][0]["sessions"], json!(2));
+}
+
+#[test]
+fn contested_fail_on_exits_3_on_overlap_and_0_when_clean() {
+    let (code, _, stderr) = run(&[
+        "contested",
+        "--claude-root",
+        CONTESTED,
+        "--since",
+        SINCE,
+        "--fail-on",
+        "contested=0",
+    ]);
+    assert_eq!(code, 3, "stderr: {stderr}");
+    assert!(
+        stderr.contains("contested has 1 findings, more than 0"),
+        "{stderr}"
+    );
+    let (code, _, stderr) = run(&[
+        "contested",
+        "--claude-root",
+        CLAUDE,
+        "--since",
+        SINCE,
+        "--fail-on",
+        "contested=0",
+    ]);
+    assert_eq!(code, 0, "stderr: {stderr}");
 }

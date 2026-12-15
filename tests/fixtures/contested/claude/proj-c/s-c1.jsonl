@@ -1,0 +1,2 @@
+{"type":"assistant","timestamp":"2026-11-08T10:00:00Z","message":{"content":[{"type":"tool_use","id":"c1a","name":"Edit","input":{"file_path":"/work/app/src/shared.rs"}}]}}
+{"type":"assistant","timestamp":"2026-11-08T10:03:00Z","message":{"content":[{"type":"tool_use","id":"c1b","name":"Edit","input":{"file_path":"/work/app/src/shared.rs"}}]}}

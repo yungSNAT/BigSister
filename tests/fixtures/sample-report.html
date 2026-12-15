@@ -23,7 +23,7 @@ th { color: #e5e4e2; background: var(--head); }
 <main>
 <h1>bigsister VERSION: records since 2026-11-01 00:00 +00:00</h1>
 <ul>
-<li>claude: 6 files under (bundled sample) (unreadable files or folders: 0, lines skipped: 1, compressed files skipped: 0)</li>
+<li>claude: 8 files under (bundled sample) (unreadable files or folders: 0, lines skipped: 1, compressed files skipped: 0)</li>
 <li>codex: 2 files under (bundled sample) (unreadable files or folders: 0, lines skipped: 0, compressed files skipped: 0)</li>
 <li>pi: 2 files under (bundled sample) (unreadable files or folders: 0, lines skipped: 0, compressed files skipped: 0)</li>
 </ul>
@@ -48,9 +48,9 @@ th { color: #e5e4e2; background: var(--head); }
 <section>
 <h2>startup: loaded before the first non-synthetic reply of each main session (Claude)</h2>
 <ul>
-<li>sessions: 1</li>
-<li>entry points: claude-desktop 1</li>
-<li>median total chars: 230</li>
+<li>sessions: 3</li>
+<li>entry points: claude-desktop 1, unknown 2</li>
+<li>median total chars: 0</li>
 <li>sessions with request tokens: 1</li>
 <li>median first request tokens: 4312</li>
 </ul>
@@ -346,7 +346,7 @@ th { color: #e5e4e2; background: var(--head); }
 <tr><td>pi</td><td>Bash</td><td class="num">4</td><td class="num">4137</td><td class="num">1035</td><td class="num">0.01</td><td class="num">0</td><td class="num">0</td><td class="num">0</td><td class="num">0</td><td class="num">0</td></tr>
 <tr><td>claude</td><td>Bash</td><td class="num">22</td><td class="num">297</td><td class="num">75</td><td class="num">0.00</td><td class="num">50</td><td class="num">5</td><td class="num">107</td><td class="num">0</td><td class="num">0</td></tr>
 <tr><td>claude</td><td>Read</td><td class="num">5</td><td class="num">105</td><td class="num">27</td><td class="num">0.00</td><td class="num">17</td><td class="num">0</td><td class="num">0</td><td class="num">1</td><td class="num">0</td></tr>
-<tr><td>claude</td><td>Edit</td><td class="num">2</td><td class="num">20</td><td class="num">5</td><td class="num">0.00</td><td class="num">0</td><td class="num">0</td><td class="num">0</td><td class="num">0</td><td class="num">0</td></tr>
+<tr><td>claude</td><td>Edit</td><td class="num">6</td><td class="num">20</td><td class="num">5</td><td class="num">0.00</td><td class="num">0</td><td class="num">0</td><td class="num">0</td><td class="num">0</td><td class="num">0</td></tr>
 <tr><td>claude</td><td>Write</td><td class="num">1</td><td class="num">20</td><td class="num">5</td><td class="num">0.00</td><td class="num">0</td><td class="num">1</td><td class="num">20</td><td class="num">0</td><td class="num">0</td></tr>
 <tr><td>pi</td><td>Edit</td><td class="num">1</td><td class="num">2</td><td class="num">1</td><td class="num">0.00</td><td class="num">0</td><td class="num">0</td><td class="num">0</td><td class="num">0</td><td class="num">0</td></tr>
 <tr><td>claude</td><td>mcp__browser__navigate</td><td class="num">1</td><td class="num">0</td><td class="num">0</td><td class="num">0.00</td><td class="num">0</td><td class="num">0</td><td class="num">0</td><td class="num">0</td><td class="num">0</td></tr>
@@ -366,7 +366,7 @@ th { color: #e5e4e2; background: var(--head); }
 <li>idle rebuilds: 0</li>
 <li>sessions with idle rebuilds: 0</li>
 <li>idle rebuild share: 0.0</li>
-<li>replies skipped: 21</li>
+<li>replies skipped: 25</li>
 <li>replies without split: 3</li>
 <li>sub ttl busts: 0</li>
 <li>sub ttl bust tokens: 0</li>
@@ -406,7 +406,7 @@ th { color: #e5e4e2; background: var(--head); }
 <h2>models: input-side cost by scope, model, reasoning effort and subagent type (Claude)</h2>
 <ul>
 <li>replies: 12</li>
-<li>replies skipped: 21</li>
+<li>replies skipped: 25</li>
 <li>replies without split: 3</li>
 <li>replies unpriced: 0</li>
 <li>unpriced input tokens: 0</li>
@@ -517,6 +517,24 @@ th { color: #e5e4e2; background: var(--head); }
 <p>Note: Claude Code records a permission decision on each tool result, from about version 2.1.299: tool results without decision counts the results in the window that carry none, as older versions wrote, so a 0 there means every tool result in the window carried one. A decision answers the first tool result of its record; any other result in the record counts as without.</p>
 <p>Note: Each decision has one cause, the first that applies of: you (you answered a prompt for it, &#39;always&#39; included; whether Claude Code also records later calls under an answer for the session as yours is unverified), hook, safety_check (Claude Code&#39;s own safety check), auto_mode (auto mode&#39;s classifier), rule (a permission rule, read from a recorded rule source), mode (the permission mode, such as bypassPermissions or dontAsk) and other. The recorded fields table gives the values each decision recorded, which the causes are read from.</p>
 <p>Note: The rule&#39;s text and reason code are never printed. A recorded value not known to bigsister prints as (other); (none) means the field was not recorded. A tool is (unpaired) when the call the result answers was not read.</p>
+</section>
+<section>
+<h2>contested: Contested files (concurrent writes across sessions)</h2>
+<ul>
+<li>contested files: 1</li>
+<li>contested writes: 4</li>
+</ul>
+<table>
+<caption>By agent</caption>
+<thead>
+<tr><th scope="col">agents</th><th scope="col" class="num">contested files</th><th scope="col" class="num">writes</th><th scope="col" class="num">overlap secs</th></tr>
+</thead>
+<tbody>
+<tr><td>claude</td><td class="num">1</td><td class="num">4</td><td class="num">120</td></tr>
+</tbody>
+</table>
+<p>Note: Counts files whose per-session [first_write, last_write] intervals overlap across 2 or more distinct sessions; sequential edits never trigger.</p>
+<p>Note: Pass --paths to list each contested file path.</p>
 </section>
 </main>
 </body>

@@ -3,6 +3,7 @@
 pub mod cache;
 mod cache_bust;
 mod compaction;
+pub mod contested;
 pub mod context;
 pub mod hooks;
 pub mod models;
@@ -78,6 +79,9 @@ pub fn build(cmd: Command, programs: &Rc<Programs>, prices: &Rc<Prices>) -> Vec<
     }
     if all || cmd == Command::Permissions {
         v.push(Box::<permissions::Permissions>::default());
+    }
+    if all || cmd == Command::Contested {
+        v.push(Box::<contested::Contested>::default());
     }
     v
 }

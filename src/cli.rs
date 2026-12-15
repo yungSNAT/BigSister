@@ -113,7 +113,7 @@ pub struct Cli {
     #[arg(long, global = true, conflicts_with_all = ["json", "csv", "markdown"])]
     pub html: bool,
 
-    /// Exit with 3 when a report section has more than COUNT findings (`pipes` counts unguarded, exit-masked and unmentioned problem runs; other sections count their table rows, whether or not --limit prints them); SECTION=COUNT, repeatable
+    /// Exit with 3 when a report section has more than COUNT findings (`pipes` counts unguarded, exit-masked and unmentioned problem runs; `contested` counts contested files; other sections count their table rows, whether or not --limit prints them); SECTION=COUNT, repeatable
     #[arg(long, global = true, value_name = "SECTION=COUNT", value_parser = parse_fail_on)]
     pub fail_on: Vec<(String, usize)>,
 
@@ -125,7 +125,7 @@ pub struct Cli {
     #[arg(long, global = true, default_value_t = 20, value_name = "N")]
     pub limit: usize,
 
-    /// Also list re-read file paths (rereads only)
+    /// Also list file paths (rereads and contested)
     #[arg(long, global = true)]
     pub paths: bool,
 
@@ -211,6 +211,8 @@ pub enum Command {
     Hooks,
     /// Permission decisions on tool calls, allowed and blocked, by cause and tool (Claude)
     Permissions,
+    /// Files written by 2 or more distinct sessions during overlapping wall-clock intervals
+    Contested,
     /// Compare tokens, cache hit %, cost, turns, compactions and waste across 2 session sets, time windows or saved baseline files
     Diff {
         /// Baseline session folder, saved baseline JSON file, or time window (START..END, e.g. 14d..7d)
