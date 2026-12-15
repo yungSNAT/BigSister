@@ -1,0 +1,154 @@
+//! Runs the offline pricing comparison on synthetic catalogues.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use serde_json::{Value, json};
+
+fn fixture(name: &str, bundled: &[u8], reference: &[u8]) -> PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("bundled.json"), bundled).unwrap();
+    fs::write(dir.join("reference.json"), reference).unwrap();
+    dir
+}
+
+fn compare(dir: &Path, reference: &Path, as_json: bool) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_check-prices-drift"));
+    command
+        .current_dir(dir)
+        .args(["--bundled", "bundled.json", "--reference"])
+        .arg(reference);
+    if as_json {
+        command.args(["--json", "--root", "."]);
+    }
+    command.output().unwrap()
+}
+
+#[test]
+fn reports_sorted_drift_without_counting_unpriced_models() {
+    let dir = fixture(
+        "pricing-drift",
+        br#"{
+            "gone": {"input_cost_per_token": 1},
+            "same": {"input_cost_per_token": 0, "input_cost_per_token_above_1_tokens": -1},
+            "change": {"input_cost_per_token": 2, "input_cost_per_token_above_5_tokens": 3},
+            "young": {"input_cost_per_token": true},
+            "metadata": "ignored"
+        }"#,
+        br#"{
+            "young": {"input_cost_per_token": 1},
+            "same": {"input_cost_per_token": 0, "irrelevant": 8},
+            "change": {"input_cost_per_token": 2, "input_cost_per_token_above_5_tokens": 4},
+            "alpha": {"input_cost_per_token": 2}
+        }"#,
+    );
+    let output = compare(&dir, Path::new("reference.json"), true);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stderr.is_empty());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&output.stdout).unwrap(),
+        json!({
+            "status": "drift",
+            "unchanged": 1,
+            "added": ["alpha", "young"],
+            "removed": ["gone"],
+            "changed": {"change": {
+                "bundled": {"input_cost_per_token": 2.0, "input_cost_per_token_above_5_tokens": 3.0},
+                "reference": {"input_cost_per_token": 2.0, "input_cost_per_token_above_5_tokens": 4.0}
+            }}
+        })
+    );
+}
+
+#[test]
+fn accepts_bom_and_summarises_no_drift() {
+    let dir = fixture(
+        "pricing-unchanged",
+        b"\xef\xbb\xbf{\"m\": {\"input_cost_per_token\": 1e-6}}",
+        br#"{"m": {"input_cost_per_token": 0.000001}}"#,
+    );
+    let output = compare(&dir, Path::new("reference.json"), false);
+    assert!(output.status.success());
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap().trim(),
+        "status=ok unchanged=1 added=0 removed=0 changed=0"
+    );
+}
+
+#[test]
+fn errors_are_distinct_from_pricing_drift() {
+    let cases = [
+        (vec![0xff, 0xfe, 0xfd], "failed to read"),
+        (b"[1, 2, 3]".to_vec(), "must be a JSON object"),
+        (b"{\"m\": 1e309}".to_vec(), "failed to parse"),
+        (
+            format!("{{\"m\": 1{}}}", "0".repeat(309)).into_bytes(),
+            "failed to parse",
+        ),
+        (b"{\"m\": NaN}".to_vec(), "failed to parse"),
+    ];
+    let dir = fixture("pricing-bad", b"{}", b"{}");
+    for (bytes, message) in cases {
+        fs::write(dir.join("reference.json"), bytes).unwrap();
+        let output = compare(&dir, Path::new("reference.json"), true);
+        assert_eq!(output.status.code(), Some(1));
+        let error = serde_json::from_slice::<Value>(&output.stdout).unwrap();
+        assert_eq!(error["status"], "retrieval_or_parse_error");
+        assert!(error["error"].as_str().unwrap().contains(message));
+    }
+
+    let missing = compare(&dir, Path::new("missing.json"), false);
+    assert_eq!(missing.status.code(), Some(1));
+    assert!(missing.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("must exist inside root"));
+
+    let folder = compare(&dir, Path::new("."), false);
+    assert_eq!(folder.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&folder.stderr).contains("is not a regular file"));
+
+    fs::write(dir.join("bundled.json"), b"{} junk").unwrap();
+    let bundled = compare(&dir, Path::new("reference.json"), false);
+    assert_eq!(bundled.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&bundled.stderr).contains("failed to parse bundled catalogue"));
+}
+
+#[test]
+fn refuses_a_reference_outside_its_root() {
+    let dir = fixture("pricing-root", b"{}", b"{}");
+    let sibling = fixture("pricing-sibling", b"{}", b"{}");
+    let outside = compare(&dir, &sibling.join("reference.json"), false);
+    assert_eq!(outside.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&outside.stderr).contains("must exist inside root"));
+}
+
+#[test]
+fn ignores_deep_and_non_scalar_metadata_and_allows_flag_overrides() {
+    let metadata = format!(
+        r#"{{"m": {{"input_cost_per_token": 1e-6, "metadata": {}null{}, "text": "a\"\ud8001e400", "\ud800": true}}}}"#,
+        "[".repeat(150),
+        "]".repeat(150)
+    );
+    let dir = fixture("pricing-metadata", metadata.as_bytes(), metadata.as_bytes());
+    let output = Command::new(env!("CARGO_BIN_EXE_check-prices-drift"))
+        .current_dir(dir)
+        .args([
+            "--bundled",
+            "missing.json",
+            "--bundled",
+            "bundled.json",
+            "--reference",
+            "missing.json",
+            "--reference",
+            "reference.json",
+            "--json",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{:?}", output);
+    let report = serde_json::from_slice::<Value>(&output.stdout).unwrap();
+    assert_eq!(report["status"], "ok");
+    assert_eq!(report["unchanged"], 1);
+}

@@ -117,9 +117,13 @@ jobs:
         run: |
           cargo fmt --check
           cargo clippy --locked --all-targets -- -D warnings
+          cargo fmt --check --manifest-path tools/check-prices-drift/Cargo.toml
+          cargo clippy --locked --all-targets --manifest-path tools/check-prices-drift/Cargo.toml -- -D warnings
           if [ "$RUNNER_OS" != macOS ]; then
             rustup component add llvm-tools
             cargo llvm-cov --locked --remap-path-prefix --lcov --output-path coverage.lcov
+            cargo llvm-cov --locked --manifest-path tools/check-prices-drift/Cargo.toml --remap-path-prefix --lcov --output-path pricing-drift.lcov
+            sed 's|^SF:|SF:tools/check-prices-drift/|' pricing-drift.lcov >> coverage.lcov
             if [ "$RUNNER_OS" = Windows ]; then
               sed -i '/^SF:/s|\\|/|g' coverage.lcov
             fi
@@ -127,6 +131,7 @@ jobs:
             cargo test --doc --locked
           else
             cargo test --locked
+            cargo test --locked --manifest-path tools/check-prices-drift/Cargo.toml
           fi
           if [ "$RUNNER_OS" = Linux ]; then
             # The fuzz target runs only on a schedule; check that it still builds.
