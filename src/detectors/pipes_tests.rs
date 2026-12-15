@@ -185,6 +185,24 @@ fn a_pipe_with_pipefail_turned_off_still_hides_a_failure() {
 }
 
 #[test]
+fn printing_pipestatus_does_not_guard_a_pipe_but_exiting_with_it_does() {
+    let failed = "test result: FAILED. 4 passed; 1 failed\n1";
+    let d = session(&[
+        (
+            r#"cargo test 2>&1 | tail -5; echo "${PIPESTATUS[0]}""#,
+            failed,
+        ),
+        (
+            r#"cargo test 2>&1 | tail -5; exit "${PIPESTATUS[0]}""#,
+            failed,
+        ),
+        ("say", "All tests pass."),
+    ]);
+    assert_eq!(summary(&d, "guarded_with_pipefail_or_pipestatus"), 1);
+    assert_eq!(summary(&d, "unguarded"), 1);
+}
+
+#[test]
 fn only_claude_code_transcripts_are_judged_for_unmentioned_failures() {
     // The other converters keep tool calls only, so no reply could clear a failure.
     let steps = [("npm run build", TS_ERROR)];
