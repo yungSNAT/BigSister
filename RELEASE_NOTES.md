@@ -1,3 +1,16 @@
+# v0.7.0
+
+BigSister v0.7.0 adds the `contested` concurrent-write detector, upgrades `rusqlite` to `0.44.0`, ports offline pricing drift checks to Rust and adds a fail-closed docs-only CI gate.
+
+## New since v0.6.2
+
+- Concurrent-write detector (`#196`): add `contested` (and include it in `all`) to flag files written by 2 or more distinct sessions during overlapping wall-clock intervals, with relative path resolution via session `cwd`, exact union overlap duration, `--paths` detail listing and `--fail-on contested=N` gating.
+
+## Fixes and maintenance since v0.6.2
+
+- Dependencies and CI (`#197`): upgrade `rusqlite` to `0.44.0`, add a fail-closed docs-only CI gate with Codecov `empty-upload`, enforce LF line endings via `.gitattributes` and add the `deps.rs` badge.
+- Rust maintenance port (`#198`): replace the Python offline pricing drift checker with a Rust tool under `tools/check-prices-drift` and document porting decisions in `PORTING.md`.
+
 # v0.6.2
 
 BigSister v0.6.2 adds 1-hour cache TTL ROI summary metrics, fixes spaced JSON and non-first-key model parsing in Claude Code transcripts, adds a reproducible offline benchmark rerun kit, and enables tokenless Codecov uploads for public fork pull requests.

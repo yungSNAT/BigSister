@@ -24,7 +24,7 @@ It prints names, paths, counts, sizes and times, as listed under [Privacy](#priv
 
 ## Install
 
-[BigSister v0.6.2](https://github.com/yungSNAT/BigSister/releases/tag/v0.6.2) ships 6 prebuilt executables for Linux (`x86_64` and `aarch64`, statically linked with musl), macOS (`x86_64` and `aarch64`) and Windows (`x86_64` and `aarch64`), with a `SHA256SUMS` file, SPDX SBOMs and signed build provenance.
+[BigSister v0.7.0](https://github.com/yungSNAT/BigSister/releases/tag/v0.7.0) ships 6 prebuilt executables for Linux (`x86_64` and `aarch64`, statically linked with musl), macOS (`x86_64` and `aarch64`) and Windows (`x86_64` and `aarch64`), with a `SHA256SUMS` file, SPDX SBOMs and signed build provenance.
 
 BigSister was called ShaphansAudit at v0.1.0 (executable `shaphan`, repository `yungSNAT/ShaphansAudit`); [RELEASE_NOTES.md](RELEASE_NOTES.md) lists what changed in v0.2.0 for an existing v0.1.0 install.
 
@@ -32,21 +32,21 @@ With the [GitHub CLI](https://cli.github.com/) installed, the installer from [re
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/ryanduguid/release-policy/ffbeffd5ff595b9b2fcaa885395ffb21108aaa2b/scripts/install.sh |
-  sh -s -- --modify-path yungSNAT/BigSister v0.6.2
+  sh -s -- --modify-path yungSNAT/BigSister v0.7.0
 ```
 
 On Windows, in PowerShell:
 
 ```powershell
 $url = 'https://raw.githubusercontent.com/ryanduguid/release-policy/ffbeffd5ff595b9b2fcaa885395ffb21108aaa2b/scripts/install.ps1'
-& ([scriptblock]::Create((Invoke-RestMethod $url))) yungSNAT/BigSister v0.6.2 -ModifyPath
+& ([scriptblock]::Create((Invoke-RestMethod $url))) yungSNAT/BigSister v0.7.0 -ModifyPath
 ```
 
-Without the GitHub CLI, check the checksum yourself. The commands below download v0.6.2 for Linux x86_64, stop if the checksum differs and install to `~/.local/bin`. Include that directory in your `PATH`. For other targets, replace `x86_64-unknown-linux-musl` with `aarch64-unknown-linux-musl`, `x86_64-apple-darwin` or `aarch64-apple-darwin`. On macOS use `shasum -a 256 --check`.
+Without the GitHub CLI, check the checksum yourself. The commands below download v0.7.0 for Linux x86_64, stop if the checksum differs and install to `~/.local/bin`. Include that directory in your `PATH`. For other targets, replace `x86_64-unknown-linux-musl` with `aarch64-unknown-linux-musl`, `x86_64-apple-darwin` or `aarch64-apple-darwin`. On macOS use `shasum -a 256 --check`.
 
 ```bash
-base=https://github.com/yungSNAT/BigSister/releases/download/v0.6.2
-asset=bigsister-0.6.2-x86_64-unknown-linux-musl.tar.gz
+base=https://github.com/yungSNAT/BigSister/releases/download/v0.7.0
+asset=bigsister-0.7.0-x86_64-unknown-linux-musl.tar.gz
 curl -fsSLO "$base/$asset" && curl -fsSLO "$base/SHA256SUMS" &&
   awk -v f="$asset" '$2 == f' SHA256SUMS | sha256sum --check &&
   mkdir -p ~/.local/bin && tar -xzf "$asset" -C ~/.local/bin bigsister &&
@@ -56,8 +56,8 @@ curl -fsSLO "$base/$asset" && curl -fsSLO "$base/SHA256SUMS" &&
 On Windows, in PowerShell (swap `x86_64-pc-windows-msvc` for `aarch64-pc-windows-msvc` on arm64):
 
 ```powershell
-$base = 'https://github.com/yungSNAT/BigSister/releases/download/v0.6.2'
-$asset = 'bigsister-0.6.2-x86_64-pc-windows-msvc.zip'
+$base = 'https://github.com/yungSNAT/BigSister/releases/download/v0.7.0'
+$asset = 'bigsister-0.7.0-x86_64-pc-windows-msvc.zip'
 Invoke-WebRequest "$base/$asset" -OutFile $asset
 Invoke-WebRequest "$base/SHA256SUMS" -OutFile SHA256SUMS
 $sum = (Select-String -Path SHA256SUMS -SimpleMatch $asset).Line.Split(' ')[0]
@@ -66,7 +66,7 @@ Expand-Archive $asset "$env:LOCALAPPDATA\Programs\bigsister" -Force
 & "$env:LOCALAPPDATA\Programs\bigsister\bigsister.exe" --version
 ```
 
-A matching checksum verifies the download's integrity. To check who built it, run `gh attestation verify <file> --repo yungSNAT/BigSister --signer-workflow ryanduguid/release-policy/.github/workflows/release-binary.yml --source-ref refs/tags/v0.6.2` with the [GitHub CLI](https://cli.github.com/) (for v0.1.0, use `--repo yungSNAT/ShaphansAudit --source-ref refs/tags/v0.1.0`); [Verify a release](https://github.com/ryanduguid/release-policy/blob/main/docs/verify-a-release.md) explains what it proves.
+A matching checksum verifies the download's integrity. To check who built it, run `gh attestation verify <file> --repo yungSNAT/BigSister --signer-workflow ryanduguid/release-policy/.github/workflows/release-binary.yml --source-ref refs/tags/v0.7.0` with the [GitHub CLI](https://cli.github.com/) (for v0.1.0, use `--repo yungSNAT/ShaphansAudit --source-ref refs/tags/v0.1.0`); [Verify a release](https://github.com/ryanduguid/release-policy/blob/main/docs/verify-a-release.md) explains what it proves.
 
 ### From source
 
@@ -249,8 +249,8 @@ On a runner where a coding agent has worked, these steps put the report in the j
 ```yaml
       - name: Install bigsister
         run: |
-          base=https://github.com/yungSNAT/BigSister/releases/download/v0.6.2
-          asset=bigsister-0.6.2-x86_64-unknown-linux-musl.tar.gz
+          base=https://github.com/yungSNAT/BigSister/releases/download/v0.7.0
+          asset=bigsister-0.7.0-x86_64-unknown-linux-musl.tar.gz
           curl -fsSLO "$base/$asset" && curl -fsSLO "$base/SHA256SUMS"
           awk -v f="$asset" '$2 == f' SHA256SUMS | sha256sum --check
           mkdir -p ~/.local/bin && tar -xzf "$asset" -C ~/.local/bin bigsister
