@@ -5609,20 +5609,35 @@ fn contested_hides_paths_by_default_and_shows_them_with_paths() {
 
 #[test]
 fn contested_fail_on_exits_3_on_overlap_and_0_when_clean() {
-    let (code, _, stderr) = run(&[
-        "contested",
-        "--claude-root",
-        CONTESTED,
-        "--since",
-        SINCE,
-        "--fail-on",
-        "contested=0",
-    ]);
-    assert_eq!(code, 3, "stderr: {stderr}");
-    assert!(
-        stderr.contains("contested has 1 findings, more than 0"),
-        "{stderr}"
-    );
+    for extra in [
+        &["--fail-on", "contested=0"][..],
+        &["--fail-on", "contested=0", "--limit", "0"][..],
+        &["--fail-on", "contested=0", "--limit", "0", "--paths"][..],
+    ] {
+        let mut args = vec!["contested", "--claude-root", CONTESTED, "--since", SINCE];
+        args.extend_from_slice(extra);
+        let (code, _, stderr) = run(&args);
+        assert_eq!(code, 3, "{extra:?}: {stderr}");
+        assert!(
+            stderr.contains("contested has 1 findings, more than 0"),
+            "{extra:?}: {stderr}"
+        );
+    }
+    for fmt in [
+        &[][..],
+        &["--csv"][..],
+        &["--markdown"][..],
+        &["--html"][..],
+    ] {
+        let mut args = vec!["contested", "--claude-root", CONTESTED, "--since", SINCE];
+        args.extend_from_slice(fmt);
+        let (code, stdout, stderr) = run(&args);
+        assert_eq!(code, 0, "{fmt:?}: {stderr}");
+        assert!(
+            !stdout.contains("/work/app/src/shared.rs"),
+            "{fmt:?}: {stdout}"
+        );
+    }
     let (code, _, stderr) = run(&[
         "contested",
         "--claude-root",

@@ -6,12 +6,12 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use serde_json::{Value, json};
 
 use super::{codex_call_line, compaction, tool_uses};
 use crate::report::{Opts, Section, Table, display_path};
-use crate::scan::{Agent, Detector, LineHints, Prefilter, Record, Session};
+use crate::scan::{Agent, Detector, Prefilter, Record, Session};
 use crate::shell::normalise_path;
 use crate::time::parse_ts;
 
@@ -44,6 +44,8 @@ struct SessionWrite {
 /// Files written concurrently by 2 or more distinct sessions.
 #[derive(Default)]
 pub struct Contested {
+    /// Latest absolute working directory recorded for the active session, if any.
+    cwd: Option<String>,
     /// Active session's `(first_write, last_write, write_count)` by canonicalised path.
     current: HashMap<String, (Timestamp, Timestamp, u64)>,
     /// Completed per-session write intervals by canonicalised path.
@@ -53,15 +55,20 @@ pub struct Contested {
 fn contested_prefilter(s: &Session, line: &str) -> bool {
     if s.agent == Agent::Codex {
         codex_call_line(line)
+            || line.contains("\"session_meta\"")
+            || line.contains("\"turn_context\"")
     } else {
-        line.contains("\"tool_use\"")
+        line.contains("\"tool_use\"") || line.contains("\"cwd\"")
     }
 }
 
-/// Lexically canonicalises `path` after `normalise_path`: collapses duplicate slashes,
-/// `.` segments and `..` segments whilst preserving leading `/` or a drive prefix.
-fn canonical_path(path: &str) -> String {
-    let norm = normalise_path(path);
+fn is_absolute_norm(norm: &str) -> bool {
+    norm.starts_with('/') || (norm.len() >= 2 && norm.as_bytes()[1] == b':')
+}
+
+/// Lexically canonicalises `norm` (already normalised with `normalise_path`): collapses
+/// duplicate slashes, `.` segments and `..` segments whilst preserving `/` or a drive prefix.
+fn canonical_norm(norm: &str) -> String {
     if norm.is_empty() {
         return String::new();
     }
@@ -95,9 +102,52 @@ fn canonical_path(path: &str) -> String {
     }
 }
 
+/// Resolves `path` to a canonical absolute path, joining relative paths against `cwd`.
+/// Relative paths without an absolute `cwd` return empty so distinct repositories never collide.
+fn resolve_path(path: &str, cwd: Option<&str>) -> String {
+    let norm = normalise_path(path);
+    if norm.is_empty() {
+        return String::new();
+    }
+    if is_absolute_norm(&norm) {
+        return canonical_norm(&norm);
+    }
+    let Some(base) = cwd else {
+        return String::new();
+    };
+    canonical_norm(&format!("{base}/{norm}"))
+}
+
 impl Contested {
-    fn note_write(&mut self, path: &str, at: Timestamp) {
-        let key = canonical_path(path);
+    fn update_cwd(&mut self, s: &Session, r: &Record<'_>) {
+        let raw = if s.agent == Agent::Codex {
+            r.value
+                .get("payload")
+                .and_then(|p| p.get("cwd"))
+                .and_then(Value::as_str)
+        } else {
+            r.value.get("cwd").and_then(Value::as_str)
+        };
+        if let Some(raw) = raw {
+            let norm = normalise_path(raw);
+            if is_absolute_norm(&norm) {
+                let canon = canonical_norm(&norm);
+                if !canon.is_empty() {
+                    self.cwd = Some(canon);
+                }
+            }
+        }
+    }
+
+    fn note_write(&mut self, path: &str, at: Timestamp, block_cwd: Option<&str>) {
+        let resolved_block_cwd = block_cwd.and_then(|c| {
+            let norm = normalise_path(c);
+            is_absolute_norm(&norm)
+                .then(|| canonical_norm(&norm))
+                .filter(|s| !s.is_empty())
+        });
+        let base = resolved_block_cwd.as_deref().or(self.cwd.as_deref());
+        let key = resolve_path(path, base);
         if key.is_empty() {
             return;
         }
@@ -208,9 +258,9 @@ impl Contested {
     }
 }
 
-/// Union duration (in whole seconds) of all pairwise overlapping intervals `[a.first, a.last]`
-/// and `[b.first, b.last]` across distinct sessions, plus the indices of sessions participating
-/// in at least one overlap.
+/// Union duration (in whole seconds, summing sub-second intervals before truncating) of all
+/// pairwise overlapping intervals `[a.first, a.last]` and `[b.first, b.last]` across distinct
+/// sessions, plus the indices of sessions participating in at least one overlap.
 fn overlap_summary(sessions: &[SessionWrite]) -> (Vec<usize>, i64) {
     let mut intervals: Vec<(Timestamp, Timestamp)> = Vec::new();
     let mut involved = vec![false; sessions.len()];
@@ -246,11 +296,11 @@ fn overlap_summary(sessions: &[SessionWrite]) -> (Vec<usize>, i64) {
             merged.push((start, end));
         }
     }
-    let total_secs: i64 = merged
+    let total: SignedDuration = merged
         .into_iter()
-        .map(|(s, e)| (e - s).as_secs().max(0))
+        .map(|(s, e)| (e - s).max(SignedDuration::ZERO))
         .sum();
-    (participants, total_secs)
+    (participants, total.as_secs())
 }
 
 impl Detector for Contested {
@@ -270,29 +320,15 @@ impl Detector for Contested {
         Some(Prefilter::Exact(contested_prefilter))
     }
 
-    fn wants_hints(&self, s: &Session, h: LineHints) -> Option<bool> {
-        s.agent.claude_shaped().then(|| h.has(LineHints::TOOL_USE))
-    }
-
-    fn hints_skip_raw(&self, s: &Session, _h: LineHints) -> bool {
-        s.agent.claude_shaped()
-    }
-
-    fn allows_claude_pruning(&self) -> bool {
-        true
-    }
-
-    fn claude_scan_bits(&self) -> Option<(u64, u64)> {
-        Some((crate::scan::claude_bits::TOOL_USE_Q, 0))
-    }
-
     fn begin(&mut self, _s: &Session) {
+        self.cwd = None;
         self.current.clear();
     }
 
     fn branch(&mut self, _s: &Session) {}
 
     fn record(&mut self, s: &Session, r: &Record<'_>) {
+        self.update_cwd(s, r);
         if !r.in_window {
             return;
         }
@@ -306,12 +342,16 @@ impl Detector for Contested {
         };
         if s.agent == Agent::Codex {
             for path in compaction::codex_patch_paths(r) {
-                self.note_write(&path, at);
+                self.note_write(&path, at, None);
             }
         } else {
             for b in tool_uses(r) {
+                let block_cwd = b
+                    .get("input")
+                    .and_then(|i| i.get("cwd"))
+                    .and_then(Value::as_str);
                 for path in compaction::claude_edit_paths(b) {
-                    self.note_write(&path, at);
+                    self.note_write(&path, at, block_cwd);
                 }
             }
         }
@@ -356,307 +396,5 @@ impl Detector for Contested {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    fn claude_edit(ts: &str, path: &str) -> Value {
-        json!({
-            "type": "assistant",
-            "timestamp": ts,
-            "message": {
-                "content": [{
-                    "type": "tool_use",
-                    "name": "Edit",
-                    "input": { "file_path": path }
-                }]
-            }
-        })
-    }
-
-    fn codex_patch(ts: &str, path: &str) -> Value {
-        let patch =
-            format!("*** Begin Patch\n*** Update File: {path}\n@@\n-a\n+b\n*** End Patch\n");
-        json!({
-            "timestamp": ts,
-            "payload": {
-                "type": "function_call",
-                "name": "apply_patch",
-                "arguments": serde_json::to_string(&json!({ "input": patch })).unwrap()
-            }
-        })
-    }
-
-    fn feed_session(det: &mut Contested, agent: Agent, records: &[(Value, bool)]) {
-        let s = Session {
-            agent,
-            subagent: false,
-        };
-        det.begin(&s);
-        for (v, in_window) in records {
-            det.record(
-                &s,
-                &Record {
-                    value: v,
-                    in_window: *in_window,
-                },
-            );
-        }
-        det.end(&s);
-    }
-
-    fn opts() -> Opts {
-        Opts {
-            limit: 20,
-            ..Opts::default()
-        }
-    }
-
-    #[test]
-    fn flags_interleaved_overlapping_writes_across_sessions_with_exact_overlap_secs() {
-        let mut det = Contested::default();
-        let a = [
-            (
-                claude_edit("2026-11-08T10:00:00Z", "/proj/src/lib.rs"),
-                true,
-            ),
-            (
-                claude_edit("2026-11-08T10:05:00Z", "/proj/src/lib.rs"),
-                true,
-            ),
-        ];
-        let b = [
-            (
-                claude_edit("2026-11-08T10:02:00Z", "/proj/src/lib.rs"),
-                true,
-            ),
-            (
-                claude_edit("2026-11-08T10:07:00Z", "/proj/src/lib.rs"),
-                true,
-            ),
-        ];
-        feed_session(&mut det, Agent::Claude, &a);
-        feed_session(&mut det, Agent::Claude, &b);
-        let sec = det.section(&opts());
-        assert_eq!(det.gate_findings(), Some(1));
-        assert_eq!(sec.summary[0], ("contested_files".to_owned(), json!(1)));
-        assert_eq!(sec.summary[1], ("contested_writes".to_owned(), json!(4)));
-        assert_eq!(sec.tables.len(), 1);
-        assert_eq!(
-            sec.tables[0].rows[0],
-            vec![json!("claude"), json!(1), json!(4), json!(180)]
-        );
-        assert_eq!(sec.notes.len(), 2);
-
-        let mut with_paths = opts();
-        with_paths.paths = true;
-        let psec = det.section(&with_paths);
-        assert_eq!(psec.tables.len(), 2);
-        assert_eq!(
-            psec.tables[1].rows[0],
-            vec![
-                json!("/proj/src/lib.rs"),
-                json!(2),
-                json!(4),
-                json!(180),
-                json!("claude"),
-            ]
-        );
-        assert_eq!(psec.notes.len(), 1);
-    }
-
-    #[test]
-    fn sequential_non_overlapping_and_single_session_edits_are_not_flagged() {
-        let mut det = Contested::default();
-        feed_session(
-            &mut det,
-            Agent::Claude,
-            &[
-                (claude_edit("2026-11-08T10:00:00Z", "/proj/a.rs"), true),
-                (claude_edit("2026-11-08T10:05:00Z", "/proj/a.rs"), true),
-            ],
-        );
-        feed_session(
-            &mut det,
-            Agent::Claude,
-            &[(claude_edit("2026-11-08T10:05:01Z", "/proj/a.rs"), true)],
-        );
-        feed_session(
-            &mut det,
-            Agent::Claude,
-            &[
-                (
-                    claude_edit("2026-11-08T11:00:00Z", "/proj/only_one.rs"),
-                    true,
-                ),
-                (
-                    claude_edit("2026-11-08T11:01:00Z", "/proj/only_one.rs"),
-                    true,
-                ),
-            ],
-        );
-        let sec = det.section(&opts());
-        assert_eq!(sec.summary[0], ("contested_files".to_owned(), json!(0)));
-        assert!(sec.tables[0].rows.is_empty());
-        assert!(sec.notes.is_empty());
-    }
-
-    #[test]
-    fn canonicalises_path_aliases_and_detects_cross_agent_simultaneous_writes() {
-        assert_eq!(
-            canonical_path("/proj//src/sub/../lib.rs"),
-            "/proj/src/lib.rs"
-        );
-        assert_eq!(canonical_path("./src/lib.rs"), "src/lib.rs");
-        assert_eq!(canonical_path("../src/lib.rs"), "../src/lib.rs");
-        assert_eq!(canonical_path("/"), "");
-        let mut det = Contested::default();
-        feed_session(
-            &mut det,
-            Agent::Claude,
-            &[(
-                claude_edit("2026-11-08T10:00:00Z", r"C:\proj\src\lib.rs"),
-                true,
-            )],
-        );
-        feed_session(
-            &mut det,
-            Agent::Codex,
-            &[(
-                codex_patch("2026-11-08T10:00:00Z", "c:/proj/src/sub/.././lib.rs"),
-                true,
-            )],
-        );
-        let mut with_paths = opts();
-        with_paths.paths = true;
-        let sec = det.section(&with_paths);
-        assert_eq!(sec.summary[0], ("contested_files".to_owned(), json!(1)));
-        assert_eq!(
-            sec.tables[0].rows[0],
-            vec![json!("claude, codex"), json!(1), json!(2), json!(0)]
-        );
-        assert_eq!(sec.tables[1].rows[0][1], json!(2));
-        assert_eq!(sec.tables[1].rows[0][2], json!(2));
-        assert_eq!(sec.tables[1].rows[0][3], json!(0));
-        assert_eq!(sec.tables[1].rows[0][4], json!("claude, codex"));
-    }
-
-    #[test]
-    fn merges_multiple_overlapping_intervals_and_ignores_invalid_or_out_of_window_records() {
-        let mut det = Contested::default();
-        // Out-of-order timestamps inside one session plus out-of-window / missing timestamp / empty path.
-        feed_session(
-            &mut det,
-            Agent::Claude,
-            &[
-                (claude_edit("2026-11-08T10:04:00Z", "/proj/f.rs"), true),
-                (claude_edit("2026-11-08T10:00:00Z", "/proj/f.rs"), true),
-                (claude_edit("2026-11-08T10:00:00Z", ""), true),
-                (claude_edit("2026-11-08T10:00:00Z", "/proj/out.rs"), false),
-                (
-                    json!({"type": "assistant", "message": {"content": []}}),
-                    true,
-                ),
-            ],
-        );
-        feed_session(
-            &mut det,
-            Agent::Claude,
-            &[
-                (claude_edit("2026-11-08T10:01:00Z", "/proj/f.rs"), true),
-                (claude_edit("2026-11-08T10:03:00Z", "/proj/f.rs"), true),
-            ],
-        );
-        feed_session(
-            &mut det,
-            Agent::Claude,
-            &[
-                (claude_edit("2026-11-08T10:02:00Z", "/proj/f.rs"), true),
-                (claude_edit("2026-11-08T10:05:00Z", "/proj/f.rs"), true),
-            ],
-        );
-        // A 4th non-overlapping session on the same file does not inflate participants.
-        feed_session(
-            &mut det,
-            Agent::Claude,
-            &[(claude_edit("2026-11-08T12:00:00Z", "/proj/f.rs"), true)],
-        );
-        let mut with_paths = opts();
-        with_paths.paths = true;
-        let sec = det.section(&with_paths);
-        assert_eq!(sec.tables[1].rows.len(), 1);
-        assert_eq!(sec.tables[1].rows[0][1], json!(3));
-        assert_eq!(sec.tables[1].rows[0][2], json!(6));
-        // Union of [10:01,10:03] and [10:02,10:04] = [10:01,10:04] = 180s.
-        assert_eq!(sec.tables[1].rows[0][3], json!(180));
-    }
-
-    #[test]
-    fn prefilter_hints_and_scan_bits_match_detector_needs() {
-        let det = Contested::default();
-        assert!(det.scans_whole_file());
-        assert!(det.allows_claude_pruning());
-        assert!(det.prefilter().is_some());
-        assert!(det.claude_scan_bits().is_some());
-        let claude = Session {
-            agent: Agent::Claude,
-            subagent: false,
-        };
-        let codex = Session {
-            agent: Agent::Codex,
-            subagent: false,
-        };
-        assert!(det.wants(&claude, r#"{"type":"tool_use"}"#));
-        assert!(!det.wants(&claude, r#"{"type":"text"}"#));
-        assert!(det.wants(&codex, r#"{"type":"function_call","name":"apply_patch"}"#));
-        assert!(det.hints_skip_raw(&claude, LineHints::default()));
-        assert!(!det.hints_skip_raw(&codex, LineHints::default()));
-        assert_eq!(det.wants_hints(&claude, LineHints::default()), Some(false));
-        assert_eq!(det.wants_hints(&codex, LineHints::default()), None);
-        assert!(det.agents().contains(&Agent::Claude));
-    }
-
-    #[test]
-    fn sums_disjoint_overlap_pairs_and_preserves_writes_across_branch() {
-        let mut det = Contested::default();
-        let pi = Session {
-            agent: Agent::Pi,
-            subagent: false,
-        };
-        det.begin(&pi);
-        let r1 = claude_edit("2026-11-08T10:00:00Z", "/proj/d.rs");
-        det.record(
-            &pi,
-            &Record {
-                value: &r1,
-                in_window: true,
-            },
-        );
-        det.branch(&pi);
-        let r2 = claude_edit("2026-11-08T10:02:00Z", "/proj/d.rs");
-        det.record(
-            &pi,
-            &Record {
-                value: &r2,
-                in_window: true,
-            },
-        );
-        det.end(&pi);
-        for (a, b) in [
-            ("2026-11-08T10:01:00Z", "2026-11-08T10:03:00Z"),
-            ("2026-11-08T11:00:00Z", "2026-11-08T11:02:00Z"),
-            ("2026-11-08T11:01:00Z", "2026-11-08T11:03:00Z"),
-        ] {
-            let recs = [
-                (claude_edit(a, "/proj/d.rs"), true),
-                (claude_edit(b, "/proj/d.rs"), true),
-            ];
-            feed_session(&mut det, Agent::Claude, &recs);
-        }
-        let mut with_paths = opts();
-        with_paths.paths = true;
-        let sec = det.section(&with_paths);
-        assert_eq!(sec.tables[1].rows[0][1], json!(4));
-        assert_eq!(sec.tables[1].rows[0][3], json!(120));
-    }
-}
+#[path = "contested_tests.rs"]
+mod tests;
