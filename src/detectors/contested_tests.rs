@@ -174,8 +174,16 @@ fn canonicalises_path_aliases_and_detects_cross_agent_simultaneous_writes() {
         resolve_path("./src/lib.rs", Some("/proj")),
         "/proj/src/lib.rs"
     );
+    assert_eq!(resolve_path("src/lib.rs", Some("/")), "/src/lib.rs");
+    assert_eq!(resolve_path("src/lib.rs", Some("c:/")), "c:/src/lib.rs");
+    assert_eq!(resolve_path("c:src/lib.rs", Some("c:/proj")), "");
+    assert_eq!(resolve_path("c:", Some("c:/proj")), "");
     assert_eq!(resolve_path("../src/lib.rs", None), "");
     assert_eq!(resolve_path("/", None), "");
+    assert_eq!(canonical_cwd("/"), Some("/".to_owned()));
+    assert_eq!(canonical_cwd(r"C:\"), Some("c:/".to_owned()));
+    assert_eq!(canonical_cwd("relative/dir"), None);
+    assert_eq!(canonical_cwd("c:relative"), None);
     let mut det = Contested::default();
     feed_session(
         &mut det,
@@ -240,21 +248,74 @@ fn resolves_relative_paths_against_cwd_and_isolates_different_repositories() {
     );
     assert_eq!(det.gate_findings(), Some(0));
 
-    // A relative path in Codex (with pre-window session_meta cwd) matches an absolute Claude edit.
+    // Relative Codex edit with pre-window cwd matches an explicit absolute Claude edit.
+    feed_session(
+        &mut det,
+        Agent::Claude,
+        &[(
+            claude_edit("2026-11-08T10:10:00Z", "/repo-c/src/abs.rs"),
+            true,
+        )],
+    );
     feed_session(
         &mut det,
         Agent::Codex,
         &[
-            (codex_meta("/repo-a"), false),
-            (codex_patch("2026-11-08T10:00:00Z", "src/lib.rs"), true),
+            (codex_meta("/repo-c"), false),
+            (codex_patch("2026-11-08T10:10:00Z", "src/abs.rs"), true),
         ],
     );
     assert_eq!(det.gate_findings(), Some(1));
     let mut with_paths = opts();
     with_paths.paths = true;
     let sec = det.section(&with_paths);
-    assert_eq!(sec.tables[1].rows[0][0], json!("/repo-a/src/lib.rs"));
+    assert_eq!(sec.tables[1].rows[0][0], json!("/repo-c/src/abs.rs"));
     assert_eq!(sec.tables[1].rows[0][4], json!("claude, codex"));
+}
+
+#[test]
+fn root_cwd_transitions_and_tool_level_cwd_override_prevent_stale_base() {
+    let mut det = Contested::default();
+    feed_session(
+        &mut det,
+        Agent::Claude,
+        &[
+            (
+                claude_edit_with_cwd("2026-11-08T10:00:00Z", "/repo", "other.rs"),
+                true,
+            ),
+            (
+                claude_edit_with_cwd("2026-11-08T10:00:00Z", "/", "src/lib.rs"),
+                true,
+            ),
+        ],
+    );
+    feed_session(
+        &mut det,
+        Agent::Claude,
+        &[(
+            claude_edit_with_cwd("2026-11-08T10:00:00Z", "/repo", "src/lib.rs"),
+            true,
+        )],
+    );
+    let tool_override = json!({
+        "type": "assistant",
+        "timestamp": "2026-11-08T10:00:00Z",
+        "cwd": "/repo",
+        "message": {
+            "content": [{
+                "type": "tool_use",
+                "name": "Edit",
+                "input": { "cwd": "/", "file_path": "src/lib.rs" }
+            }]
+        }
+    });
+    feed_session(&mut det, Agent::Claude, &[(tool_override, true)]);
+    let mut with_paths = opts();
+    with_paths.paths = true;
+    let sec = det.section(&with_paths);
+    assert_eq!(det.gate_findings(), Some(1));
+    assert_eq!(sec.tables[1].rows[0][0], json!("/src/lib.rs"));
 }
 
 #[test]

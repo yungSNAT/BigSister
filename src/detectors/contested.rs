@@ -62,60 +62,82 @@ fn contested_prefilter(s: &Session, line: &str) -> bool {
     }
 }
 
-fn is_absolute_norm(norm: &str) -> bool {
-    norm.starts_with('/') || (norm.len() >= 2 && norm.as_bytes()[1] == b':')
+fn is_drive_prefix(norm: &str) -> bool {
+    norm.len() >= 2 && norm.as_bytes()[0].is_ascii_alphabetic() && norm.as_bytes()[1] == b':'
 }
 
-/// Lexically canonicalises `norm` (already normalised with `normalise_path`): collapses
-/// duplicate slashes, `.` segments and `..` segments whilst preserving `/` or a drive prefix.
-fn canonical_norm(norm: &str) -> String {
-    if norm.is_empty() {
-        return String::new();
+fn is_absolute_norm(norm: &str) -> bool {
+    norm.starts_with('/') || (is_drive_prefix(norm) && norm.as_bytes().get(2) == Some(&b'/'))
+}
+
+fn is_drive_relative(norm: &str) -> bool {
+    is_drive_prefix(norm) && norm.as_bytes().get(2) != Some(&b'/')
+}
+
+/// Lexically canonicalises an already-normalised absolute path, returning `None` for non-absolute
+/// paths. When `allow_root` is true, `/` and `c:/` are preserved (for working directories); when
+/// false, root-only paths return `None` so directories themselves are never flagged as file writes.
+fn canonical_abs(norm: &str, allow_root: bool) -> Option<String> {
+    if !is_absolute_norm(norm) {
+        return None;
     }
     let abs = norm.starts_with('/');
     let mut parts: Vec<&str> = Vec::new();
     let mut drive: Option<&str> = None;
     for (idx, seg) in norm.split('/').enumerate() {
-        if idx == 0 && seg.len() == 2 && seg.as_bytes()[1] == b':' {
+        if idx == 0 && is_drive_prefix(seg) && seg.len() == 2 {
             drive = Some(seg);
             continue;
         }
         match seg {
             "" | "." => {}
             ".." => {
-                if parts.last().is_some_and(|p| *p != "..") {
-                    parts.pop();
-                } else if !abs && drive.is_none() {
-                    parts.push("..");
-                }
+                parts.pop();
             }
             _ => parts.push(seg),
         }
     }
     if parts.is_empty() {
-        return String::new();
+        if !allow_root {
+            return None;
+        }
+        return Some(match drive {
+            Some(d) => format!("{d}/"),
+            None => "/".to_owned(),
+        });
     }
-    match drive {
+    Some(match drive {
         Some(d) => format!("{d}/{}", parts.join("/")),
         None if abs => format!("/{}", parts.join("/")),
         None => parts.join("/"),
-    }
+    })
 }
 
-/// Resolves `path` to a canonical absolute path, joining relative paths against `cwd`.
-/// Relative paths without an absolute `cwd` return empty so distinct repositories never collide.
+fn canonical_cwd(raw: &str) -> Option<String> {
+    let norm = normalise_path(raw);
+    canonical_abs(&norm, true)
+}
+
+/// Resolves `path` to a canonical absolute file path, joining relative paths against `cwd`.
+/// Drive-relative Windows paths (`c:foo`) and relative paths without an absolute `cwd` return
+/// empty so distinct repositories never collide.
 fn resolve_path(path: &str, cwd: Option<&str>) -> String {
     let norm = normalise_path(path);
-    if norm.is_empty() {
+    if norm.is_empty() || is_drive_relative(&norm) {
         return String::new();
     }
     if is_absolute_norm(&norm) {
-        return canonical_norm(&norm);
+        return canonical_abs(&norm, false).unwrap_or_default();
     }
     let Some(base) = cwd else {
         return String::new();
     };
-    canonical_norm(&format!("{base}/{norm}"))
+    let joined = if base.ends_with('/') {
+        format!("{base}{norm}")
+    } else {
+        format!("{base}/{norm}")
+    };
+    canonical_abs(&joined, false).unwrap_or_default()
 }
 
 impl Contested {
@@ -128,24 +150,13 @@ impl Contested {
         } else {
             r.value.get("cwd").and_then(Value::as_str)
         };
-        if let Some(raw) = raw {
-            let norm = normalise_path(raw);
-            if is_absolute_norm(&norm) {
-                let canon = canonical_norm(&norm);
-                if !canon.is_empty() {
-                    self.cwd = Some(canon);
-                }
-            }
+        if let Some(canon) = raw.and_then(canonical_cwd) {
+            self.cwd = Some(canon);
         }
     }
 
     fn note_write(&mut self, path: &str, at: Timestamp, block_cwd: Option<&str>) {
-        let resolved_block_cwd = block_cwd.and_then(|c| {
-            let norm = normalise_path(c);
-            is_absolute_norm(&norm)
-                .then(|| canonical_norm(&norm))
-                .filter(|s| !s.is_empty())
-        });
+        let resolved_block_cwd = block_cwd.and_then(canonical_cwd);
         let base = resolved_block_cwd.as_deref().or(self.cwd.as_deref());
         let key = resolve_path(path, base);
         if key.is_empty() {
