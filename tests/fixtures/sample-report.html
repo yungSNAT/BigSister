@@ -120,10 +120,22 @@ th { color: #e5e4e2; background: var(--head); }
 <tr><td>2026-11-08T01:11:00+00:00</td><td>subagent</td><td>claude-haiku-5-5</td><td class="num">300</td><td class="num">1</td><td class="num">49</td><td class="num">202</td><td class="num">0</td><td class="num">0</td><td class="num">0</td><td class="num">0</td><td class="num">0</td><td class="num">0</td><td class="num">49</td><td class="num">0</td></tr>
 </tbody>
 </table>
+<table>
+<caption>By segment</caption>
+<thead>
+<tr><th scope="col">segment</th><th scope="col" class="num">est cache read tokens</th><th scope="col" class="num">est cache write tokens</th><th scope="col" class="num">est uncached tokens</th></tr>
+</thead>
+<tbody>
+<tr><td>system and tools</td><td class="num">568</td><td class="num">732</td><td class="num">251</td></tr>
+<tr><td>retained messages</td><td class="num">216</td><td class="num">0</td><td class="num">0</td></tr>
+<tr><td>tail messages</td><td class="num">226</td><td class="num">468</td><td class="num">64</td></tr>
+</tbody>
+</table>
 <p>Note: Requests come from the request log Claude Code writes in its transcripts (api-request, api-request-shape and api-request-blob records); a transcript without one adds none.</p>
 <p>Note: Characters: text blocks count their text, thinking blocks their thinking text, other blocks and loaded tool schemas their compact JSON; reminders are user text blocks starting &lt;system-reminder&gt;.</p>
 <p>Note: est input tokens split each request&#39;s recorded input tokens (uncached, cache writes and cache reads, from the first reply that names the request) across its parts by their share of its characters, by largest remainder so that they add up to its input tokens, and the MCP tools&#39; across their servers; they are estimates, as tokens per character differ between parts.</p>
 <p>Note: Medians by part are over every rebuilt request, a request without the part counting 0; by MCP server, over the requests that loaded its tools.</p>
+<p>Note: By segment estimates token counts by character share in request order, assigning cache reads first, then writes, then uncached input. Retained messages come from the base request. Tail messages follow them and may repeat earlier text. Unattributed tokens have no measurable text.</p>
 <p>Note: A request not rebuilt names a base request or shape its transcript does not hold, or has a base, keep or tail field it cannot read. A request partly rebuilt lists a message not found: one that no request blob, user record, run of consecutive user records or reply in its transcript matches, counted once a transcript. Neither counts in any table.</p>
 </section>
 <section>
@@ -410,6 +422,9 @@ th { color: #e5e4e2; background: var(--head); }
 <li>replies without split: 3</li>
 <li>replies unpriced: 0</li>
 <li>unpriced input tokens: 0</li>
+<li>uncached input usd est: 0.0</li>
+<li>cache write usd est: 0.01</li>
+<li>cache read usd est: 0.0</li>
 <li>subagent sessions: 2</li>
 <li>subagent sessions on top model: 0</li>
 <li>subagent sessions below top model: 1</li>

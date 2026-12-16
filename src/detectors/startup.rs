@@ -296,20 +296,34 @@ fn synthetic(reply: &Value) -> bool {
     reply.pointer("/message/model").and_then(Value::as_str) == Some("<synthetic>")
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct InputUsage {
+    pub total: u64,
+    pub read: u64,
+    pub write: u64,
+}
+
+pub(crate) fn input_tokens(reply: &Value) -> Option<u64> {
+    input_usage(reply).map(|u| u.total)
+}
+
 /// A reply's recorded input tokens: new, cache writes and cache reads, or none when
 /// `input_tokens` is missing, a field is not a non-negative integer or their sum
 /// overflows. A missing or null cache field counts as 0.
-pub(crate) fn input_tokens(reply: &Value) -> Option<u64> {
+pub(super) fn input_usage(reply: &Value) -> Option<InputUsage> {
     let usage = reply.pointer("/message/usage")?;
     let cache = |k: &str| match usage.get(k) {
         None | Some(Value::Null) => Some(0),
         Some(v) => v.as_u64(),
     };
-    usage
+    let read = cache("cache_read_input_tokens")?;
+    let write = cache("cache_creation_input_tokens")?;
+    let total = usage
         .get("input_tokens")
         .and_then(Value::as_u64)?
-        .checked_add(cache("cache_creation_input_tokens")?)?
-        .checked_add(cache("cache_read_input_tokens")?)
+        .checked_add(write)?
+        .checked_add(read)?;
+    Some(InputUsage { total, read, write })
 }
 
 /// The elements of a JSON array, or none for any other value.

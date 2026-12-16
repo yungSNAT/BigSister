@@ -76,9 +76,15 @@ impl Models {
             clippy::cast_precision_loss,
             reason = "token counts stay far below 2^52"
         )]
-        let weighted = reply.input as f64
-            + u.write as f64 * u.multiplier
-            + u.read as f64 * read_multiplier(reply.model);
+        let inputs = [
+            reply.input as f64,
+            u.write as f64 * u.multiplier,
+            u.read as f64 * read_multiplier(reply.model),
+        ];
+        for (cost, tokens) in self.input_costs.iter_mut().zip(inputs) {
+            cost.add(tokens, price);
+        }
+        let weighted = inputs.iter().sum();
         let scope = s.scope();
         let model = printed_str(reply.model);
         let effort = reply.effort.map_or(NONE, printed_str);
@@ -209,6 +215,7 @@ impl Models {
             here: HashSet::new(),
             skipped_here: false,
             groups: BTreeMap::new(),
+            input_costs: [Cost::default(); 3],
             branches: BTreeMap::new(),
             days: BTreeMap::new(),
             folders: Vec::new(),

@@ -135,6 +135,8 @@ pub struct Models {
     here: HashSet<String>,
     skipped_here: bool,
     groups: BTreeMap<(&'static str, CompactId, CompactId, CompactId), Group>,
+    /// Uncached input, cache writes and cache reads across all counted replies.
+    input_costs: [Cost; 3],
     /// By Git branch, as the reply's record gives it.
     branches: BTreeMap<String, Group>,
     /// By the local day of the reply's time, or `None` when unreadable.
@@ -437,15 +439,17 @@ impl Detector for Models {
             let replies: u64 = self.groups.values().map(|g| g.unpriced).sum();
             (replies, self.unpriced_tokens)
         };
+        let [uncached, writes, reads] = self.input_costs.map(|cost| cents(cost.usd(rate)));
+        let replies = self.groups.values().map(|g| g.replies).sum::<u64>();
         let summary = [
-            (
-                "replies",
-                json!(self.groups.values().map(|g| g.replies).sum::<u64>()),
-            ),
+            ("replies", json!(replies)),
             ("replies_skipped", json!(self.skipped)),
             ("replies_without_split", json!(self.without_split)),
             ("replies_unpriced", json!(unpriced.0)),
             ("unpriced_input_tokens", json!(unpriced.1)),
+            ("uncached_input_usd_est", json!(uncached)),
+            ("cache_write_usd_est", json!(writes)),
+            ("cache_read_usd_est", json!(reads)),
             ("subagent_sessions", json!(self.subs.len())),
             ("subagent_sessions_on_top_model", json!(on_top)),
             ("subagent_sessions_below_top_model", json!(below)),
