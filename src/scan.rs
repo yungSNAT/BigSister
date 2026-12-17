@@ -231,7 +231,7 @@ pub struct RootStats {
 }
 
 impl RootStats {
-    fn new(agent: Agent, root: PathBuf) -> Self {
+    pub(crate) fn new(agent: Agent, root: PathBuf) -> Self {
         RootStats {
             agent,
             root,
