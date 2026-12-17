@@ -273,12 +273,16 @@ pub(crate) mod bits {
     pub const UNICODE_ESC: u64 = 1 << 30;
     pub const TYPE_API_REQUEST_PREFIX: u64 = 1 << 32;
     pub const CWD_Q: u64 = 1 << 33;
+    pub const MCP_INSTRUCTIONS_Q: u64 = 1 << 34;
+    pub const PROMPT_SNAPSHOT_Q: u64 = 1 << 35;
 
     pub const CACHE_META: u64 = API_REQUEST_Q
         | API_SHAPE_Q
         | DEFERRED_TOOLS_Q
         | MCP_TOOLS_Q
         | TOOLS_DELTA_Q
+        | MCP_INSTRUCTIONS_Q
+        | PROMPT_SNAPSHOT_Q
         | REWIND_Q
         | MICROCOMPACT_Q;
 
@@ -292,6 +296,8 @@ pub(crate) mod bits {
         | RAW_DEFERRED
         | RAW_MCP_TOOLS
         | RAW_TOOLS_DELTA
+        | MCP_INSTRUCTIONS_Q
+        | PROMPT_SNAPSHOT_Q
         | RAW_REWIND
         | RAW_MICROCOMPACT
         | RAW_SKILL_LISTING
@@ -300,7 +306,7 @@ pub(crate) mod bits {
         | UNICODE_ESC;
 }
 
-const CLAUDE_PATTERNS: [&str; 34] = [
+const CLAUDE_PATTERNS: [&str; 36] = [
     "\"type\":\"assistant\"",
     "\"type\":\"user\"",
     "\"assistant\"",
@@ -335,6 +341,8 @@ const CLAUDE_PATTERNS: [&str; 34] = [
     "\"message\":{\"model\":\"",
     "\"type\":\"api-request",
     "\"cwd\"",
+    "\"mcp_instructions_delta\"",
+    "\"prompt_snapshot\"",
 ];
 
 static CLAUDE_AC: LazyLock<AhoCorasick> = LazyLock::new(|| {

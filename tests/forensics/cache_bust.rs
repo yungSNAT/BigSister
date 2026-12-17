@@ -346,3 +346,194 @@ fn s_ctx_fixture_uses_shapehash_for_sub_ttl_bust_attribution() {
         assert_eq!(row["rebuilt_tokens"], 1000, "{sub}: {doc}");
     }
 }
+
+fn reason_rows(doc: &Value) -> &[Value] {
+    table_rows(doc, "cache", "Cache rebuild reasons")
+}
+
+fn find_reason<'a>(rows: &'a [Value], scope: &str, reason: &str) -> &'a Value {
+    find_row(rows, &[("scope", json!(scope)), ("reason", json!(reason))])
+}
+
+fn reply_with_split(
+    ts: &str,
+    id: &str,
+    model: &str,
+    write: u64,
+    read: u64,
+    five: u64,
+    hour: u64,
+) -> String {
+    json!({
+        "type": "assistant",
+        "uuid": format!("u-{id}"),
+        "timestamp": ts,
+        "message": {
+            "model": model,
+            "id": id,
+            "role": "assistant",
+            "content": [{"type": "text", "text": "ok"}],
+            "usage": {
+                "input_tokens": 10,
+                "cache_creation_input_tokens": write,
+                "cache_read_input_tokens": read,
+                "cache_creation": {
+                    "ephemeral_5m_input_tokens": five,
+                    "ephemeral_1h_input_tokens": hour
+                }
+            }
+        }
+    })
+    .to_string()
+}
+
+fn reply_unsplit(ts: &str, id: &str, model: &str, write: u64, read: u64) -> String {
+    json!({
+        "type": "assistant",
+        "uuid": format!("u-{id}"),
+        "timestamp": ts,
+        "message": {
+            "model": model,
+            "id": id,
+            "role": "assistant",
+            "content": [{"type": "text", "text": "ok"}],
+            "usage": {
+                "input_tokens": 10,
+                "cache_creation_input_tokens": write,
+                "cache_read_input_tokens": read
+            }
+        }
+    })
+    .to_string()
+}
+
+#[test]
+fn cache_rebuild_reasons_distinguish_api_ttl_and_unknown_with_baseline() {
+    let dir = super::temp_dir("cb", "miss-reasons");
+    let session_a = vec![
+        json!({"type": "attachment", "timestamp": "2026-11-08T01:00:00Z", "attachment": {"type": "prompt_snapshot", "systemPrompt": ["sys-v1"]}}).to_string(),
+        reply_with_split("2026-11-08T01:00:05Z", "a1", "claude-opus-5-5", 100_000, 0, 100_000, 0),
+        reply_with_split("2026-11-08T01:00:30Z", "a2", "claude-opus-5-5", 2_000, 100_000, 2_000, 0),
+        reply_with_split("2026-11-08T01:01:00Z", "a3", "claude-opus-5-5", 2_000, 102_000, 2_000, 0),
+        json!({"type": "attachment", "timestamp": "2026-11-08T01:01:20Z", "attachment": {"type": "prompt_snapshot", "systemPrompt": ["sys-v2"]}}).to_string(),
+        reply_with_split("2026-11-08T01:01:30Z", "a4", "claude-opus-5-5", 90_000, 14_000, 90_000, 0),
+        reply_with_split("2026-11-08T01:11:30Z", "a5", "claude-opus-5-5", 20_000, 84_000, 20_000, 0),
+        reply_with_split("2026-11-08T01:12:00Z", "a6", "claude-opus-5-5", 1_000, 104_000, 0, 1_000),
+        reply_with_split("2026-11-08T01:37:00Z", "a7", "claude-opus-5-5", 105_000, 0, 0, 105_000),
+        reply_with_split("2026-11-08T02:42:00Z", "a8", "claude-opus-5-5", 105_000, 0, 0, 105_000),
+        reply_with_split("2026-11-08T02:42:30Z", "a9", "claude-sonnet-5-5", 105_000, 0, 105_000, 0),
+    ];
+    let session_b = vec![
+        reply_unsplit("2026-11-08T03:00:00Z", "b1", "claude-opus-5-5", 200_000, 0),
+        reply_unsplit("2026-11-08T03:00:30Z", "b2", "claude-opus-5-5", 0, 200_000),
+        reply_unsplit(
+            "2026-11-08T03:10:30Z",
+            "b3",
+            "claude-opus-5-5",
+            190_000,
+            10_000,
+        ),
+    ];
+    super::write_jsonl(&dir, "proj/s-a.jsonl", &session_a);
+    super::write_jsonl(&dir, "proj/s-b.jsonl", &session_b);
+
+    let doc = super::run_json("cache", &["--claude-root", dir.to_str().unwrap()]);
+    assert_miss_reason_summary_and_rows(&doc);
+}
+
+fn assert_miss_reason_summary_and_rows(doc: &Value) {
+    let s = &doc["detectors"]["cache"]["summary"];
+    // Window warm reads: [100_000, 102_000, 104_000, 200_000] -> nearest-rank median = 102_000.
+    assert_eq!(s["median_prior_cache_read_tokens"], 102_000);
+    assert_eq!(s["api_driven_rebuilds"], 2);
+    assert_eq!(s["ttl_5m_expiry_rebuilds"], 1);
+    assert_eq!(s["ttl_1h_expiry_rebuilds"], 1);
+    assert_eq!(s["unknown_rebuilds"], 2);
+    assert_eq!(s["abnormal_rebuilds"], 5);
+
+    let rows = reason_rows(doc);
+    let check = |reason: &str, count: u64, abnormal: u64| {
+        let row = find_reason(rows, "main", reason);
+        assert_eq!(
+            (row["rebuilds"].clone(), row["abnormal_rebuilds"].clone()),
+            (json!(count), json!(abnormal)),
+            "{reason}"
+        );
+        row
+    };
+    assert_eq!(
+        check("system / prompt / tools change", 1, 1)["median_baseline_tokens"],
+        100_000
+    );
+    check("5m ttl expiry (> 5m to 60m)", 1, 0);
+    check("ttl expiry (> 60m)", 1, 1);
+    check("unknown (within ttl)", 1, 1);
+    assert_eq!(check("unknown", 1, 1)["median_baseline_tokens"], 200_000);
+    check("model change", 1, 1);
+}
+
+#[test]
+fn cache_rebuild_reasons_respect_usd_override_and_unsplit_reset_after_5m() {
+    let dir = super::temp_dir("cb", "unsplit-reset");
+    let lines = vec![
+        // Starts with a 5m split, then writes without a split -> loses 5m certainty.
+        reply_with_split("2026-11-08T04:00:00Z", "r1", "claude-unpriced-z", 50_000, 0, 50_000, 0),
+        reply_unsplit("2026-11-08T04:01:00Z", "r2", "claude-unpriced-z", 10_000, 50_000),
+        // 10m later: TTL split was lost by r2's unsplit write -> explicit unknown.
+        reply_unsplit("2026-11-08T04:11:00Z", "r3", "claude-unpriced-z", 60_000, 0),
+        // Hashless api-request-shape mutation triggers system / prompt / tools change.
+        json!({"type": "api-request-shape", "timestamp": "2026-11-08T04:11:10Z", "shape": {"system": ["a"], "tools": []}}).to_string(),
+        reply_unsplit("2026-11-08T04:11:20Z", "r4", "claude-unpriced-z", 0, 60_000),
+        json!({"type": "api-request-shape", "timestamp": "2026-11-08T04:11:30Z", "shape": {"system": ["b"], "tools": []}}).to_string(),
+        reply_unsplit("2026-11-08T04:11:40Z", "r5", "claude-unpriced-z", 55_000, 5_000),
+    ];
+    super::write_jsonl(&dir, "proj/s-r.jsonl", &lines);
+    let root = dir.to_str().unwrap();
+
+    let doc = super::run_json("cache", &["--claude-root", root]);
+    let rows = reason_rows(&doc);
+    assert_eq!(
+        find_reason(rows, "main", "unknown")["unpriced_tokens"],
+        60_000
+    );
+    assert_eq!(
+        find_reason(rows, "main", "system / prompt / tools change")["rebuilds"],
+        1
+    );
+
+    let rated = super::run_json("cache", &["--claude-root", root, "--usd-per-mtok", "10"]);
+    let unk = find_reason(reason_rows(&rated), "main", "unknown");
+    assert_eq!(unk["unpriced_tokens"], 0);
+    assert!(unk["penalty_usd_est"].as_f64().unwrap() > 0.0);
+}
+
+#[test]
+fn skipped_reply_clears_5m_ttl_certainty_and_keeps_post_skip_read_out_of_baseline() {
+    let dir = super::temp_dir("cb", "skip-clears-ttl");
+    let m = "claude-opus-5-5";
+    let bad = r#"{"type":"assistant","uuid":"u-s-bad","timestamp":"2026-11-08T05:01:00Z","message":{"model":"claude-opus-5-5","id":"s-bad","role":"assistant","content":[{"type":"text","text":"ok"}],"usage":{"input_tokens":10,"cache_creation_input_tokens":"bad","cache_read_input_tokens":0}}}"#.to_owned();
+    let lines = vec![
+        reply_with_split("2026-11-08T05:00:00Z", "s1", m, 100_000, 0, 100_000, 0),
+        reply_with_split("2026-11-08T05:00:30Z", "s2", m, 2_000, 100_000, 2_000, 0),
+        bad,
+        reply_with_split("2026-11-08T05:01:30Z", "s4", m, 0, 20_000, 0, 0),
+        reply_with_split("2026-11-08T05:11:30Z", "s5", m, 20_000, 0, 20_000, 0),
+    ];
+    super::write_jsonl(&dir, "proj/s-skip.jsonl", &lines);
+
+    let doc = super::run_json("cache", &["--claude-root", dir.to_str().unwrap()]);
+    let s = &doc["detectors"]["cache"]["summary"];
+    assert_eq!(s["replies_skipped"], 1);
+    assert_eq!(s["median_prior_cache_read_tokens"], 100_000);
+    assert_eq!(s["ttl_5m_expiry_rebuilds"], 0);
+    assert_eq!(s["unknown_rebuilds"], 1);
+    let unk = find_reason(reason_rows(&doc), "main", "unknown");
+    assert_eq!(
+        (
+            unk["rebuilds"].clone(),
+            unk["median_baseline_tokens"].clone(),
+            unk["abnormal_rebuilds"].clone(),
+        ),
+        (json!(1), json!(100_000), json!(1))
+    );
+}
