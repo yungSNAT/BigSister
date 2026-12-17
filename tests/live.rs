@@ -158,13 +158,13 @@ fn live_reports_all_agents_and_enforces_privacy() {
         "--json",
     ]);
     assert_eq!(code, 0, "stderr: {stderr}");
-    for secret in [
+    for probe in [
         SENTINEL_PROMPT,
         SENTINEL_REPLY,
         SENTINEL_ENTRY,
         "/work/alpha",
     ] {
-        assert!(!stdout.contains(secret), "leaked {secret}: {stdout}");
+        assert!(!stdout.contains(probe), "sentinel leaked into live output");
     }
     let parsed: Value = serde_json::from_str(&stdout).expect("json");
     let live = &parsed["detectors"]["live"]["summary"];

@@ -146,10 +146,12 @@ pub fn started(pid: u32) -> io::Result<Option<u64>> {
     struct Handle(windows_sys::Win32::Foundation::HANDLE);
     impl Drop for Handle {
         fn drop(&mut self) {
+            // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage -- RAII closes non-null Win32 process handle from OpenProcess
             unsafe { CloseHandle(self.0) };
         }
     }
 
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage -- read-only Win32 OpenProcess with PROCESS_QUERY_LIMITED_INFORMATION
     let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
     if raw.is_null() {
         let err = io::Error::last_os_error();
@@ -163,7 +165,9 @@ pub fn started(pid: u32) -> io::Result<Option<u64>> {
         dwHighDateTime: 0,
     };
     let [mut created, mut exited, mut kernel, mut user] = [zero; 4];
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage -- queries exit status on owned Win32 process handle into stack u32
     let exit_ok = unsafe { GetExitCodeProcess(handle.0, &raw mut code) };
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage -- queries process FILETIME structs on owned Win32 process handle
     let times_ok = unsafe {
         GetProcessTimes(
             handle.0,
