@@ -198,8 +198,11 @@ mod tests {
         assert_eq!(sessions[1].parent.as_deref(), Some("parent-1"));
         assert_eq!(sessions[1].state, State::Live);
 
-        // Missing root yields empty without warning.
+        // Missing root yields empty without warning; future cutoff screens old logs.
         assert!(find(&base.join("missing"), SystemTime::UNIX_EPOCH, &mut warnings).is_empty());
+        assert!(find(&brain, now + Duration::from_secs(3600), &mut warnings).is_empty());
+        assert_eq!(conversation_id(Path::new("/a/b/transcript.jsonl")), None);
+        assert_eq!(conversation_id(Path::new("transcript.jsonl")), None);
         let _ = fs::remove_dir_all(&base);
     }
 

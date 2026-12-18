@@ -113,7 +113,7 @@ pub struct Cli {
     #[arg(long, global = true, conflicts_with_all = ["json", "csv", "markdown"])]
     pub html: bool,
 
-    /// Exit with 3 when a report section has more than COUNT findings (`pipes` counts unguarded, exit-masked and unmentioned problem runs; `contested` counts contested files; other sections count their table rows, whether or not --limit prints them); SECTION=COUNT, repeatable
+    /// Exit with 3 when a report section has more than COUNT findings (`pipes` counts unguarded, exit-masked and unmentioned problem runs; `contested` counts contested files; `stranded` counts unattended dirty, unpushed or push-status-unknown work trees; other sections count their table rows, whether or not --limit prints them); SECTION=COUNT, repeatable
     #[arg(long, global = true, value_name = "SECTION=COUNT", value_parser = parse_fail_on)]
     pub fail_on: Vec<(String, usize)>,
 
@@ -125,11 +125,11 @@ pub struct Cli {
     #[arg(long, global = true, default_value_t = 20, value_name = "N")]
     pub limit: usize,
 
-    /// Also list file paths (rereads and contested)
+    /// Also list re-read and contested file paths, live session working folders and stranded unattended work-tree paths
     #[arg(long, global = true)]
     pub paths: bool,
 
-    /// Also give input-side cost by Git branch (models only)
+    /// Also give input-side cost by Git branch (models) and Git branch names for stranded --paths
     #[arg(long, global = true)]
     pub by_branch: bool,
 

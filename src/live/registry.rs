@@ -131,6 +131,17 @@ impl Registry {
     }
 }
 
+#[cfg(windows)]
+struct ProcessHandle(windows_sys::Win32::Foundation::HANDLE);
+
+#[cfg(windows)]
+impl Drop for ProcessHandle {
+    fn drop(&mut self) {
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage -- RAII closes non-null Win32 process handle from OpenProcess
+        unsafe { windows_sys::Win32::Foundation::CloseHandle(self.0) };
+    }
+}
+
 /// Creation time of running process `pid` as a Windows FILETIME, or `None` when no
 /// active process owns `pid`.
 ///
@@ -138,18 +149,10 @@ impl Registry {
 /// Returns an I/O error if process metadata cannot be queried or off Windows.
 #[cfg(windows)]
 pub fn started(pid: u32) -> io::Result<Option<u64>> {
-    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_INVALID_PARAMETER, FILETIME};
+    use windows_sys::Win32::Foundation::{ERROR_INVALID_PARAMETER, FILETIME};
     use windows_sys::Win32::System::Threading::{
         GetExitCodeProcess, GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
     };
-
-    struct Handle(windows_sys::Win32::Foundation::HANDLE);
-    impl Drop for Handle {
-        fn drop(&mut self) {
-            // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage -- RAII closes non-null Win32 process handle from OpenProcess
-            unsafe { CloseHandle(self.0) };
-        }
-    }
 
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage -- read-only Win32 OpenProcess with PROCESS_QUERY_LIMITED_INFORMATION
     let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
@@ -158,45 +161,48 @@ pub fn started(pid: u32) -> io::Result<Option<u64>> {
         let missing = err.raw_os_error() == Some(ERROR_INVALID_PARAMETER.cast_signed());
         return if missing { Ok(None) } else { Err(err) };
     }
-    let handle = Handle(raw);
-    let mut code = 0;
-    let zero = FILETIME {
-        dwLowDateTime: 0,
-        dwHighDateTime: 0,
-    };
-    let [mut created, mut exited, mut kernel, mut user] = [zero; 4];
-    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage -- queries exit status on owned Win32 process handle into stack u32
-    let exit_ok = unsafe { GetExitCodeProcess(handle.0, &raw mut code) };
-    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage -- queries process FILETIME structs on owned Win32 process handle
-    let times_ok = unsafe {
-        GetProcessTimes(
-            handle.0,
-            &raw mut created,
-            &raw mut exited,
-            &raw mut kernel,
-            &raw mut user,
-        )
-    };
-    eval_process_query(exit_ok, code, times_ok, created, io::Error::last_os_error)
+    let handle = ProcessHandle(raw);
+    query_process(
+        || {
+            let mut code = 0;
+            // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage -- queries exit status on owned Win32 process handle into stack u32
+            let ok = unsafe { GetExitCodeProcess(handle.0, &raw mut code) };
+            (ok != 0)
+                .then_some(code)
+                .ok_or_else(io::Error::last_os_error)
+        },
+        || {
+            let zero = FILETIME {
+                dwLowDateTime: 0,
+                dwHighDateTime: 0,
+            };
+            let [mut created, mut exited, mut kernel, mut user] = [zero; 4];
+            // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage -- queries process FILETIME structs on owned Win32 process handle
+            let ok = unsafe {
+                GetProcessTimes(
+                    handle.0,
+                    &raw mut created,
+                    &raw mut exited,
+                    &raw mut kernel,
+                    &raw mut user,
+                )
+            };
+            (ok != 0)
+                .then_some(created)
+                .ok_or_else(io::Error::last_os_error)
+        },
+    )
 }
 
 #[cfg(windows)]
-fn eval_process_query(
-    exit_ok: i32,
-    code: u32,
-    times_ok: i32,
-    created: windows_sys::Win32::Foundation::FILETIME,
-    last_err: impl FnOnce() -> io::Error,
+fn query_process(
+    exit_code: impl FnOnce() -> io::Result<u32>,
+    created_time: impl FnOnce() -> io::Result<windows_sys::Win32::Foundation::FILETIME>,
 ) -> io::Result<Option<u64>> {
-    if exit_ok == 0 {
-        return Err(last_err());
-    }
-    if code != windows_sys::Win32::Foundation::STILL_ACTIVE.cast_unsigned() {
+    if exit_code()? != windows_sys::Win32::Foundation::STILL_ACTIVE.cast_unsigned() {
         return Ok(None);
     }
-    if times_ok == 0 {
-        return Err(last_err());
-    }
+    let created = created_time()?;
     Ok(Some(
         (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime),
     ))
@@ -274,14 +280,21 @@ mod tests {
             dwLowDateTime: 5,
             dwHighDateTime: 1,
         };
-        let err = || io::Error::other("e");
-        assert!(eval_process_query(0, 0, 0, ft, err).is_err());
-        assert_eq!(eval_process_query(1, 0, 1, ft, err).unwrap(), None);
-        assert!(eval_process_query(1, STILL_ACTIVE.cast_unsigned(), 0, ft, err).is_err());
+        let active = STILL_ACTIVE.cast_unsigned();
+        let times_calls = std::cell::Cell::new(0);
+        let on_times = || {
+            times_calls.set(times_calls.get() + 1);
+            Ok(ft)
+        };
+        assert!(query_process(|| Err(io::Error::other("exit")), on_times).is_err());
+        assert_eq!(query_process(|| Ok(0), on_times).unwrap(), None);
+        assert_eq!(times_calls.get(), 0);
+        assert!(query_process(|| Ok(active), || Err(io::Error::other("times"))).is_err());
         assert_eq!(
-            eval_process_query(1, STILL_ACTIVE.cast_unsigned(), 1, ft, err).unwrap(),
+            query_process(|| Ok(active), on_times).unwrap(),
             Some((1_u64 << 32) | 5)
         );
+        assert_eq!(times_calls.get(), 1);
 
         let reg = Registry {
             entries: vec![Entry {

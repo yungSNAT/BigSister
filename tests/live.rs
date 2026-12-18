@@ -15,7 +15,18 @@ fn bin() -> &'static str {
 }
 
 fn run(args: &[&str]) -> (i32, String, String) {
-    let out = Command::new(bin()).args(args).output().expect("run");
+    let home = Path::new(env!("CARGO_TARGET_TMPDIR")).join("live-home-empty");
+    fs::create_dir_all(&home).expect("home folder");
+    let out = Command::new(bin())
+        .args(args)
+        .env("HOME", &home)
+        .env("USERPROFILE", &home)
+        .env("LOCALAPPDATA", &home)
+        .env_remove("APPDATA")
+        .env_remove("XDG_CONFIG_HOME")
+        .env_remove("XDG_CACHE_HOME")
+        .output()
+        .expect("run");
     (
         out.status.code().unwrap_or(-1),
         String::from_utf8_lossy(&out.stdout).into_owned(),
@@ -177,6 +188,7 @@ fn live_reports_all_agents_and_enforces_privacy() {
 #[test]
 fn live_supports_session_filter_paths_formats_and_errors() {
     let f = make_live_fixture("opts");
+    let (cl, reg) = (f.claude.to_str().unwrap(), f.claude_reg.to_str().unwrap());
     let (code_p, stdout_p, stderr_p) = run(&[
         "live",
         "--since",
@@ -184,7 +196,9 @@ fn live_supports_session_filter_paths_formats_and_errors() {
         "--session",
         "01a10000-1111-7000-8000-000000000001",
         "--claude-root",
-        f.claude.to_str().unwrap(),
+        cl,
+        "--claude-sessions-root",
+        reg,
         "--codex-root",
         f.codex.to_str().unwrap(),
         "--antigravity-root",
@@ -199,26 +213,22 @@ fn live_supports_session_filter_paths_formats_and_errors() {
     assert_eq!(p["detectors"]["live"]["summary"]["sessions"], 1);
     assert!(stdout_p.contains("/work/gamma"));
 
-    for fmt in [
-        &[][..],
-        &["--markdown"][..],
-        &["--csv"][..],
-        &["--html"][..],
-    ] {
+    for fmt in [&[][..], &["--markdown"], &["--csv"], &["--html"]] {
         let mut args = vec![
             "live",
             "--since",
             "2020-01-01",
             "--claude-root",
-            f.claude.to_str().unwrap(),
+            cl,
+            "--claude-sessions-root",
+            reg,
             "--agent",
             "claude",
         ];
         args.extend_from_slice(fmt);
         let (c, out, err) = run(&args);
         assert_eq!(c, 0, "stderr: {err}");
-        assert!(!out.contains(SENTINEL_PROMPT));
-        assert!(!out.contains(SENTINEL_REPLY));
+        assert!(!out.contains(SENTINEL_PROMPT) && !out.contains(SENTINEL_REPLY));
     }
     let (code_s, _, err_s) = run(&["live", "--sample"]);
     assert_eq!(code_s, 1);

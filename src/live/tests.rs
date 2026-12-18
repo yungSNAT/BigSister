@@ -42,6 +42,7 @@ fn list_jsonl_ts_and_helpers_handle_edges() {
     std::fs::create_dir_all(&dir).unwrap();
     let note = dir.join("note.txt");
     std::fs::write(&note, "x").unwrap();
+    std::fs::write(dir.join("old.jsonl"), "{}\n").unwrap();
 
     let (mut found, mut warnings) = (Vec::new(), Vec::new());
     assert!(
@@ -56,8 +57,11 @@ fn list_jsonl_ts_and_helpers_handle_edges() {
     assert!(warnings.is_empty());
     assert!(list_jsonl(&note, SystemTime::UNIX_EPOCH, &mut found, &mut warnings).is_empty());
     assert_eq!(warnings.len(), 1);
-    assert!(list_jsonl(&dir, SystemTime::UNIX_EPOCH, &mut found, &mut warnings).is_empty());
+    let future = SystemTime::now() + Duration::from_secs(3600);
+    assert!(list_jsonl(&dir, future, &mut found, &mut warnings).is_empty());
     assert!(found.is_empty());
+    assert!(list_jsonl(&dir, SystemTime::UNIX_EPOCH, &mut found, &mut warnings).is_empty());
+    assert_eq!(found.len(), 1);
 
     assert_eq!(
         ts_to_sys(Timestamp::from_second(-5).unwrap()),
@@ -70,6 +74,8 @@ fn list_jsonl_ts_and_helpers_handle_edges() {
     )];
     annotate_claude_processes(&mut sessions, None, None, &mut warnings);
     assert_eq!(sessions[0].process.is_none(), cfg!(windows));
+    annotate_claude_processes(&mut sessions, None, Some(&dir), &mut warnings);
+    assert_eq!(sessions[0].process, Some(registry::Process::Unknown));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

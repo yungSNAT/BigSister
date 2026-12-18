@@ -333,6 +333,31 @@ mod tests {
         assert!(has_prompt(
             &json!({"type": "user", "message": {"content": "hello"}})
         ));
+        assert!(has_prompt(&json!({
+            "type": "user",
+            "message": {"content": [{"type": "image"}, {"type": "text", "text": "hello"}]}
+        })));
+    }
+
+    #[test]
+    fn read_skips_malformed_lines_and_keeps_newest_cwd_and_entrypoint() {
+        let dir = std::env::temp_dir().join(format!("bigsister-cl-edge-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("s-edge.jsonl");
+        let lines = [
+            json!({"type": "user", "cwd": "/work/old", "entrypoint": "old-cli", "message": {"content": "first"}}).to_string(),
+            "not valid json".to_owned(),
+            json!({"type": "user", "cwd": "/work/new", "entrypoint": "new-cli", "message": {"content": "second"}}).to_string(),
+        ]
+        .join("\n")
+            + "\n";
+        std::fs::write(&file, lines).unwrap();
+        let s = read(&file, SystemTime::now()).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(s.cwd.as_deref(), Some("/work/new"));
+        assert_eq!(s.entrypoint.as_deref(), Some("new-cli"));
+        assert_eq!(s.state, State::Live);
     }
 
     #[test]

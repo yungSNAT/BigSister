@@ -185,9 +185,13 @@ fn clean_path(path: &Path) -> PathBuf {
     for c in path.components() {
         match c {
             Component::CurDir => {}
-            Component::ParentDir => {
-                out.pop();
-            }
+            Component::ParentDir => match out.components().next_back() {
+                Some(Component::Normal(_)) => {
+                    out.pop();
+                }
+                None | Some(Component::ParentDir) => out.push(c.as_os_str()),
+                Some(_) => {}
+            },
             other => out.push(other.as_os_str()),
         }
     }
@@ -525,6 +529,12 @@ mod tests {
         assert!(path_inside("/work/repo", "/work/repo"));
         assert!(!path_inside("/work/repo2", "/work/repo"));
         assert_eq!(clean_path(Path::new("./a/b/../d")), PathBuf::from("a/d"));
+        assert_eq!(
+            clean_path(Path::new("../../a/../b")),
+            PathBuf::from("../../b")
+        );
+        assert_eq!(clean_path(Path::new("a/../../b")), PathBuf::from("../b"));
+        assert_eq!(clean_path(Path::new("/../a")), PathBuf::from("/a"));
     }
 
     #[test]
@@ -535,10 +545,16 @@ mod tests {
         fs::create_dir_all(dir.join("a/b/c/d")).unwrap();
         fs::create_dir_all(dir.join("fake-repo/.git/worktrees/broken")).unwrap();
         fs::create_dir_all(dir.join("fake-repo/.git/worktrees/rel")).unwrap();
+        fs::create_dir_all(dir.join("fake-repo/.git/worktrees/stale")).unwrap();
         fs::create_dir_all(dir.join("rel-wt")).unwrap();
         fs::write(
             dir.join("fake-repo/.git/worktrees/rel/gitdir"),
             "../../../../rel-wt/.git\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("fake-repo/.git/worktrees/stale/gitdir"),
+            "../../../../missing-wt/.git\n",
         )
         .unwrap();
         let reg = dir.join("not-a-dir");
@@ -548,9 +564,19 @@ mod tests {
         walk(&reg, 0, &mut found);
         assert!(found.is_empty());
 
-        let trees = discover(std::slice::from_ref(&dir));
+        let trees = discover(&[dir.join("missing-root"), dir.clone()]);
         assert_eq!(trees.len(), 2);
         assert!(inspect_tree(&trees[0], &[]).is_none());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn newest_dirty_time_handles_deleted_files_and_missing_parents() {
+        let dir = std::env::temp_dir().join(format!("bigsister-str-dt-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        assert!(newest_dirty_time(&dir, &["deleted.txt".to_owned()]).is_some());
+        assert!(newest_dirty_time(&dir, &["gone-sub/deleted.txt".to_owned()]).is_none());
         let _ = fs::remove_dir_all(&dir);
     }
 
