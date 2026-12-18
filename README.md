@@ -86,23 +86,25 @@ cargo install --locked --path .
 
 ## Use
 
+Start with the synthetic sample built into `bigsister` (it reads none of your folders and writes no file):
+
+```bash
+bigsister all --sample
+```
+
+In v0.7.0, the opening `ranked` section leads with `polls` (`output of commands run again with no edit since`) at 1,010 estimated waste tokens (10 of them unpriced; an illustrative US$0.01 at bundled prices), followed by `rereads` after a compaction and unused tool `schemas`. The sample holds synthetic Claude Code, Codex and pi sessions, with a Claude Code request log, and every section finds something in it. `--json`, `--csv`, `--markdown`, `--html`, `--limit`, `--agent` and the price options work with it; `--since` and the folder options do not, as the sample has its own window, from 2026-11-01. Hook and verb labels still name only programs found on your machine.
+
+To scan your local transcripts, run:
+
 ```bash
 bigsister all
 ```
 
 By default, `bigsister all` scans the last 7 days of local transcripts. The [options table](#options) lists the folders for each source. To run one detector over a shorter period, try `bigsister hooks --since 24h`.
 
-If BigSister finds no transcript folders, it exits with code 1 and suggests the sample below. If the folders exist but contain no records in the time window, BigSister prints `Nothing scanned` and exits with code 0. In that case the zeros mean there was no data to check. In JSON, look for `records_scanned: false` and each root's `files_with_records` count.
+If BigSister finds no transcript folders, it exits with code 1 and suggests the sample above. If the folders exist but contain no records in the time window, BigSister prints `Nothing scanned` and exits with code 0. In that case the zeros mean there was no data to check. In JSON, look for `records_scanned: false` and each root's `files_with_records` count.
 
 For v0.1.0, run `shaphan`. That release predates `context`, `tools`, `cache`, `models`, `ranked`, `diff`, `--sample` and the pi, OpenCode, Gemini CLI and Qwen Code readers.
-
-To see a full report before you have transcripts of your own, run it on the sample transcripts built into `bigsister`:
-
-```bash
-bigsister all --sample
-```
-
-The sample holds synthetic Claude Code, Codex and pi sessions, with a Claude Code request log, and every section finds something in it. It reads none of your folders and writes no file. `--json`, `--csv`, `--markdown`, `--html`, `--limit`, `--agent` and the price options work with it; `--since` and the folder options do not, as the sample has its own window, from 2026-11-01. Hook labels still name only programs found on your machine.
 
 From a clone, this runs it on the synthetic test transcripts:
 
