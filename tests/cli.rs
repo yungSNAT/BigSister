@@ -2559,6 +2559,112 @@ fn help_says_pipes_reads_codex_commands_too() {
     );
 }
 
+/// `--help` names every source the scan reads, and the sections Cursor's and Copilot's
+/// transcripts feed, as `Models::agents` and `Tools::agents` list them.
+#[test]
+fn help_names_cursor_copilot_and_the_sections_they_feed() {
+    let (code, stdout, _) = run(&["--help"]);
+    assert_eq!(code, 0);
+    let help = stdout.split_whitespace().collect::<Vec<_>>().join(" ");
+    for want in [
+        "Reads Claude Code, Codex, pi, OpenCode, Gemini CLI, Qwen Code, Antigravity, Cline, Cursor and GitHub Copilot transcripts, and OTLP/JSON trace files",
+        "subagents on their parent's top-priced model (Claude, Cursor, Copilot, OTLP)",
+        "error cascades and retry churn (Claude, pi, OpenCode, Gemini, Qwen, Antigravity, Cline, Cursor, Copilot, OTLP)",
+        "cache hit %, sub-TTL cache busts, cost, turns, compactions and waste",
+    ] {
+        assert!(help.contains(want), "{want}\n{stdout}");
+    }
+}
+
+/// Each transcript folder option states the folder read without it; only `--otlp-root`
+/// has none, as OTLP files are read only from a folder given.
+#[test]
+fn help_gives_every_transcript_folder_a_default() {
+    let (code, stdout, _) = run(&["--help"]);
+    assert_eq!(code, 0);
+    let help = stdout.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut roots = 0;
+    for part in help.split(" --").skip(1) {
+        let Some((flag, text)) = part.split_once(" <DIR> ") else {
+            continue;
+        };
+        roots += 1;
+        if flag == "otlp-root" {
+            assert!(text.contains("read only when given"), "{part}");
+        } else {
+            assert!(
+                text.split(" --")
+                    .next()
+                    .is_some_and(|t| t.contains("[default: ~/")),
+                "--{flag} names no default folder\n{stdout}"
+            );
+        }
+    }
+    assert_eq!(roots, 14, "{stdout}");
+    for want in [
+        "[default: ~/.config/Code/User/workspaceStorage]",
+        "[default: ~/.copilot/app]",
+    ] {
+        assert!(help.contains(want), "{want}\n{stdout}");
+    }
+}
+
+/// `diff --help` says when `--fail-on-delta` fails, as `delta_breaches` decides it: a rise
+/// above PCT percent, a rise from 0, or a metric that cannot be evaluated.
+#[test]
+fn diff_help_says_when_fail_on_delta_fails() {
+    let (code, stdout, _) = run(&["diff", "--help"]);
+    assert_eq!(code, 0);
+    let help = stdout.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        help.contains("Exit with 3 when a diff metric rises by more than PCT percent, rises from 0, or cannot be evaluated (unpriced replies, or no transcript files on a side)"),
+        "{stdout}"
+    );
+    assert!(help.contains("saved baseline JSON file"), "{stdout}");
+}
+
+/// The skill names every `--agent` value and every transcript folder option `--help`
+/// lists, and the baseline and gate commands, so an agent reading it is not left behind.
+#[test]
+fn skill_names_every_agent_folder_option_and_gate() {
+    let skill = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("skills/bigsister/SKILL.md"),
+    )
+    .expect("SKILL.md");
+    let (code, stdout, _) = run(&["--help"]);
+    assert_eq!(code, 0);
+    let values = stdout
+        .split("[possible values: ")
+        .nth(1)
+        .and_then(|v| v.split(']').next())
+        .expect("--agent values");
+    for value in values.split(", ").filter(|v| *v != "all") {
+        assert!(
+            skill.contains(&format!("`{value}`")) || skill.contains(&format!("`--agent {value}`")),
+            "{value}"
+        );
+    }
+    let help = stdout.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut roots = 0;
+    for part in help.split(" --").skip(1) {
+        if let Some((flag, _)) = part.split_once(" <DIR> ") {
+            roots += 1;
+            assert!(skill.contains(&format!("`--{flag}`")), "--{flag}");
+        }
+    }
+    assert_eq!(roots, 14);
+    for want in [
+        "bigsister baseline save",
+        "saved baseline files",
+        "--fail-on-delta",
+        "--fail-on SECTION=COUNT",
+        "--min-files N",
+        "Cursor and GitHub Copilot",
+    ] {
+        assert!(skill.contains(want), "{want}");
+    }
+}
+
 #[test]
 fn usage_errors_exit_two() {
     assert_eq!(run(&[]).0, 2);
