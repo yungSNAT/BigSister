@@ -412,4 +412,284 @@ mod tests {
         ));
         assert!(eval_metric_delta(&a, &b, "not_a_metric").is_err());
     }
+
+    fn pct(e: &DeltaEval) -> Option<f64> {
+        match e {
+            DeltaEval::Pct(p) => Some(*p),
+            DeltaEval::FromZero(_) | DeltaEval::Unevaluable(_) => None,
+        }
+    }
+
+    /// Every field a gate metric reads, all at `v`, so that one metric can move alone.
+    fn uniform(v: u64) -> Snapshot {
+        #[expect(clippy::cast_precision_loss, reason = "small test values")]
+        let f = v as f64;
+        Snapshot {
+            turns: v,
+            input_total: v,
+            output_total: v,
+            cache_read: v,
+            cache_write: v,
+            cache_hit_pct: Some(f),
+            sub_ttl_busts: v,
+            sub_ttl_bust_usd: Some(f),
+            input_usd: f,
+            unpriced_replies: 0,
+            skipped_replies: 0,
+            compactions: v,
+            extreme_compactions: v,
+            compaction_thrashing: v,
+            reread_est: v,
+            poll_est: v,
+            truncation_reruns: v,
+            idle_schema_est: v,
+            waste_est: v,
+            waste_usd: f,
+        }
+    }
+
+    /// Moves one snapshot field from 100 to 150.
+    type Bump = fn(&mut Snapshot);
+
+    /// Each `--fail-on-delta` metric, in report order, with the one field it must read,
+    /// written out independently of `eval_metric_delta`.
+    fn gated() -> [(&'static str, Bump); 18] {
+        [
+            ("turns", |s| s.turns = 150),
+            ("input_tokens", |s| s.input_total = 150),
+            ("output_tokens", |s| s.output_total = 150),
+            ("cache_read_tokens", |s| s.cache_read = 150),
+            ("cache_write_tokens", |s| s.cache_write = 150),
+            ("cache_hit_pct", |s| s.cache_hit_pct = Some(150.0)),
+            ("sub_ttl_cache_busts", |s| s.sub_ttl_busts = 150),
+            ("sub_ttl_bust_usd_est", |s| s.sub_ttl_bust_usd = Some(150.0)),
+            ("input_usd_est", |s| s.input_usd = 150.0),
+            ("compactions", |s| s.compactions = 150),
+            ("extreme_compactions", |s| s.extreme_compactions = 150),
+            ("compaction_thrashing", |s| s.compaction_thrashing = 150),
+            ("reread_tokens_est", |s| s.reread_est = 150),
+            ("poll_tokens_est", |s| s.poll_est = 150),
+            ("truncation_reruns", |s| s.truncation_reruns = 150),
+            ("idle_schema_tokens_est", |s| s.idle_schema_est = 150),
+            ("waste_tokens_est", |s| s.waste_est = 150),
+            ("waste_usd_est", |s| s.waste_usd = 150.0),
+        ]
+    }
+
+    #[test]
+    fn every_gate_metric_reads_only_its_own_field_as_after_over_before() {
+        let before = uniform(100);
+        for (moved, bump) in gated() {
+            let mut after = before.clone();
+            bump(&mut after);
+            for (metric, _) in gated() {
+                let got = eval_metric_delta(&before, &after, metric)
+                    .unwrap_or_else(|e| panic!("{metric} rejected: {e}"));
+                let want = if metric == moved { 50.0 } else { 0.0 };
+                assert_eq!(pct(&got), Some(want), "{moved} moved, {metric} read");
+            }
+            // Swapping the sides must flip the direction: 150 -> 100 is a third lower.
+            let back = pct(&eval_metric_delta(&after, &before, moved).unwrap()).unwrap();
+            assert!(
+                (back + 100.0 / 3.0).abs() < 1e-9,
+                "{moved} reversed gave {back}"
+            );
+        }
+    }
+
+    #[test]
+    fn gate_accepts_exactly_the_metrics_the_diff_table_reports() {
+        let zero = Snapshot::default();
+        let rows: Vec<String> = diff_rows(&zero, &zero, None)
+            .iter()
+            .map(|r| r[0].as_str().unwrap().to_owned())
+            .collect();
+        let names: Vec<&str> = gated().iter().map(|(m, _)| *m).collect();
+        assert_eq!(rows, names);
+
+        let Err(err) = eval_metric_delta(&zero, &zero, "turn") else {
+            panic!("a misspelt metric must be rejected");
+        };
+        assert!(err.contains("unknown metric 'turn'"), "{err}");
+        let listed = err.split_once("choose from ").unwrap().1;
+        assert_eq!(listed.split(", ").collect::<Vec<_>>(), names);
+    }
+
+    #[test]
+    fn eval_u64_is_the_exact_relative_change_and_flags_growth_from_zero() {
+        assert_eq!(pct(&eval_u64(4, 5)), Some(25.0));
+        assert_eq!(pct(&eval_u64(4, 3)), Some(-25.0));
+        assert_eq!(pct(&eval_u64(4, 0)), Some(-100.0));
+        assert_eq!(pct(&eval_u64(4, 4)), Some(0.0));
+        assert_eq!(pct(&eval_u64(0, 0)), Some(0.0));
+        assert!(matches!(eval_u64(0, 7), DeltaEval::FromZero(s) if s == "7"));
+        assert!(matches!(eval_f64(0.0, 0.25), DeltaEval::FromZero(s) if s == "0.2500"));
+    }
+
+    fn gate(before: u64, after: u64, files: (u64, u64), rules: &[(&str, f64)]) -> Vec<String> {
+        let mut a = Snapshot::default();
+        let mut b = Snapshot::default();
+        a.turns = before;
+        b.turns = after;
+        let rules: Vec<(String, f64)> = rules.iter().map(|(m, p)| ((*m).to_owned(), *p)).collect();
+        delta_breaches(&a, &b, files.0, files.1, &rules).unwrap()
+    }
+
+    #[test]
+    fn fail_on_delta_limit_is_inclusive_and_only_rises_breach() {
+        // +25% exactly at a 25% limit passes; one hundredth below it fails.
+        assert!(gate(4, 5, (1, 1), &[("turns", 25.0)]).is_empty());
+        assert_eq!(
+            gate(4, 5, (1, 1), &[("turns", 24.99)]),
+            ["diff metric 'turns' rose by 25.00%, above --fail-on-delta limit 24.99%"]
+        );
+        // A fall never breaches a 0% limit.
+        assert!(gate(4, 3, (1, 1), &[("turns", 0.0)]).is_empty());
+        // A negative limit demands a drop of at least that size.
+        assert!(gate(4, 3, (1, 1), &[("turns", -25.0)]).is_empty());
+        assert_eq!(gate(4, 4, (1, 1), &[("turns", -25.0)]).len(), 1);
+        // Growth from 0 breaches whatever the limit.
+        assert_eq!(
+            gate(0, 3, (1, 1), &[("turns", 1000.0)]),
+            ["diff metric 'turns' rose from 0 to 3, exceeding --fail-on-delta limit 1000.00%"]
+        );
+    }
+
+    #[test]
+    fn fail_on_delta_fails_closed_on_either_empty_side_and_reports_every_rule() {
+        let empty =
+            "diff metric 'turns' cannot be evaluated: one or both sides have 0 transcript files";
+        assert_eq!(gate(5, 5, (0, 1), &[("turns", 10.0)]), [empty]);
+        assert_eq!(gate(5, 5, (1, 0), &[("turns", 10.0)]), [empty]);
+
+        // A misspelt metric is an error, not hidden behind the empty-side breach.
+        let mut a = Snapshot::default();
+        let rules = [("turn".to_owned(), 10.0)];
+        assert!(delta_breaches(&a, &a, 0, 0, &rules).is_err());
+
+        // Every rule is checked, not just the first breach.
+        a.turns = 4;
+        a.waste_usd = -1.0;
+        let mut b = a.clone();
+        b.turns = 8;
+        let rules = [
+            ("turns".to_owned(), 50.0),
+            ("cache_hit_pct".to_owned(), 10.0),
+            ("waste_usd_est".to_owned(), 10.0),
+            ("output_tokens".to_owned(), 0.0),
+        ];
+        assert_eq!(
+            delta_breaches(&a, &b, 1, 1, &rules).unwrap(),
+            [
+                "diff metric 'turns' rose by 100.00%, above --fail-on-delta limit 50.00%",
+                "diff metric 'cache_hit_pct' cannot be evaluated: cache_hit_pct missing on one or both sides",
+                "diff metric 'waste_usd_est' cannot be evaluated: negative baseline",
+            ]
+        );
+    }
+
+    fn summary<'a>(s: &'a Section, key: &str) -> &'a Value {
+        &s.summary.iter().find(|(k, _)| k == key).unwrap().1
+    }
+
+    #[test]
+    fn section_divergence_is_usd_pct_minus_token_pct() {
+        let mut a = Snapshot {
+            input_total: 100,
+            input_usd: 2.0,
+            ..Snapshot::default()
+        };
+        let mut b = Snapshot {
+            input_total: 110,
+            input_usd: 3.0,
+            ..Snapshot::default()
+        };
+        let s = build_section("a", "b", &a, &b, "bundled", usize::MAX);
+        assert_eq!(*summary(&s, "input_tokens_delta_pct"), json!(10.0));
+        assert_eq!(*summary(&s, "input_usd_delta_pct"), json!(50.0));
+        assert_eq!(*summary(&s, "usd_token_divergence_pp"), json!(40.0));
+        assert_eq!(
+            s.notes.len(),
+            2,
+            "no floor note without unpriced or skipped"
+        );
+
+        // Skipped replies on either side alone add the floor note but keep the usd delta.
+        b.skipped_replies = 1;
+        let s = build_section("a", "b", &a, &b, "bundled", usize::MAX);
+        assert_eq!(s.notes.len(), 3);
+        assert_eq!(*summary(&s, "input_usd_delta_pct"), json!(50.0));
+        (a.skipped_replies, b.skipped_replies) = (1, 0);
+        assert_eq!(build_section("a", "b", &a, &b, "", 99).notes.len(), 3);
+
+        // Unpriced replies on the before side alone null the usd delta and divergence.
+        (a.skipped_replies, a.unpriced_replies) = (0, 1);
+        let s = build_section("a", "b", &a, &b, "bundled", usize::MAX);
+        assert_eq!(*summary(&s, "input_usd_delta_pct"), Value::Null);
+        assert_eq!(*summary(&s, "usd_token_divergence_pp"), Value::Null);
+        assert_eq!(*summary(&s, "input_tokens_delta_pct"), json!(10.0));
+        assert_eq!(s.notes.len(), 3);
+    }
+
+    #[test]
+    fn unpriced_replies_on_either_side_null_the_usd_delta_and_fail_the_usd_gate() {
+        for (before_unpriced, after_unpriced) in [(1, 0), (0, 1)] {
+            let a = Snapshot {
+                input_total: 100,
+                input_usd: 2.0,
+                unpriced_replies: before_unpriced,
+                ..Snapshot::default()
+            };
+            let b = Snapshot {
+                input_total: 110,
+                input_usd: 3.0,
+                unpriced_replies: after_unpriced,
+                ..Snapshot::default()
+            };
+            let s = build_section("a", "b", &a, &b, "bundled", usize::MAX);
+            let side = format!("unpriced ({before_unpriced}, {after_unpriced})");
+            assert_eq!(*summary(&s, "input_usd_delta_pct"), Value::Null, "{side}");
+            assert_eq!(
+                *summary(&s, "usd_token_divergence_pp"),
+                Value::Null,
+                "{side}"
+            );
+            assert!(
+                matches!(
+                    eval_metric_delta(&a, &b, "input_usd_est").unwrap(),
+                    DeltaEval::Unevaluable("unpriced replies present on one or both sides")
+                ),
+                "{side}"
+            );
+        }
+    }
+
+    #[test]
+    fn optional_rows_report_after_minus_before() {
+        let usd = row_opt_usd("sub_ttl_bust_usd_est", Some(2.0), Some(3.5));
+        assert_eq!(usd[1..], [json!(2.0), json!(3.5), json!(1.5), json!(75.0)]);
+        let hit = row_opt_f64("cache_hit_pct", Some(60.0), Some(45.5));
+        assert_eq!(
+            hit[1..],
+            [json!(60.0), json!(45.5), json!(-14.5), Value::Null]
+        );
+        let missing = row_opt_f64("cache_hit_pct", None, Some(45.5));
+        assert_eq!(missing[3], Value::Null);
+    }
+
+    #[test]
+    fn pct_helpers_return_null_rather_than_infinite_or_negative_zero() {
+        assert_eq!(u64_pct(0, 5), None);
+        assert_eq!(u64_pct(8, 6), Some(-25.0));
+        assert_eq!(f64_pct(2.0, 3.0), Some(50.0));
+        assert_eq!(f64_pct(0.0, 3.0), None);
+        assert_eq!(f64_pct(-2.0, 3.0), None);
+        assert_eq!(f64_pct(2.0, f64::NAN), None);
+        // The change itself is finite but overflows once scaled for rounding.
+        assert_eq!(f64_pct(1000.0, f64::MAX), None);
+        // A tiny fall rounds to +0.0, never -0.0, so reports print "0" not "-0".
+        assert_eq!(round2(-0.004).to_bits(), 0.0_f64.to_bits());
+        assert_eq!(round2(-0.005), -0.01);
+        assert_eq!(round2_json(1.0 - 1.001).to_string(), "0.0");
+    }
 }
