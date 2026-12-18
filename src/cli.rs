@@ -230,12 +230,12 @@ pub enum Command {
         #[arg(long, value_name = "DIR")]
         claude_sessions_root: Option<PathBuf>,
     },
-    /// Dirty or unpushed Git work trees with no live agent session working in them
+    /// Dirty, unpushed or push-status-unknown Git work trees with no live agent session working in them
     Stranded {
         /// Folder searched up to 3 levels deep for Git repositories and their linked worktrees; repeatable
         #[arg(long = "root", required = true, value_name = "DIR")]
         roots: Vec<PathBuf>,
-        /// Ignore dirty or unpushed work trees whose newest change is older than this many days (above 0, up to 36500)
+        /// Ignore dirty, unpushed or push-status-unknown work trees whose newest change is older than this many days (above 0, up to 36500)
         #[arg(long, default_value_t = 3.0, value_name = "DAYS", value_parser = parse_positive_days)]
         days: f64,
         /// Claude Code process registry folder [default: ~/.claude/sessions]

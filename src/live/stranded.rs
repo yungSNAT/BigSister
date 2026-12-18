@@ -1,6 +1,6 @@
-//! Read-only stranded Git work-tree detection: finds dirty or unpushed Git work trees
-//! under explicit `--root` folders that no live coding-agent session is currently
-//! working in.
+//! Read-only stranded Git work-tree detection: finds dirty, unpushed or
+//! push-status-unknown Git work trees under explicit `--root` folders that no live
+//! coding-agent session is currently working in.
 
 use std::collections::{BTreeSet, HashSet};
 use std::fs;
@@ -20,20 +20,59 @@ const DEPTH: usize = 3;
 /// Folders skipped whilst searching for repositories.
 const SKIP: [&str; 3] = ["target", "node_modules", ".git"];
 
+/// Whether unpushed commits could be verified against remote-tracking refs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PushStatus {
+    /// Verified count of commits not reachable from any remote-tracking ref.
+    Known(usize),
+    /// No remote-tracking refs exist under `refs/remotes`.
+    NoRemote,
+    /// Push-status check failed (for example a broken ref).
+    Unknown,
+}
+
+impl PushStatus {
+    #[must_use]
+    pub fn unpushed(self) -> Option<usize> {
+        match self {
+            Self::Known(n) => Some(n),
+            Self::NoRemote | Self::Unknown => None,
+        }
+    }
+
+    #[must_use]
+    pub fn is_unknown(self) -> bool {
+        !matches!(self, Self::Known(_))
+    }
+
+    #[must_use]
+    pub fn no_remote(self) -> bool {
+        matches!(self, Self::NoRemote)
+    }
+
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Known(_) => "known",
+            Self::NoRemote | Self::Unknown => "unknown",
+        }
+    }
+}
+
 /// Inspected Git state for one work tree.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Tree {
     pub path: PathBuf,
     pub branch: Option<String>,
     pub dirty: usize,
-    pub unpushed: usize,
-    pub no_remote: bool,
+    pub push_status: PushStatus,
     pub newest_change: Option<Timestamp>,
     pub attended: bool,
 }
 
 /// Discovers and inspects Git work trees under `roots` against live `sessions`,
-/// screening out trees whose newest dirty file or unpushed commit predates `active_since`.
+/// screening out trees whose newest dirty file, unpushed commit or `HEAD` commit
+/// (when push status is unknown) predates `active_since`.
 pub fn inspect_roots(
     roots: &[PathBuf],
     active_since: SystemTime,
@@ -47,7 +86,7 @@ pub fn inspect_roots(
     let inspected: Vec<Tree> = all
         .into_par_iter()
         .filter_map(|p| inspect_tree(&p, &live_cwds))
-        .filter(|t| t.dirty > 0 || t.unpushed > 0)
+        .filter(|t| t.dirty > 0 || t.push_status != PushStatus::Known(0))
         .collect();
     let (mut trees, screened): (Vec<Tree>, Vec<Tree>) = inspected
         .into_iter()
@@ -167,21 +206,20 @@ fn inspect_tree(tree: &Path, live_cwds: &[String]) -> Option<Tree> {
             "-z",
         ],
     )?;
-    let (branch, has_upstream, ahead, dirty_paths) = parse_status(&raw);
-    let mut newest = newest_dirty_time(tree, &dirty_paths);
-    let (unpushed, no_remote) = if !has_upstream || ahead > 0 {
-        check_unpushed(tree, &mut newest)
+    let status = parse_status(&raw);
+    let mut newest = newest_dirty_time(tree, &status.dirty);
+    let push_status = if status.unborn || (status.has_upstream && status.ahead == 0) {
+        PushStatus::Known(0)
     } else {
-        (0, false)
+        check_unpushed(tree, &mut newest)
     };
     let tkey = path_key(&tree.to_string_lossy());
     let attended = live_cwds.iter().any(|cwd| path_inside(cwd, &tkey));
     Some(Tree {
         path: tree.to_path_buf(),
-        branch,
-        dirty: dirty_paths.len(),
-        unpushed,
-        no_remote,
+        branch: status.branch,
+        dirty: status.dirty.len(),
+        push_status,
         newest_change: newest,
         attended,
     })
@@ -199,8 +237,17 @@ fn run_git(dir: &Path, args: &[&str]) -> Option<Vec<u8>> {
     out.status.success().then_some(out.stdout)
 }
 
-fn parse_status(raw: &[u8]) -> (Option<String>, bool, usize, Vec<String>) {
+struct Status {
+    branch: Option<String>,
+    unborn: bool,
+    has_upstream: bool,
+    ahead: usize,
+    dirty: Vec<String>,
+}
+
+fn parse_status(raw: &[u8]) -> Status {
     let mut branch = None;
+    let mut unborn = false;
     let mut has_upstream = false;
     let mut saw_ab = false;
     let mut ahead = 0;
@@ -208,19 +255,19 @@ fn parse_status(raw: &[u8]) -> (Option<String>, bool, usize, Vec<String>) {
     let mut parts = raw.split(|&b| b == 0).peekable();
     while let Some(part) = parts.next() {
         let line = String::from_utf8_lossy(part);
-        if let Some(head) = line.strip_prefix("# branch.head ") {
+        if line == "# branch.oid (initial)" {
+            unborn = true;
+        } else if let Some(head) = line.strip_prefix("# branch.head ") {
             if head != "(detached)" {
                 branch = Some(head.to_owned());
             }
         } else if line.starts_with("# branch.upstream ") {
             has_upstream = true;
-        } else if let Some(ab) = line.strip_prefix("# branch.ab +") {
+        } else if let Some(ab) = line.strip_prefix("# branch.ab +")
+            && let Some(n) = ab.split_whitespace().next().and_then(|n| n.parse().ok())
+        {
             saw_ab = true;
-            ahead = ab
-                .split_whitespace()
-                .next()
-                .and_then(|n| n.parse().ok())
-                .unwrap_or(0);
+            ahead = n;
         } else if let Some(path) = dirty_entry(&line) {
             if line.starts_with("2 ") {
                 let _ = parts.next();
@@ -228,7 +275,13 @@ fn parse_status(raw: &[u8]) -> (Option<String>, bool, usize, Vec<String>) {
             dirty.push(path.to_owned());
         }
     }
-    (branch, has_upstream && saw_ab, ahead, dirty)
+    Status {
+        branch,
+        unborn,
+        has_upstream: has_upstream && saw_ab,
+        ahead,
+        dirty,
+    }
 }
 
 fn dirty_entry(line: &str) -> Option<&str> {
@@ -264,36 +317,42 @@ fn newest_dirty_time(tree: &Path, paths: &[String]) -> Option<Timestamp> {
         .max()
 }
 
-fn check_unpushed(tree: &Path, newest: &mut Option<Timestamp>) -> (usize, bool) {
-    let has_remote = run_git(tree, &["for-each-ref", "--count=1", "refs/remotes"])
-        .is_some_and(|b| !b.is_empty());
-    if !has_remote {
-        return (0, true);
+fn check_unpushed(tree: &Path, newest: &mut Option<Timestamp>) -> PushStatus {
+    let status = match run_git(tree, &["for-each-ref", "--count=1", "refs/remotes"]) {
+        None => PushStatus::Unknown,
+        Some(refs) if refs.is_empty() => PushStatus::NoRemote,
+        Some(_) => run_git(tree, &["rev-list", "--count", "HEAD", "--not", "--remotes"])
+            .and_then(|b| String::from_utf8(b).ok())
+            .and_then(|s| s.trim().parse().ok())
+            .map_or(PushStatus::Unknown, PushStatus::Known),
+    };
+    let args: &[&str] = match status {
+        PushStatus::Known(0) => return status,
+        PushStatus::Known(_) => &["log", "-1", "--format=%ct", "HEAD", "--not", "--remotes"],
+        PushStatus::NoRemote | PushStatus::Unknown => &["log", "-1", "--format=%ct", "HEAD"],
+    };
+    if let Some(ts) = commit_time(tree, args) {
+        *newest = Some(newest.map_or(ts, |cur| cur.max(ts)));
     }
-    let count: usize = run_git(tree, &["rev-list", "--count", "HEAD", "--not", "--remotes"])
-        .and_then(|b| String::from_utf8(b).ok())
-        .and_then(|s| s.trim().parse().ok())
-        .unwrap_or(0);
-    if count > 0
-        && let Some(ts) = run_git(
-            tree,
-            &["log", "-1", "--format=%ct", "HEAD", "--not", "--remotes"],
-        )
+    status
+}
+
+fn commit_time(tree: &Path, args: &[&str]) -> Option<Timestamp> {
+    run_git(tree, args)
         .and_then(|b| String::from_utf8(b).ok())
         .and_then(|s| s.trim().parse::<i64>().ok())
         .and_then(|secs| Timestamp::from_second(secs).ok())
-    {
-        *newest = Some(newest.map_or(ts, |cur| cur.max(ts)));
-    }
-    (count, false)
 }
 
 pub(crate) fn path_key(raw: &str) -> String {
     let norm = raw.replace('\\', "/");
     let trimmed = norm.trim_end_matches('/');
-    if cfg!(windows) {
+    #[cfg(windows)]
+    {
         trimmed.to_ascii_lowercase()
-    } else {
+    }
+    #[cfg(not(windows))]
+    {
         trimmed.to_owned()
     }
 }
@@ -314,19 +373,12 @@ fn build_section(
 ) -> (Section, usize) {
     let (unattended, attended): (Vec<&Tree>, Vec<&Tree>) = trees.iter().partition(|t| !t.attended);
     let dirty_trees = trees.iter().filter(|t| t.dirty > 0).count();
-    let unpushed_trees = trees.iter().filter(|t| t.unpushed > 0).count();
-    let mut by_status = Table::new(
-        "Work trees by attendance status",
-        vec!["status", "trees", "dirty_files", "unpushed_commits"],
-    );
-    for (label, group) in [("unattended", &unattended), ("attended", &attended)] {
-        let d: usize = group.iter().map(|t| t.dirty).sum();
-        let u: usize = group.iter().map(|t| t.unpushed).sum();
-        by_status
-            .rows
-            .push(vec![json!(label), json!(group.len()), json!(d), json!(u)]);
-    }
-    let mut tables = vec![by_status];
+    let unpushed_trees = trees
+        .iter()
+        .filter(|t| t.push_status.unpushed().is_some_and(|n| n > 0))
+        .count();
+    let unknown_push = trees.iter().filter(|t| t.push_status.is_unknown()).count();
+    let mut tables = vec![status_table(&unattended, &attended)];
     if opts.paths {
         tables.push(unattended_table(&unattended, now, opts));
     }
@@ -337,14 +389,21 @@ fn build_section(
                 .to_owned(),
         );
     }
+    if unknown_push > 0 {
+        notes.push(
+            "Work trees with unknown push status lack remote-tracking refs or failed the push check; unpushed commit totals count verified unpushed commits only."
+                .to_owned(),
+        );
+    }
     let section = Section {
         name: "stranded",
-        title: "Dirty or unpushed Git work trees with no live session",
+        title: "Dirty, unpushed or push-status-unknown Git work trees with no live session",
         summary: vec![
             ("unattended_trees".to_owned(), json!(unattended.len())),
             ("attended_trees".to_owned(), json!(attended.len())),
             ("dirty_trees".to_owned(), json!(dirty_trees)),
             ("unpushed_trees".to_owned(), json!(unpushed_trees)),
+            ("push_status_unknown_trees".to_owned(), json!(unknown_push)),
             ("screened_trees".to_owned(), json!(screened)),
             ("live_sessions".to_owned(), json!(live_count)),
         ],
@@ -352,6 +411,32 @@ fn build_section(
         notes,
     };
     (section, unattended.len())
+}
+
+fn status_table(unattended: &[&Tree], attended: &[&Tree]) -> Table {
+    let mut table = Table::new(
+        "Work trees by attendance status",
+        vec![
+            "status",
+            "trees",
+            "dirty_files",
+            "unpushed_commits",
+            "push_status_unknown",
+        ],
+    );
+    for (label, group) in [("unattended", unattended), ("attended", attended)] {
+        let d: usize = group.iter().map(|t| t.dirty).sum();
+        let u: usize = group.iter().filter_map(|t| t.push_status.unpushed()).sum();
+        let unknown = group.iter().filter(|t| t.push_status.is_unknown()).count();
+        table.rows.push(vec![
+            json!(label),
+            json!(group.len()),
+            json!(d),
+            json!(u),
+            json!(unknown),
+        ]);
+    }
+    table
 }
 
 fn unattended_table(unattended: &[&Tree], now: Timestamp, opts: &Opts) -> Table {
@@ -362,6 +447,7 @@ fn unattended_table(unattended: &[&Tree], now: Timestamp, opts: &Opts) -> Table 
     cols.extend([
         "dirty",
         "unpushed",
+        "push_status",
         "no_remote",
         "age_hours",
         "newest_change",
@@ -384,8 +470,9 @@ fn unattended_table(unattended: &[&Tree], now: Timestamp, opts: &Opts) -> Table 
         }
         row.extend([
             json!(t.dirty),
-            json!(t.unpushed),
-            json!(t.no_remote),
+            t.push_status.unpushed().map_or(Value::Null, |n| json!(n)),
+            json!(t.push_status.name()),
+            json!(t.push_status.no_remote()),
             age_hours.unwrap_or(Value::Null),
             t.newest_change.map_or(Value::Null, |at| json!(rfc3339(at))),
         ]);
@@ -414,19 +501,24 @@ mod tests {
         ]
         .join("\0")
         .into_bytes();
-        let (branch, up, ahead, dirty) = parse_status(&raw);
-        assert_eq!(branch.as_deref(), Some("feature/test"));
-        assert!(up);
-        assert_eq!(ahead, 2);
+        let status = parse_status(&raw);
+        assert_eq!(status.branch.as_deref(), Some("feature/test"));
+        assert!(!status.unborn);
+        assert!(status.has_upstream);
+        assert_eq!(status.ahead, 2);
         assert_eq!(
-            dirty,
+            status.dirty,
             ["src/a.rs", "src/new.rs", "untracked.txt", "conflict.rs"]
         );
 
         let detached = b"# branch.head (detached)\0";
-        assert_eq!(parse_status(detached).0, None);
+        assert_eq!(parse_status(detached).branch, None);
+        let unborn = b"# branch.oid (initial)\0# branch.head main\0";
+        assert!(parse_status(unborn).unborn);
         let gone = b"# branch.head feat\0# branch.upstream origin/feat\0";
-        assert!(!parse_status(gone).1);
+        assert!(!parse_status(gone).has_upstream);
+        let bad_ab = b"# branch.head feat\0# branch.upstream origin/feat\0# branch.ab +x -0\0";
+        assert!(!parse_status(bad_ab).has_upstream);
         assert!(dirty_entry("# branch.oid 123").is_none());
 
         assert!(path_inside("/work/repo/sub", "/work/repo"));
@@ -459,33 +551,143 @@ mod tests {
         let trees = discover(std::slice::from_ref(&dir));
         assert_eq!(trees.len(), 2);
         assert!(inspect_tree(&trees[0], &[]).is_none());
+        let _ = fs::remove_dir_all(&dir);
+    }
 
-        let t = Tree {
-            path: dir.join("detached"),
-            branch: None,
-            dirty: 1,
-            unpushed: 0,
-            no_remote: false,
+    fn sample_tree(
+        name: &str,
+        branch: Option<&str>,
+        dirty: usize,
+        push_status: PushStatus,
+    ) -> Tree {
+        Tree {
+            path: PathBuf::from("work").join(name),
+            branch: branch.map(str::to_owned),
+            dirty,
+            push_status,
             newest_change: None,
             attended: false,
-        };
+        }
+    }
+
+    #[test]
+    fn unattended_table_renders_known_and_unknown_push_status() {
+        let t = sample_tree("detached", None, 1, PushStatus::Known(0));
+        let unknown = sample_tree("no-remote", Some("feat/bad+name"), 0, PushStatus::NoRemote);
+        let failed = sample_tree("broken-ref", Some("main"), 0, PushStatus::Unknown);
         let mut opts = Opts {
             limit: 10,
             paths: true,
             by_branch: true,
-            by_day: false,
-            by_folder: false,
-            home: None,
-            usd_per_mtok: None,
-            prices_source: None,
+            ..Opts::default()
         };
-        let tbl = unattended_table(&[&t], Timestamp::now(), &opts);
-        assert_eq!(tbl.rows[0][1], Value::Null);
+        let tbl = unattended_table(&[&t, &unknown, &failed], Timestamp::now(), &opts);
+        assert_eq!(
+            (
+                &tbl.rows[0][1],
+                &tbl.rows[0][3],
+                &tbl.rows[0][4],
+                &tbl.rows[0][5]
+            ),
+            (&Value::Null, &json!(0), &json!("known"), &json!(false))
+        );
+        assert_eq!(
+            (
+                &tbl.rows[1][1],
+                &tbl.rows[1][3],
+                &tbl.rows[1][4],
+                &tbl.rows[1][5]
+            ),
+            (
+                &json!("(other)"),
+                &Value::Null,
+                &json!("unknown"),
+                &json!(true)
+            )
+        );
+        assert_eq!(
+            (&tbl.rows[2][3], &tbl.rows[2][4], &tbl.rows[2][5]),
+            (&Value::Null, &json!("unknown"), &json!(false))
+        );
         opts.by_branch = false;
         assert_eq!(
             unattended_table(&[&t], Timestamp::now(), &opts).rows[0].len(),
-            6
+            7
         );
+    }
+
+    fn run_git_ok(dir: &Path, args: &[&str]) {
+        let out = Command::new("git")
+            .current_dir(dir)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?} failed");
+    }
+
+    fn init_committed(dir: &Path, branch: &str) {
+        fs::create_dir_all(dir).unwrap();
+        run_git_ok(dir, &["init", "-b", branch]);
+        run_git_ok(dir, &["config", "user.name", "Test"]);
+        run_git_ok(dir, &["config", "user.email", "test@example.com"]);
+        run_git_ok(dir, &["config", "commit.gpgsign", "false"]);
+        fs::write(dir.join("file.txt"), "data\n").unwrap();
+        run_git_ok(dir, &["add", "file.txt"]);
+        run_git_ok(dir, &["commit", "-m", "first"]);
+    }
+
+    #[test]
+    fn push_status_distinguishes_no_remote_broken_refs_unborn_and_synced() {
+        let dir = std::env::temp_dir().join(format!("bigsister-str-ps-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+
+        let unborn = dir.join("unborn");
+        fs::create_dir_all(&unborn).unwrap();
+        run_git_ok(&unborn, &["init"]);
+        let t_unborn = inspect_tree(&unborn, &[]).unwrap();
+        assert_eq!(t_unborn.push_status, PushStatus::Known(0));
+        assert_eq!(t_unborn.dirty, 0);
+        let mut unborn_newest = None;
+        assert_eq!(
+            check_unpushed(&unborn, &mut unborn_newest),
+            PushStatus::NoRemote
+        );
+        assert!(unborn_newest.is_none());
+
+        let local = dir.join("clean-local");
+        init_committed(&local, "main");
+        let t_local = inspect_tree(&local, &[]).unwrap();
+        assert_eq!(t_local.push_status, PushStatus::NoRemote);
+        assert_eq!(t_local.dirty, 0);
+        assert!(t_local.newest_change.is_some());
+
+        let sha = String::from_utf8(run_git(&local, &["rev-parse", "HEAD"]).unwrap()).unwrap();
+        let refs_dir = local.join(".git/refs/remotes/origin");
+        fs::create_dir_all(&refs_dir).unwrap();
+        fs::write(
+            refs_dir.join("broken"),
+            "0000000000000000000000000000000000000001\n",
+        )
+        .unwrap();
+        let t_fer_err = inspect_tree(&local, &[]).unwrap();
+        assert_eq!(t_fer_err.push_status, PushStatus::Unknown);
+        assert!(t_fer_err.newest_change.is_some());
+
+        fs::remove_file(refs_dir.join("broken")).unwrap();
+        fs::write(refs_dir.join("main"), &sha).unwrap();
+        fs::write(
+            refs_dir.join("zzz-broken"),
+            "0000000000000000000000000000000000000001\n",
+        )
+        .unwrap();
+        let t_rl_err = inspect_tree(&local, &[]).unwrap();
+        assert_eq!(t_rl_err.push_status, PushStatus::Unknown);
+        assert!(t_rl_err.newest_change.is_some());
+
+        fs::remove_file(refs_dir.join("zzz-broken")).unwrap();
+        let t_synced = inspect_tree(&local, &[]).unwrap();
+        assert_eq!(t_synced.push_status, PushStatus::Known(0));
+
         let _ = fs::remove_dir_all(&dir);
     }
 }

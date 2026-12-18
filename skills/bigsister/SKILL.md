@@ -20,7 +20,7 @@ This reads the last 7 days of the agents' default transcript folders and prints 
 
 - `bigsister <section> --json` runs one section: `startup`, `context`, `schemas`, `pipes`, `polls`, `rereads`, `tools`, `cache`, `models`, `hooks`, `permissions` or `contested`.
 - `bigsister live --json` reports recent and active Claude Code, Codex and Antigravity sessions (`live`, `cut off`, `idle`, `unknown`), Claude rate-limit stops and the latest turn-local Codex rate-limit usage (add `--session ID` for one session or `--paths` for working folders).
-- `bigsister stranded --root <dir> --json` reports dirty or unpushed Git work trees whose newest change falls within `--days` (default 3) with no live Claude Code or Codex session working in them (add `--paths` for work-tree paths and `--by-branch` for sanitised branch names).
+- `bigsister stranded --root <dir> --json` reports dirty, unpushed or push-status-unknown Git work trees whose newest change falls within `--days` (default 3) with no live Claude Code or Codex session working in them (add `--paths` for work-tree paths and `--by-branch` for sanitised branch names).
 - `bigsister diff <before> <after> --json` compares 2 session folders or `START..END` time windows side by side (tokens, cache hit %, cost, turns, compactions and waste).
 - `--since 24h` (or `30d`, a date, or an RFC 3339 time) sets the window; `--agent claude` (or `codex`, `pi`, `opencode`, `gemini`, `qwen`, `antigravity`, `cline`) limits it to one agent; `--limit N` sets the rows per table.
 - `--sample` runs on synthetic transcripts built into `bigsister`, to show the user a report before reading theirs.
@@ -48,7 +48,7 @@ The JSON holds `roots` (what was scanned, with lines skipped), `since` and `dete
 | What did hooks, auto mode or rules block? | `permissions` | `summary.blocked` and the `blocked_by_*` counts, which sum to it; the 'By tool' table; `tool_results_without_decision` counts results from versions that recorded none |
 | How did 2 windows or folders compare? | `diff <before> <after>` | Side-by-side deltas for tokens, cache hit %, cost, turns, compactions and waste |
 | Which agent sessions are live, cut off or rate-limited? | `live` | `summary.live`, `cut_off`, `limit_stops`, `codex_limit_used_percent` and per-session state without prompt or reply text |
-| Which dirty or unpushed Git work trees have no live session? | `stranded --root DIR` | `summary.unattended_trees`, `attended_trees` and (with `--paths`) unattended work trees newest change first |
+| Which dirty, unpushed or push-status-unknown Git work trees have no live session? | `stranded --root DIR` | `summary.unattended_trees`, `attended_trees`, `push_status_unknown_trees` and (with `--paths`) unattended work trees newest change first |
 
 Most sections cover Claude Code only; `bigsister --help` lists the agents each one reads.
 
