@@ -1,5 +1,6 @@
 //! Safe, zero-side-effect in-memory SQLite snapshot reader shared across
-//! SQLite-backed transcript adapters (`opencode`, `copilot_app`).
+//! SQLite-backed transcript adapters (`opencode`, `copilot_app`, `hermes`,
+//! `openclaw`).
 //!
 //! Copies a live database file into memory with two ordinary shared reads,
 //! refuses active WAL or rollback journals, normalises header version bytes
@@ -22,6 +23,10 @@ const SQLITE_MAX_VALUE_BYTES: i32 = 1_048_576;
 const SQLITE_MAX_EXPR_DEPTH: i32 = 64;
 /// Maximum progress-handler ticks (x100 VM ops = 5M ops) per connection.
 const SQLITE_MAX_VM_TICKS: u32 = 50_000;
+
+/// A SQLite store's path and its sessions, one `Vec` of Claude Code records a session, or
+/// why it cannot be read.
+pub(crate) type Store = (std::path::PathBuf, Result<Vec<Vec<String>>, String>);
 
 /// Maximum database file size copied into memory when bounded (64 MiB).
 pub(crate) const MAX_SQLITE_BYTES: u64 = 64 * 1024 * 1024;

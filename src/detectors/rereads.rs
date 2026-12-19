@@ -138,6 +138,8 @@ impl Detector for Rereads {
             | Agent::CopilotCli
             | Agent::CopilotVscode
             | Agent::CopilotApp
+            | Agent::Hermes
+            | Agent::OpenClaw
             | Agent::Otlp => {
                 line.contains("\"compact_boundary\"")
                     || line.contains("\"tool_use\"")
@@ -231,19 +233,8 @@ impl Detector for Rereads {
             return;
         }
         match s.agent {
-            Agent::Claude
-            | Agent::Pi
-            | Agent::OpenCode
-            | Agent::Gemini
-            | Agent::Qwen
-            | Agent::Antigravity
-            | Agent::AntigravityCli
-            | Agent::Cline
-            | Agent::Cursor
-            | Agent::CopilotCli
-            | Agent::CopilotVscode
-            | Agent::CopilotApp
-            | Agent::Otlp => {
+            Agent::Codex => self.codex(s, r),
+            _ => {
                 self.health.on_assistant(s, r);
                 for b in tool_uses(r) {
                     let id = b.get("id").and_then(Value::as_str);
@@ -268,7 +259,6 @@ impl Detector for Rereads {
                     }
                 }
             }
-            Agent::Codex => self.codex(s, r),
         }
     }
 

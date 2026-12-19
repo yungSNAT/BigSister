@@ -82,4 +82,4 @@ On one machine's rollouts (1,056 files, a snapshot taken on 14 November 2026), `
 
 ## Not measured
 
-Single large tool results (`tools` totals them by tool), colour codes in tool results, startup, tool schemas, cache use and model cost of agents other than Claude, Hermes `state.db` and RTK `history.db`.
+Single large tool results (`tools` totals them by tool), colour codes in tool results, startup, tool schemas, cache use and model cost of agents other than Claude, and RTK `history.db`.

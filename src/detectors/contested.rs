@@ -32,6 +32,7 @@ const WRITE_AGENTS: &[Agent] = &[
     Agent::CopilotCli,
     Agent::CopilotVscode,
     Agent::CopilotApp,
+    Agent::OpenClaw,
 ];
 
 struct SessionWrite {

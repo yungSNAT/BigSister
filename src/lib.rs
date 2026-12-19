@@ -10,7 +10,9 @@ pub mod cursor;
 pub mod detectors;
 pub mod diff;
 pub mod gemini;
+pub mod hermes;
 pub mod live;
+pub mod openclaw;
 pub mod opencode;
 pub mod otlp;
 pub mod pi;
@@ -401,6 +403,8 @@ pub(crate) fn allows_agent(cli: &Cli, agent: Agent) -> bool {
         AgentChoice::CopilotCli => agent == Agent::CopilotCli,
         AgentChoice::CopilotVscode => agent == Agent::CopilotVscode,
         AgentChoice::CopilotApp => agent == Agent::CopilotApp,
+        AgentChoice::Hermes => agent == Agent::Hermes,
+        AgentChoice::Openclaw => agent == Agent::OpenClaw,
         AgentChoice::Otlp => agent == Agent::Otlp,
     }
 }
@@ -422,12 +426,14 @@ pub(crate) fn single_agent(cli: &Cli) -> Option<Agent> {
         AgentChoice::CopilotCli => Some(Agent::CopilotCli),
         AgentChoice::CopilotVscode => Some(Agent::CopilotVscode),
         AgentChoice::CopilotApp => Some(Agent::CopilotApp),
+        AgentChoice::Hermes => Some(Agent::Hermes),
+        AgentChoice::Openclaw => Some(Agent::OpenClaw),
         AgentChoice::Otlp => Some(Agent::Otlp),
     }
 }
 
 /// Each agent, the folders its option gives and its usual folder under the home folder.
-fn candidates(cli: &Cli) -> [(Agent, &[PathBuf], &'static str); 14] {
+fn candidates(cli: &Cli) -> [(Agent, &[PathBuf], &'static str); 16] {
     [
         (Agent::Claude, &cli.claude_root, ".claude/projects"),
         (Agent::Codex, &cli.codex_root, ".codex/sessions"),
@@ -458,6 +464,16 @@ fn candidates(cli: &Cli) -> [(Agent, &[PathBuf], &'static str); 14] {
             ".config/Code/User/workspaceStorage",
         ),
         (Agent::CopilotApp, &cli.copilot_app_root, ".copilot/app"),
+        (
+            Agent::Hermes,
+            &cli.hermes_root,
+            if cfg!(windows) {
+                "AppData/Local/hermes"
+            } else {
+                ".hermes"
+            },
+        ),
+        (Agent::OpenClaw, &cli.openclaw_root, ".openclaw"),
         (Agent::Otlp, &cli.otlp_root, ""),
     ]
 }
@@ -748,6 +764,8 @@ mod codex_archive_tests {
             (AgentChoice::CopilotCli, Some(Agent::CopilotCli)),
             (AgentChoice::CopilotVscode, Some(Agent::CopilotVscode)),
             (AgentChoice::CopilotApp, Some(Agent::CopilotApp)),
+            (AgentChoice::Hermes, Some(Agent::Hermes)),
+            (AgentChoice::Openclaw, Some(Agent::OpenClaw)),
             (AgentChoice::Otlp, Some(Agent::Otlp)),
         ];
         for (choice, expected) in cases {

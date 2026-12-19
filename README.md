@@ -20,6 +20,8 @@ BigSister is a free command-line tool for finding repeated work and token costs 
 
 It reads the transcripts that Claude Code, Codex, [pi](https://github.com/earendil-works/pi), [OpenCode](https://github.com/anomalyco/opencode), [Gemini CLI](https://github.com/google-gemini/gemini-cli), [Qwen Code](https://github.com/QwenLM/qwen-code), Antigravity (desktop and CLI), [Cline](https://github.com/cline/cline), Cursor and GitHub Copilot save on your machine. The [report guide](#use) lists which sources support each measure, from context loaded before the first reply to slow hooks. For any other agent that records OpenTelemetry GenAI spans, it reads the OTLP/JSON trace files in a folder you name (`--otlp-root`) for cost by model and tool errors.
 
+It also reads the token use that [Hermes Agent](https://github.com/NousResearch/hermes-agent), its Rust rewrite [Reformed Agent](https://github.com/yungSNAT/reformed-agent) and [OpenClaw](https://github.com/openclaw/openclaw) keep in their SQLite session stores (`--agent hermes`, `--agent openclaw`), for cost by model; OpenClaw's sessions also count in `tools` and `contested`. Each store is read from a copy in memory, so quit the agent or its gateway first: a store whose write-ahead log holds records is reported as unreadable.
+
 It prints names, paths, counts, sizes and times, as listed under [Privacy](#privacy). It never prints message text, tool inputs or tool outputs, and it makes no network call unless you pass `--prices-update`.
 
 ## Install
@@ -204,6 +206,8 @@ In `diff`, Antigravity contributes to the poll estimates. The table's turn, inpu
 | `--copilot-cli-root DIR` | `~/.copilot/session-state` | GitHub Copilot CLI sessions |
 | `--copilot-vscode-root DIR` | `~/.config/Code/User/workspaceStorage` | GitHub Copilot sessions in VS Code |
 | `--copilot-app-root DIR` | `~/.copilot/app` | GitHub Copilot App sessions |
+| `--hermes-root DIR` | `~/.hermes` (`%LOCALAPPDATA%\hermes` on Windows) | Hermes Agent home, holding `state.db` and `profiles/*/state.db`, or a Reformed Agent home holding `sessions.db` (such as `~/.reformed-agent`); `--agent hermes` |
+| `--openclaw-root DIR` | `~/.openclaw` | OpenClaw state folder, holding `agents/*/agent/openclaw-agent.sqlite`; `--agent openclaw` |
 | `--cline-root DIR` | `~/.cline/data/sessions`, `~/.cline/data/tasks` and VS Code `saoudrizwan.claude-dev/tasks` | Cline transcript folder; a given folder replaces the defaults |
 | `--otlp-root DIR` | none | Folder of OTLP/JSON trace files holding GenAI spans (`*.json`, `*.jsonl`, `*.jsonl.zst`), as a collector's file exporter writes them; read only when given |
 | `--json` | off | Print one JSON object with `schema_version` 2 |
