@@ -106,6 +106,27 @@ fn openclaw_e2e_reads_agent_stores_without_message_text() {
 }
 
 #[test]
+fn a_damaged_store_counts_as_one_unreadable_file() {
+    let base = Path::new(env!("CARGO_TARGET_TMPDIR")).join("a3-hermes-damaged");
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).expect("mkdir");
+    std::fs::write(base.join("state.db"), vec![0xA5; 8192]).expect("write");
+    let json = run_bigsister(&[
+        "--agent",
+        "hermes",
+        "--hermes-root",
+        base.to_str().expect("utf8 path"),
+        "models",
+        "--json",
+    ]);
+    let root = &json["roots"][0];
+    assert_eq!(root["files"], 1, "{json}");
+    assert_eq!(root["unreadable"], 1, "{json}");
+    assert_eq!(root["unreadable_reasons"][0]["count"], 1, "{json}");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
 fn an_empty_home_reads_no_sessions() {
     let base = Path::new(env!("CARGO_TARGET_TMPDIR")).join("a3-empty-homes");
     let _ = std::fs::remove_dir_all(&base);

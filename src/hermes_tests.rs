@@ -82,6 +82,7 @@ fn an_unreadable_row_counts_as_a_skipped_line() {
     hermes_db(&dir.join("state.db"), SESSIONS, "");
     let c = Connection::open(dir.join("state.db")).expect("open");
     for (id, model, at) in [
+        (Value::Null, "m", 0.5),
         (Value::from("s1"), "m", 1.0),
         (Value::Null, "m", 2.0),
         (Value::from("s3"), long_model.as_str(), 3.0),
@@ -99,10 +100,12 @@ fn an_unreadable_row_counts_as_a_skipped_line() {
     .expect("blob id");
     drop(c);
     let sessions = only_ok(&dir);
-    assert_eq!(sessions.len(), 1);
-    assert!(sessions[0][0].ends_with('}'));
+    // A first row that cannot be read stands alone.
+    assert_eq!(sessions.len(), 2);
+    assert_eq!(sessions[0], [SKIPPED.to_owned()]);
+    assert!(sessions[1][0].ends_with('}'));
     assert_eq!(
-        sessions[0][1..],
+        sessions[1][1..],
         [SKIPPED.to_owned(), SKIPPED.to_owned(), SKIPPED.to_owned()]
     );
     let _ = std::fs::remove_dir_all(&dir);
@@ -111,18 +114,20 @@ fn an_unreadable_row_counts_as_a_skipped_line() {
 #[test]
 fn a_missing_or_null_token_count_is_left_out() {
     let dir = temp_dir("optional");
-    // An older store without the cache-write column, and a null output count.
+    // An older store without the cache-write column, a null output count, a start time in
+    // whole seconds and one that is not a time.
     hermes_db(
         &dir.join("state.db"),
-        "CREATE TABLE sessions (id TEXT, model TEXT, started_at REAL, input_tokens INTEGER, \
+        "CREATE TABLE sessions (id TEXT, model TEXT, started_at INTEGER, input_tokens INTEGER, \
          output_tokens INTEGER, cache_read_tokens INTEGER, extra_unknown TEXT)",
-        "INSERT INTO sessions VALUES ('s1', 'm', 1765000000, 10, NULL, -3, 'x');",
+        "INSERT INTO sessions VALUES ('s1', 'm', 1765000000, 10, NULL, -3, 'x');
+         INSERT INTO sessions VALUES ('s2', 'm', X'01', 1, 1, 1, 'x');",
     );
     let sessions = only_ok(&dir);
-    assert_eq!(
-        parsed(&sessions[0][0])["message"]["usage"],
-        json!({"input_tokens": 10})
-    );
+    let first = parsed(&sessions[0][0]);
+    assert_eq!(first["message"]["usage"], json!({"input_tokens": 10}));
+    assert_eq!(first["timestamp"], "2025-12-06T05:46:40.000Z");
+    assert_eq!(parsed(&sessions[1][0])["timestamp"], Value::Null);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -278,5 +283,20 @@ fn a_damaged_store_is_unreadable_not_a_panic() {
     drop(c);
     let err = read_root(&dir).remove(0).1.expect_err("no usage table");
     assert!(!err.contains("SENTINEL"), "{err}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_row_sqlite_fails_to_read_makes_the_store_unreadable_with_its_reason() {
+    let dir = temp_dir("overflow");
+    // A column computed as each row is read, failing on the row stored.
+    hermes_db(
+        &dir.join("state.db"),
+        "CREATE TABLE sessions (id TEXT, model TEXT, started_at REAL, n)",
+        "INSERT INTO sessions VALUES ('SENTINEL_ID', 'm', 1, -9223372036854775808);
+         ALTER TABLE sessions ADD COLUMN input_tokens GENERATED ALWAYS AS (abs(n));",
+    );
+    let err = read_root(&dir).remove(0).1.expect_err("overflow");
+    assert_eq!(err, "integer overflow");
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -98,6 +98,7 @@ fn an_empty_store_gives_no_sessions() {
 #[test]
 fn a_malformed_held_elsewhere_or_repeated_entry_is_skipped() {
     let dir = temp_dir("malformed");
+    let long_id = "x".repeat(MAX_ID_BYTES + 1);
     agent_db(
         &dir,
         "main",
@@ -107,11 +108,15 @@ fn a_malformed_held_elsewhere_or_repeated_entry_is_skipped() {
             ("s1", 3, Some(USER), None),
             ("s1", 4, Some(USER), None),
             ("s1", 5, None, Some(b"not zstd".to_vec())),
+            (&long_id, 1, Some(REPLY), None),
         ],
     );
-    let lines = only_ok(&dir).remove(0);
-    let skipped: Vec<bool> = lines.iter().map(|l| l == SKIPPED).collect();
+    let sessions = only_ok(&dir);
+    let skipped: Vec<bool> = sessions[0].iter().map(|l| l == SKIPPED).collect();
     assert_eq!(skipped, [true, true, false, true, true]);
+    // A session id too long to keep is left out of its records.
+    assert_eq!(sessions.len(), 2);
+    assert_eq!(parsed(&sessions[1][0])["sessionId"], "");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -174,6 +179,37 @@ fn a_rewritten_copy_keeps_only_its_time() {
     assert_eq!(
         parsed(&lines[1]),
         json!({"type": "openclaw", "timestamp": "2026-12-01T00:00:02.000Z"})
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_view_over_another_table_is_refused() {
+    let dir = temp_dir("view");
+    let store = dir.join("agents/main/agent");
+    std::fs::create_dir_all(&store).expect("mkdir");
+    let c = Connection::open(store.join("openclaw-agent.sqlite")).expect("open");
+    c.execute_batch(
+        "CREATE TABLE auth_profile_store (secret TEXT);
+         INSERT INTO auth_profile_store VALUES ('SENTINEL_CREDENTIAL');
+         CREATE VIEW transcript_events AS SELECT secret AS session_id, 1 AS seq,
+           secret AS event_json, NULL AS event_zstd FROM auth_profile_store;",
+    )
+    .expect("seed");
+    drop(c);
+    let err = read_root(&dir).remove(0).1.expect_err("refused");
+    assert_eq!(err, "access to auth_profile_store.secret is prohibited");
+    // A table without the columns read is unreadable too.
+    std::fs::remove_dir_all(&dir).expect("remove");
+    std::fs::create_dir_all(&store).expect("mkdir");
+    let c = Connection::open(store.join("openclaw-agent.sqlite")).expect("open");
+    c.execute_batch("CREATE TABLE transcript_events (session_id TEXT, seq INTEGER);")
+        .expect("seed");
+    drop(c);
+    let err = read_root(&dir).remove(0).1.expect_err("no entry columns");
+    assert_eq!(
+        err,
+        "OpenClaw's tables cannot be read as OpenClaw writes them"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
