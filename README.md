@@ -96,7 +96,7 @@ Start with the synthetic sample built into `bigsister` (it reads none of your fo
 bigsister all --sample
 ```
 
-In v0.7.0, the opening `ranked` section leads with `polls` (`output of commands run again with no edit since`) at 1,010 estimated waste tokens (10 of them unpriced; an illustrative US$0.01 at bundled prices), followed by `rereads` after a compaction and unused tool `schemas`. The sample holds synthetic Claude Code, Codex and pi sessions, with a Claude Code request log, and every section finds something in it. `--json`, `--csv`, `--markdown`, `--html`, `--limit`, `--agent` and the price options work with it; `--since` and the folder options do not, as the sample has its own window, from 2026-11-01. Hook and verb labels still name only programs found on your machine.
+In v0.8.0, the opening `ranked` section leads with `polls` (`output of commands run again with no edit since`) at 1,010 estimated waste tokens (10 of them unpriced; an illustrative US$0.01 at bundled prices), followed by `rereads` after a compaction and unused tool `schemas`. The sample holds synthetic Claude Code, Codex and pi sessions, with a Claude Code request log, and every section finds something in it. `--json`, `--csv`, `--markdown`, `--html`, `--limit`, `--agent` and the price options work with it; `--since` and the folder options do not, as the sample has its own window, from 2026-11-01. Hook and verb labels still name only programs found on your machine.
 
 To scan your local transcripts, run:
 
