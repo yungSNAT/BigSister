@@ -27,6 +27,10 @@ const SQLITE_MAX_VM_TICKS: u32 = 50_000;
 /// twice the largest entry OpenClaw stores.
 const SQLITE_MAX_UNSIZED_VALUE_BYTES: i32 = 8 * 1024 * 1024;
 
+/// Why a copy whose quick check fails, or cannot run, is not read.
+const QUICK_CHECK_FAILED: &str =
+    "the copy fails SQLite's quick check, so the database may be damaged";
+
 /// A SQLite store's path and its sessions, one `Vec` of Claude Code records a session, or
 /// why it cannot be read.
 pub(crate) type Store = (std::path::PathBuf, Result<Vec<Vec<String>>, String>);
@@ -232,13 +236,13 @@ fn deserialize_and_harden(
         )
         .map_err(|e| e.to_string())?;
     }
-    let check: String = conn
-        .query_row("PRAGMA quick_check(1)", [], |r| r.get(0))
-        .map_err(|e| e.to_string())?;
-    if check != "ok" {
-        return Err(
-            "the copy fails SQLite's quick check, so the database may be damaged".to_owned(),
-        );
+    // A check that cannot run gives the same reason: SQLite's message can quote the
+    // schema or a row's value.
+    let passed = conn
+        .query_row("PRAGMA quick_check(1)", [], |r| r.get::<_, String>(0))
+        .is_ok_and(|check| check == "ok");
+    if !passed {
+        return Err(QUICK_CHECK_FAILED.to_owned());
     }
     conn.authorizer(Some(move |ctx: AuthContext<'_>| match ctx.action {
         AuthAction::Select => Authorization::Allow,
@@ -366,7 +370,30 @@ mod tests {
 
         let err = open_snapshot(&db, &["t"], "Test", Some(MAX_SQLITE_BYTES))
             .expect_err("oversized CHECK allocation must be rejected");
-        assert!(!err.is_empty());
+        assert_eq!(err, QUICK_CHECK_FAILED);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_quick_check_error_gives_a_fixed_reason_without_row_text() {
+        let dir = std::env::temp_dir().join(format!("bs-snap-chk-text-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let db = dir.join("text.db");
+        let c = Connection::open(&db).expect("open");
+        // A row the CHECK, run by the quick check, fails on with the row's text in SQLite's
+        // message ("bad JSON path: 'SENTINEL_ROW'").
+        c.execute_batch(
+            "PRAGMA ignore_check_constraints = ON;
+             CREATE TABLE t (x TEXT CHECK (json_extract('{}', x) IS NULL));
+             INSERT INTO t VALUES ('SENTINEL_ROW');",
+        )
+        .expect("seed");
+        drop(c);
+
+        let err = open_snapshot(&db, &["t"], "Test", None).expect_err("quick check error");
+        assert_eq!(err, QUICK_CHECK_FAILED);
+        assert!(!err.contains("SENTINEL"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
