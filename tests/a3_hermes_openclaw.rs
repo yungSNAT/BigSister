@@ -74,7 +74,7 @@ fn openclaw_e2e_reads_agent_stores_without_message_text() {
            INSERT INTO transcript_events VALUES ('s1', 1,
              '{"type":"message","id":"u1","parentId":null,"timestamp":"2026-12-01T00:00:01.000Z","message":{"role":"user","content":"SECRET_PROMPT_MUST_NOT_LEAK"}}', 0, NULL);
            INSERT INTO transcript_events VALUES ('s1', 2,
-             '{"type":"message","id":"a1","parentId":"u1","timestamp":"2026-12-01T00:00:02.000Z","message":{"role":"assistant","content":[{"type":"toolCall","id":"c1","name":"bash","arguments":{"command":"ls"}}],"model":"claude-sonnet-4-6","usage":{"input":3000,"output":100,"cacheRead":50}}}', 0, NULL);"#,
+             '{"type":"message","id":"a1","parentId":"u1","timestamp":"2026-12-01T00:00:02.000Z","message":{"role":"assistant","content":[{"type":"toolCall","id":"c1","name":"bash","arguments":{"command":"ls"}}],"model":"claude-sonnet-4-6","usage":{"input":3000,"output":100,"cacheRead":50,"cacheWrite":0}}}', 0, NULL);"#,
     )
     .expect("seed");
     drop(c);
