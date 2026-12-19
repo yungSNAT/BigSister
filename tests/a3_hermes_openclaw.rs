@@ -4,7 +4,8 @@ use std::process::Command;
 use rusqlite::Connection;
 use serde_json::Value;
 
-fn run_bigsister(args: &[&str]) -> Value {
+/// What `bigsister` prints with `args`, which must succeed.
+fn run(args: &[&str]) -> String {
     let out = Command::new(env!("CARGO_BIN_EXE_bigsister"))
         .args(args)
         .output()
@@ -15,7 +16,11 @@ fn run_bigsister(args: &[&str]) -> Value {
         args,
         String::from_utf8_lossy(&out.stderr)
     );
-    serde_json::from_str(&String::from_utf8(out.stdout).expect("utf8")).expect("json")
+    String::from_utf8(out.stdout).expect("utf8")
+}
+
+fn run_bigsister(args: &[&str]) -> Value {
+    serde_json::from_str(&run(args)).expect("json")
 }
 
 fn model_row<'a>(json: &'a Value, model: &str) -> &'a Value {
@@ -60,8 +65,10 @@ fn hermes_e2e_prices_session_totals_without_session_text() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// OpenClaw's records keep tool inputs and results for the detectors, so the report is
+/// where session text must not reach.
 #[test]
-fn openclaw_e2e_reads_agent_stores_without_message_text() {
+fn openclaw_e2e_reads_agent_stores_and_reports_no_session_text() {
     let base = Path::new(env!("CARGO_TARGET_TMPDIR")).join("a3-openclaw-e2e");
     let _ = std::fs::remove_dir_all(&base);
     let store = base.join("agents/main/agent");
@@ -74,34 +81,33 @@ fn openclaw_e2e_reads_agent_stores_without_message_text() {
            INSERT INTO transcript_events VALUES ('s1', 1,
              '{"type":"message","id":"u1","parentId":null,"timestamp":"2026-12-01T00:00:01.000Z","message":{"role":"user","content":"SECRET_PROMPT_MUST_NOT_LEAK"}}', 0, NULL);
            INSERT INTO transcript_events VALUES ('s1', 2,
-             '{"type":"message","id":"a1","parentId":"u1","timestamp":"2026-12-01T00:00:02.000Z","message":{"role":"assistant","content":[{"type":"toolCall","id":"c1","name":"bash","arguments":{"command":"ls"}}],"model":"claude-sonnet-4-6","usage":{"input":3000,"output":100,"cacheRead":50,"cacheWrite":0}}}', 0, NULL);"#,
+             '{"type":"message","id":"a1","parentId":"u1","timestamp":"2026-12-01T00:00:02.000Z","message":{"role":"assistant","content":[{"type":"toolCall","id":"c1","name":"bash","arguments":{"command":"ls"}},{"type":"toolCall","id":"c2","name":"write","arguments":{"path":"/w/b.rs","content":"SECRET_WRITE_MUST_NOT_LEAK"}}],"model":"claude-sonnet-4-6","usage":{"input":3000,"output":100,"cacheRead":50,"cacheWrite":0}}}', 0, NULL);
+           INSERT INTO transcript_events VALUES ('s1', 3,
+             '{"type":"message","id":"r1","parentId":"a1","timestamp":"2026-12-01T00:00:03.000Z","message":{"role":"toolResult","toolCallId":"c1","toolName":"bash","content":[{"type":"text","text":"SECRET_RESULT_MUST_NOT_LEAK"}],"isError":false}}', 0, NULL);
+           INSERT INTO transcript_events VALUES ('s1', 4,
+             '{"type":"message","id":"r2","parentId":"r1","timestamp":"2026-12-01T00:00:04.000Z","message":{"role":"toolResult","toolCallId":"c2","toolName":"write","content":[{"type":"text","text":"SECRET_RESULT_MUST_NOT_LEAK"}],"isError":true}}', 0, NULL);"#,
     )
     .expect("seed");
     drop(c);
     let root = base.to_str().expect("utf8 path");
-    let json = run_bigsister(&[
-        "--agent",
-        "openclaw",
-        "--openclaw-root",
-        root,
-        "--since",
-        "2020-01-01",
-        "models",
-        "--json",
-    ]);
-    assert!(!json.to_string().contains("MUST_NOT_LEAK"));
+    let args = |extra: &[&'static str]| {
+        let mut args = vec!["--agent", "openclaw", "--openclaw-root", root];
+        args.extend(["--since", "2020-01-01"]);
+        args.extend(extra);
+        args
+    };
+    let json = run_bigsister(&args(&["models", "--json"]));
     assert_eq!(model_row(&json, "claude-sonnet-4-6")["input_tokens"], 3000);
-    let tools = run_bigsister(&[
-        "--agent",
-        "openclaw",
-        "--openclaw-root",
-        root,
-        "--since",
-        "2020-01-01",
-        "tools",
-        "--json",
-    ]);
-    assert!(tools.to_string().contains("\"Bash\""), "{tools}");
+    for format in ["--markdown", "--json", "--html"] {
+        let report = run(&args(&["all", "--paths", format]));
+        assert!(report.contains("Bash"), "{format}: {report}");
+        assert!(!report.contains("MUST_NOT_LEAK"), "{format}: {report}");
+    }
+    let text = run(&args(&["all", "--paths"]));
+    assert!(
+        text.contains("Bash") && !text.contains("MUST_NOT_LEAK"),
+        "{text}"
+    );
     let _ = std::fs::remove_dir_all(&base);
 }
 

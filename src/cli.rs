@@ -95,7 +95,7 @@ pub struct Cli {
     /// Copilot App SQLite session folder, repeatable
     #[arg(long, global = true, value_name = "DIR")]
     pub copilot_app_root: Vec<PathBuf>,
-    /// Hermes Agent or Reformed Agent home holding state.db, sessions.db or profiles/*/state.db, repeatable [default: ~/.hermes; %LOCALAPPDATA%\hermes on Windows]
+    /// Hermes Agent or Reformed Agent home holding state.db, sessions.db or profiles/*/state.db, repeatable [default: ~/.hermes; ~/AppData/Local/hermes on Windows]
     #[arg(long, global = true, value_name = "DIR")]
     pub hermes_root: Vec<PathBuf>,
     /// OpenClaw state folder holding agents/*/agent/openclaw-agent.sqlite, repeatable [default: ~/.openclaw]

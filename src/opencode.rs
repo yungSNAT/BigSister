@@ -43,14 +43,12 @@ const TABLES: [&str; 3] = ["session", "message", "part"];
 /// When the database cannot be read, changed whilst it was copied, has a write-ahead log
 /// or a journal holding records, fails SQLite's quick check, or lacks the tables or
 /// columns used. The reason, with what to do where the user can act, holds no table
-/// content: an error other than SQLite's own message is named only as such, since a
-/// conversion error can quote a row's value.
+/// content: a query error is named only as such, since SQLite's message or a conversion
+/// error can quote a row's value.
 pub fn read(db: &Path, since: Option<Timestamp>) -> Result<Vec<Session>, String> {
     let conn = open(db)?;
-    sessions(&conn, since).map_err(|e| match e {
-        rusqlite::Error::SqliteFailure(_, Some(message)) => message,
-        _ => "OpenCode's tables cannot be read as OpenCode writes them".to_owned(),
-    })
+    sessions(&conn, since)
+        .map_err(|_| "OpenCode's tables cannot be read as OpenCode writes them".to_owned())
 }
 
 fn sessions(conn: &Connection, since: Option<Timestamp>) -> rusqlite::Result<Vec<Session>> {

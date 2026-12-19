@@ -23,6 +23,9 @@ const SQLITE_MAX_VALUE_BYTES: i32 = 1_048_576;
 const SQLITE_MAX_EXPR_DEPTH: i32 = 64;
 /// Maximum progress-handler ticks (x100 VM ops = 5M ops) per connection.
 const SQLITE_MAX_VM_TICKS: u32 = 50_000;
+/// Hard SQLite string/blob cap for a snapshot read without the file-size cap (8 MiB),
+/// twice the largest entry OpenClaw stores.
+const SQLITE_MAX_UNSIZED_VALUE_BYTES: i32 = 8 * 1024 * 1024;
 
 /// A SQLite store's path and its sessions, one `Vec` of Claude Code records a session, or
 /// why it cannot be read.
@@ -87,6 +90,28 @@ pub(crate) fn open_snapshot_with(
     max_bytes: Option<u64>,
     during: impl FnOnce(),
 ) -> Result<Connection, String> {
+    snapshot(db, allowed_tables, product, max_bytes, false, during)
+}
+
+/// [`open_snapshot`] without the file-size cap, but with SQLite's work still bounded: no
+/// value may exceed [`SQLITE_MAX_UNSIZED_VALUE_BYTES`], and the VM steps allowed grow with
+/// the file's size, as a real store's checks and reads do.
+pub(crate) fn open_snapshot_limited(
+    db: &Path,
+    allowed_tables: &'static [&'static str],
+    product: &str,
+) -> Result<Connection, String> {
+    snapshot(db, allowed_tables, product, None, true, || {})
+}
+
+fn snapshot(
+    db: &Path,
+    allowed_tables: &'static [&'static str],
+    product: &str,
+    max_bytes: Option<u64>,
+    limited: bool,
+    during: impl FnOnce(),
+) -> Result<Connection, String> {
     let stamp = Stamp::of(db).ok_or("the database's size and time cannot be read")?;
     if let Some(cap) = max_bytes
         && stamp.len > cap
@@ -120,7 +145,15 @@ pub(crate) fn open_snapshot_with(
     if let Some(versions) = copy.get_mut(18..20) {
         versions.fill(1);
     }
-    deserialize_and_harden(&copy, allowed_tables, max_bytes.is_some())
+    let limits = match max_bytes {
+        Some(_) => Some((SQLITE_MAX_VALUE_BYTES, SQLITE_MAX_VM_TICKS)),
+        None if limited => Some((
+            SQLITE_MAX_UNSIZED_VALUE_BYTES,
+            SQLITE_MAX_VM_TICKS.max(u32::try_from(copy.len() / 64).unwrap_or(u32::MAX)),
+        )),
+        None => None,
+    };
+    deserialize_and_harden(&copy, allowed_tables, limits)
 }
 
 fn require_regular(ft: std::fs::FileType) -> Result<(), String> {
@@ -178,7 +211,7 @@ fn read_bounded(db: &Path, product: &str, max_bytes: Option<u64>) -> Result<Vec<
 fn deserialize_and_harden(
     copy: &[u8],
     allowed_tables: &'static [&'static str],
-    bounded: bool,
+    limits: Option<(i32, u32)>,
 ) -> Result<Connection, String> {
     let mut conn = Connection::open_in_memory().map_err(|e| e.to_string())?;
     conn.deserialize_read_exact(MAIN_DB, copy, copy.len(), true)
@@ -187,15 +220,15 @@ fn deserialize_and_harden(
         "PRAGMA trusted_schema = OFF; PRAGMA temp_store = MEMORY; PRAGMA query_only = ON;",
     )
     .map_err(|e| e.to_string())?;
-    if bounded {
-        conn.set_limit(Limit::SQLITE_LIMIT_LENGTH, SQLITE_MAX_VALUE_BYTES)
+    if let Some((max_value, max_ticks)) = limits {
+        conn.set_limit(Limit::SQLITE_LIMIT_LENGTH, max_value)
             .map_err(|e| e.to_string())?;
         conn.set_limit(Limit::SQLITE_LIMIT_EXPR_DEPTH, SQLITE_MAX_EXPR_DEPTH)
             .map_err(|e| e.to_string())?;
         let ticks = AtomicU32::new(0);
         conn.progress_handler(
             100,
-            Some(move || ticks.fetch_add(1, Ordering::Relaxed) >= SQLITE_MAX_VM_TICKS),
+            Some(move || ticks.fetch_add(1, Ordering::Relaxed) >= max_ticks),
         )
         .map_err(|e| e.to_string())?;
     }

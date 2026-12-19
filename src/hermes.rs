@@ -8,15 +8,17 @@
 //! (`persistence/sqlite/_schema_ddl.py`, `agent/usage_pricing.py`). Reformed Agent
 //! (<https://github.com/yungSNAT/reformed-agent>), its Rust rewrite, keeps `sessions.db`
 //! with a `request_usage` table holding each model call's usage, with `prompt_tokens`
-//! including cached input (`crates/hermes-agent/src/session_persistence.rs`).
+//! including cached input read and written (`crates/hermes-core/src/types.rs`,
+//! `crates/hermes-agent/src/provider/anthropic.rs`).
 //!
 //! A Hermes session becomes one Claude `assistant` record holding its totals, and a
 //! Reformed Agent model call one such record; messages are not read, so the records hold
 //! no tool calls. Only the usage tables are queried, with fixed SQL, and SQLite refuses a
 //! read of any other. The file is copied into memory with ordinary reads and checked, and
 //! the copy is queried, so that no lock is taken and no file beside it is opened, written
-//! or created. A row whose id or model is not text of at most [`MAX_ID_BYTES`] bytes
-//! counts as a skipped line; a token count that is missing, null or negative is left out.
+//! or created. A row whose id is not UTF-8 text of at most [`MAX_ID_BYTES`] bytes, or
+//! whose model is neither null (read as `unknown`) nor such text, counts as a skipped
+//! line; a token count that is missing, null or negative is left out.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -54,7 +56,7 @@ pub fn read_root(root: &Path) -> Vec<crate::sqlite_snapshot::Store> {
         profiles.sort();
         dbs.extend(profiles);
     }
-    // A session copied into a second store, as an import copies it, counts once.
+    // A session copied into a second Hermes store counts once.
     let mut seen = HashSet::new();
     dbs.into_iter()
         .filter(|db| std::fs::symlink_metadata(db).is_ok())
@@ -65,12 +67,15 @@ pub fn read_root(root: &Path) -> Vec<crate::sqlite_snapshot::Store> {
         .collect()
 }
 
-/// The sessions in store `db` whose ids are not in `seen`, adding theirs.
+/// The sessions in store `db`, leaving out a Hermes Agent store's sessions whose ids are
+/// in `seen` and adding theirs. A Reformed Agent store is not checked against `seen`: a
+/// session imported from Hermes Agent holds there only the calls made after the import.
 ///
 /// # Errors
 /// When the database cannot be read, changed whilst it was copied, has a write-ahead log
-/// or a journal holding records, fails SQLite's quick check, or has neither usage table.
-/// The reason holds no table content.
+/// or a journal holding records, fails SQLite's quick check, or cannot be queried, as
+/// when it has neither usage table. The reason holds no table content: a query error is
+/// named only as such, since SQLite's message can quote a row's value.
 fn read(db: &Path, seen: &mut HashSet<String>) -> Result<Vec<Vec<String>>, String> {
     let reformed = db.file_name().is_some_and(|n| n == "sessions.db");
     let product = if reformed {
@@ -78,11 +83,11 @@ fn read(db: &Path, seen: &mut HashSet<String>) -> Result<Vec<Vec<String>>, Strin
     } else {
         "Hermes Agent"
     };
-    let conn = crate::sqlite_snapshot::open_snapshot(db, &TABLES, product, None)?;
-    sessions(&conn, seen).map_err(|e| match e {
-        rusqlite::Error::SqliteFailure(_, Some(message)) => message,
-        _ => format!("{product}'s tables cannot be read as {product} writes them"),
-    })
+    let conn = crate::sqlite_snapshot::open_snapshot_limited(db, &TABLES, product)?;
+    let mut own = HashSet::new();
+    let seen = if reformed { &mut own } else { seen };
+    sessions(&conn, seen)
+        .map_err(|_| format!("{product}'s tables cannot be read as {product} writes them"))
 }
 
 /// The query of the store's usage table and its columns: Reformed Agent's per-call rows,
@@ -218,9 +223,7 @@ fn record(row: &Row<'_>, at: &Indexes, columns: &Columns) -> Option<(String, Str
     };
     let mut counts = at.tokens.map(count);
     if columns.input_includes_cache {
-        let cached = counts[1]
-            .unwrap_or(0)
-            .saturating_add(counts[2].unwrap_or(0));
+        let cached = counts[1].unwrap_or(0) + counts[2].unwrap_or(0);
         counts[0] = counts[0].map(|n| n.saturating_sub(cached));
     }
     let mut usage = Map::new();
@@ -249,9 +252,7 @@ fn record(row: &Row<'_>, at: &Indexes, columns: &Columns) -> Option<(String, Str
 /// An RFC 3339 time from seconds since 1970 or RFC 3339 text, or null for another value.
 fn time(v: Option<ValueRef<'_>>) -> Value {
     let t = match v {
-        Some(ValueRef::Real(s)) if s.is_finite() => {
-            Timestamp::from_microsecond((s * 1e6) as i64).ok()
-        }
+        Some(ValueRef::Real(s)) => Timestamp::from_microsecond((s * 1e6) as i64).ok(),
         Some(ValueRef::Integer(s)) => Timestamp::from_second(s).ok(),
         Some(ValueRef::Text(t)) => std::str::from_utf8(t).ok().and_then(|s| s.parse().ok()),
         _ => None,

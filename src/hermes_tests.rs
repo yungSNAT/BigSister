@@ -29,6 +29,9 @@ const SESSIONS: &str = "CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT,
      output_tokens INTEGER DEFAULT 0, cache_read_tokens INTEGER DEFAULT 0, \
      cache_write_tokens INTEGER DEFAULT 0, reasoning_tokens INTEGER DEFAULT 0)";
 
+/// The reason given for a Hermes Agent store that cannot be queried.
+const UNQUERIED: &str = "Hermes Agent's tables cannot be read as Hermes Agent writes them";
+
 fn parsed(line: &str) -> Value {
     serde_json::from_str(line).expect("JSON record")
 }
@@ -45,9 +48,9 @@ fn a_hermes_session_becomes_one_reply_with_its_totals() {
     hermes_db(
         &dir.join("state.db"),
         SESSIONS,
-        "INSERT INTO sessions VALUES ('s1', 'cli', 'claude-haiku-5-5', 'SENTINEL_PROMPT', \
-         'SENTINEL_TITLE', 1765000000.5, 100, 20, 300, 40, 7);
-         INSERT INTO sessions VALUES ('s2', 'cli', NULL, NULL, NULL, 1765000100, 1, 2, 0, 0, 0);",
+        "INSERT INTO sessions VALUES ('s2', 'cli', NULL, NULL, NULL, 1765000100, 1, 2, 0, 0, 0);
+         INSERT INTO sessions VALUES ('s1', 'cli', 'claude-haiku-5-5', 'SENTINEL_PROMPT', \
+         'SENTINEL_TITLE', 1765000000.5, 100, 20, 300, 40, 7);",
     );
     let sessions = only_ok(&dir);
     assert_eq!(sessions.len(), 2);
@@ -79,6 +82,7 @@ fn an_empty_store_gives_no_sessions() {
 fn an_unreadable_row_counts_as_a_skipped_line() {
     let dir = temp_dir("malformed");
     let long_model = "m".repeat(MAX_ID_BYTES + 1);
+    let exact_model = "e".repeat(MAX_ID_BYTES);
     hermes_db(&dir.join("state.db"), SESSIONS, "");
     let c = Connection::open(dir.join("state.db")).expect("open");
     for (id, model, at) in [
@@ -86,6 +90,7 @@ fn an_unreadable_row_counts_as_a_skipped_line() {
         (Value::from("s1"), "m", 1.0),
         (Value::Null, "m", 2.0),
         (Value::from("s3"), long_model.as_str(), 3.0),
+        (Value::from("s5"), exact_model.as_str(), 5.0),
     ] {
         c.execute(
             "INSERT INTO sessions (id, model, started_at, input_tokens) VALUES (?1, ?2, ?3, 5)",
@@ -101,12 +106,16 @@ fn an_unreadable_row_counts_as_a_skipped_line() {
     drop(c);
     let sessions = only_ok(&dir);
     // A first row that cannot be read stands alone.
-    assert_eq!(sessions.len(), 2);
+    assert_eq!(sessions.len(), 3);
     assert_eq!(sessions[0], [SKIPPED.to_owned()]);
     assert!(sessions[1][0].ends_with('}'));
     assert_eq!(
         sessions[1][1..],
         [SKIPPED.to_owned(), SKIPPED.to_owned(), SKIPPED.to_owned()]
+    );
+    assert_eq!(
+        parsed(&sessions[2][0])["message"]["model"],
+        exact_model.as_str()
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -141,20 +150,56 @@ fn discovery_finds_nothing_in_an_empty_or_missing_folder() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[test]
-fn reformed_calls_take_cached_input_out_and_a_copied_session_counts_once() {
-    let dir = temp_dir("reformed");
+/// A fresh folder for test `tag` whose `state.db` holds session `shared`.
+fn with_shared(tag: &str) -> PathBuf {
+    let dir = temp_dir(tag);
     hermes_db(
         &dir.join("state.db"),
         SESSIONS,
         "INSERT INTO sessions VALUES ('shared', 'cli', 'm', NULL, NULL, 1, 9, 9, 0, 0, 0);",
     );
+    dir
+}
+
+#[test]
+fn a_session_copied_into_another_hermes_store_counts_once() {
+    let dir = with_shared("copied");
+    // A profile copying `shared`, in 2 rows, after a session of its own.
     std::fs::create_dir_all(dir.join("profiles/work")).expect("profile");
     hermes_db(
         &dir.join("profiles/work/state.db"),
-        SESSIONS,
-        "INSERT INTO sessions VALUES ('w1', 'cli', 'm', NULL, NULL, 2, 1, 1, 0, 0, 0);",
+        "CREATE TABLE sessions (id TEXT, model TEXT, started_at REAL, input_tokens INTEGER)",
+        "INSERT INTO sessions VALUES ('w1', 'm', 2, 1), ('shared', 'm', 3, 9),
+           ('shared', 'm', 4, 9);",
     );
+    std::fs::create_dir_all(dir.join("profiles/alpha")).expect("profile");
+    hermes_db(
+        &dir.join("profiles/alpha/state.db"),
+        SESSIONS,
+        "INSERT INTO sessions VALUES ('p1', 'cli', 'm', NULL, NULL, 2, 1, 1, 0, 0, 0);",
+    );
+    let read = read_root(&dir);
+    let names: Vec<String> = read
+        .iter()
+        .map(|(p, _)| p.strip_prefix(&dir).expect("inside").display().to_string())
+        .collect();
+    assert_eq!(names.len(), 3);
+    assert!(names[1].contains("alpha"), "{names:?}");
+    let ok: Vec<Vec<Vec<String>>> = read.into_iter().map(|(_, r)| r.expect("ok")).collect();
+    assert_eq!(parsed(&ok[0][0][0])["sessionId"], "shared");
+    assert_eq!(parsed(&ok[1][0][0])["sessionId"], "p1");
+    // The profile's copy of `shared`, both rows, is left out.
+    assert_eq!(ok[2].len(), 1);
+    assert_eq!(ok[2][0].len(), 1);
+    assert_eq!(parsed(&ok[2][0][0])["sessionId"], "w1");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn reformed_calls_take_cached_input_out_in_session_order() {
+    let dir = with_shared("reformed");
+    // Calls out of session order, one whose cached input exceeds its prompt, and one in a
+    // session state.db holds too.
     let c = Connection::open(dir.join("sessions.db")).expect("open");
     c.execute_batch(
         "CREATE TABLE sessions (id TEXT PRIMARY KEY, model TEXT, created_at TEXT);
@@ -163,25 +208,27 @@ fn reformed_calls_take_cached_input_out_and_a_copied_session_counts_once() {
            cache_read_tokens INTEGER, cache_write_tokens INTEGER, created_at TEXT);
          INSERT INTO request_usage (session_id, model, prompt_tokens, completion_tokens,
            cache_read_tokens, cache_write_tokens, created_at)
-           VALUES ('r1', 'gpt-5.5', 1200, 300, 800, 400, '2026-12-01T00:00:00Z'),
-                  ('r1', 'gpt-5.5', 2000, 500, 1800, 0, '2026-12-01T00:01:00Z'),
+           VALUES ('r2', 'gpt-5.5', 1200, 300, 800, 400, '2026-12-01T00:00:00Z'),
+                  ('r1', 'gpt-5.5', 5, 1, 10, 0, '2026-12-01T00:00:30Z'),
+                  ('r2', 'gpt-5.5', 2000, 500, 1800, 0, '2026-12-01T00:01:00Z'),
                   ('shared', 'gpt-5.5', 5, 5, 0, 0, '2026-12-01T00:02:00Z');",
     )
     .expect("seed");
     drop(c);
-    let read = read_root(&dir);
-    let names: Vec<String> = read
-        .iter()
-        .map(|(p, _)| p.strip_prefix(&dir).expect("inside").display().to_string())
+    let ok: Vec<Vec<Vec<String>>> = read_root(&dir)
+        .into_iter()
+        .map(|(_, r)| r.expect("ok"))
         .collect();
-    assert_eq!(names.len(), 3);
-    let ok: Vec<Vec<Vec<String>>> = read.into_iter().map(|(_, r)| r.expect("ok")).collect();
-    // state.db first, so its copy of `shared` is the one kept.
     assert_eq!(parsed(&ok[0][0][0])["sessionId"], "shared");
-    assert_eq!(ok[1].len(), 1, "sessions.db keeps r1 only");
-    let calls: Vec<Value> = ok[1][0].iter().map(|l| parsed(l)).collect();
+    let session_of = |s: &Vec<String>| parsed(&s[0])["sessionId"].clone();
+    let ids: Vec<Value> = ok[1].iter().map(session_of).collect();
+    // sessions.db keeps `shared`: it holds only Reformed Agent's calls.
+    assert_eq!(ids, [json!("r1"), json!("r2"), json!("shared")]);
+    assert_eq!(ok[1][0].len(), 1);
+    assert_eq!(parsed(&ok[1][0][0])["message"]["usage"]["input_tokens"], 0);
+    let calls: Vec<Value> = ok[1][1].iter().map(|l| parsed(l)).collect();
     assert_eq!(calls.len(), 2);
-    assert_eq!(calls[0]["uuid"], "r1#1");
+    assert_eq!(calls[0]["uuid"], "r2#1");
     assert_eq!(
         calls[0]["message"]["usage"],
         json!({"input_tokens": 0, "cache_creation_input_tokens": 400,
@@ -189,7 +236,6 @@ fn reformed_calls_take_cached_input_out_and_a_copied_session_counts_once() {
     );
     assert_eq!(calls[1]["message"]["usage"]["input_tokens"], 200);
     assert_eq!(calls[1]["timestamp"], "2026-12-01T00:01:00.000Z");
-    assert_eq!(parsed(&ok[2][0][0])["sessionId"], "w1");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -245,9 +291,14 @@ fn reading_leaves_the_store_and_its_folder_unchanged() {
 
 #[test]
 fn the_reader_holds_no_write_delete_or_network_call() {
+    // The snapshot's code, without its tests, which build databases.
+    let snapshot = include_str!("sqlite_snapshot.rs");
+    let snapshot = &snapshot[..snapshot.find("mod tests {").expect("tests")];
+    assert!(snapshot.contains("Connection::open_in_memory()"));
     for (name, source) in [
         ("hermes.rs", include_str!("hermes.rs")),
         ("openclaw.rs", include_str!("openclaw.rs")),
+        ("sqlite_snapshot.rs", snapshot),
     ] {
         for call in [
             concat!("std::", "net"),
@@ -255,13 +306,17 @@ fn the_reader_holds_no_write_delete_or_network_call() {
             concat!("Udp", "Socket"),
             concat!("fs::", "write"),
             concat!("File::", "create"),
-            concat!("Open", "Options"),
+            concat!(".write(", "true"),
+            concat!(".create(", "true"),
+            concat!(".append(", "true"),
+            concat!(".truncate(", "true"),
             concat!("remove_", "file"),
             concat!("remove_", "dir"),
             concat!("fs::", "rename"),
-            concat!(".exe", "cute"),
+            concat!(".execute", "("),
             concat!("Command::", "new"),
-            concat!("Connection::", "open"),
+            concat!("Connection::", "open("),
+            concat!("open_with", "_flags"),
         ] {
             assert!(!source.contains(call), "{name} holds {call}");
         }
@@ -282,21 +337,37 @@ fn a_damaged_store_is_unreadable_not_a_panic() {
         .expect("seed");
     drop(c);
     let err = read_root(&dir).remove(0).1.expect_err("no usage table");
-    assert!(!err.contains("SENTINEL"), "{err}");
+    assert_eq!(err, UNQUERIED);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
-fn a_row_sqlite_fails_to_read_makes_the_store_unreadable_with_its_reason() {
-    let dir = temp_dir("overflow");
-    // A column computed as each row is read, failing on the row stored.
+fn a_row_sqlite_fails_to_read_makes_the_store_unreadable_without_its_text() {
+    let dir = temp_dir("query-error");
+    // A column computed as each row is read, failing with the row's text in SQLite's
+    // message.
     hermes_db(
         &dir.join("state.db"),
-        "CREATE TABLE sessions (id TEXT, model TEXT, started_at REAL, n)",
-        "INSERT INTO sessions VALUES ('SENTINEL_ID', 'm', 1, -9223372036854775808);
-         ALTER TABLE sessions ADD COLUMN input_tokens GENERATED ALWAYS AS (abs(n));",
+        "CREATE TABLE sessions (id TEXT, model TEXT, started_at REAL, title TEXT)",
+        "INSERT INTO sessions VALUES ('s1', 'm', 1, 'SENTINEL_TITLE');
+         ALTER TABLE sessions ADD COLUMN input_tokens
+           GENERATED ALWAYS AS (json_extract('{}', title));",
     );
-    let err = read_root(&dir).remove(0).1.expect_err("overflow");
-    assert_eq!(err, "integer overflow");
+    let err = read_root(&dir).remove(0).1.expect_err("query error");
+    assert_eq!(err, UNQUERIED);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_value_past_the_length_limit_makes_the_store_unreadable() {
+    let dir = temp_dir("huge");
+    // A column computed as each row is read, far larger than any value read.
+    hermes_db(
+        &dir.join("state.db"),
+        "CREATE TABLE sessions (id TEXT, started_at REAL,
+           model GENERATED ALWAYS AS (zeroblob(100000000)))",
+        "INSERT INTO sessions (id, started_at) VALUES ('s1', 1);",
+    );
+    assert!(read_root(&dir).remove(0).1.is_err());
     let _ = std::fs::remove_dir_all(&dir);
 }

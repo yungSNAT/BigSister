@@ -438,9 +438,9 @@ fn a_folder_without_a_database_reads_as_empty() {
 }
 
 /// A database without OpenCode's `session` or `message` table is one unreadable file,
-/// with SQLite's reason.
+/// with the one reason given for any query error.
 #[test]
-fn a_database_missing_a_table_names_it() {
+fn a_database_missing_a_table_is_unreadable() {
     for (table, schema) in [
         ("session", "CREATE TABLE other (x integer);"),
         (
@@ -462,7 +462,7 @@ fn a_database_missing_a_table_names_it() {
             (&root["files"], &root["unreadable_reasons"]),
             (
                 &json!(1),
-                &json!([{"reason": format!("no such table: {table}"), "count": 1}])
+                &json!([{"reason": "OpenCode's tables cannot be read as OpenCode writes them", "count": 1}])
             ),
             "{root}"
         );

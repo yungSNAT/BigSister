@@ -11,11 +11,13 @@
 //! appended again names the entry it replaced in `supersedesEntryId`; as a copy, it keeps
 //! only its time, so its usage and tool calls count once.
 //!
-//! Only that table is queried, with fixed SQL, and SQLite refuses a read of any other,
-//! among them those holding credentials. The file is copied into memory with ordinary
-//! reads and checked, and the copy is queried, so that no lock is taken and no file
-//! beside it is opened, written or created. A row whose entry is held elsewhere, is
-//! larger than [`MAX_EVENT_BYTES`], is not JSON or repeats an id counts as a skipped line.
+//! Only that table is queried, and only when it is a table, with fixed SQL, and SQLite
+//! refuses a read of any other, among them those holding credentials. The file is copied
+//! into memory with ordinary reads and checked, and the copy is queried, so that no lock
+//! is taken and no file beside it is opened, written or created. A row whose session id
+//! is not UTF-8 text of at most [`MAX_ID_BYTES`] bytes, or whose entry is held elsewhere,
+//! is larger than [`MAX_EVENT_BYTES`], is not JSON or repeats an id, counts as a skipped
+//! line.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -28,13 +30,14 @@ use serde_json::{Value, json};
 #[path = "openclaw_tests.rs"]
 mod tests;
 
-/// The table `bigsister` reads. SQLite refuses a read of any other.
-const TABLES: [&str; 1] = ["transcript_events"];
+/// The tables `bigsister` reads. SQLite refuses a read of any other.
+const TABLES: [&str; 2] = ["sqlite_master", "transcript_events"];
 
 /// Maximum byte length of a session id kept.
 const MAX_ID_BYTES: usize = 256;
 
-/// The largest entry OpenClaw stores (its schema's own bound), compressed or not.
+/// The largest entry read, compressed or not: OpenClaw's schema bounds a compressed
+/// entry, and its decompressed size, to this; a plain entry it does not bound.
 const MAX_EVENT_BYTES: usize = 4 * 1024 * 1024;
 
 /// The line standing for a row that cannot be read: it does not end in `}`, so the scan
@@ -66,17 +69,22 @@ pub fn read_root(root: &Path) -> Vec<crate::sqlite_snapshot::Store> {
 ///
 /// # Errors
 /// When the database cannot be read, changed whilst it was copied, has a write-ahead log
-/// or a journal holding records, fails SQLite's quick check, or lacks the table or
-/// columns used. The reason holds no table content.
+/// or a journal holding records, fails SQLite's quick check, or cannot be queried, as
+/// when it lacks the table or columns used. The reason holds no table content: a query
+/// error is named only as such, since SQLite's message can quote a row's value.
 fn read(db: &Path) -> Result<Vec<Vec<String>>, String> {
-    let conn = crate::sqlite_snapshot::open_snapshot(db, &TABLES, "OpenClaw", None)?;
-    sessions(&conn).map_err(|e| match e {
-        rusqlite::Error::SqliteFailure(_, Some(message)) => message,
-        _ => "OpenClaw's tables cannot be read as OpenClaw writes them".to_owned(),
-    })
+    let conn = crate::sqlite_snapshot::open_snapshot_limited(db, &TABLES, "OpenClaw")?;
+    sessions(&conn)
+        .map_err(|_| "OpenClaw's tables cannot be read as OpenClaw writes them".to_owned())
 }
 
 fn sessions(conn: &Connection) -> rusqlite::Result<Vec<Vec<String>>> {
+    // A view can build any number of rows from no table at all.
+    conn.query_row(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'transcript_events'",
+        [],
+        |_| Ok(()),
+    )?;
     let mut stmt = conn.prepare(
         "SELECT session_id, event_json, event_zstd FROM transcript_events \
          ORDER BY session_id, seq",
@@ -86,10 +94,16 @@ fn sessions(conn: &Connection) -> rusqlite::Result<Vec<Vec<String>>> {
     let mut current: Option<String> = None;
     let mut tree = crate::pi::Tree::default();
     while let Some(row) = rows.next()? {
-        // An id is a key, not content, but a long one is not kept.
         let session = match row.get_ref(0)? {
-            ValueRef::Text(t) if t.len() <= MAX_ID_BYTES => String::from_utf8_lossy(t).into_owned(),
-            _ => String::new(),
+            ValueRef::Text(t) if t.len() <= MAX_ID_BYTES => std::str::from_utf8(t).ok(),
+            _ => None,
+        };
+        let Some(session) = session.map(str::to_owned) else {
+            match out.last_mut() {
+                Some(s) => s.push(SKIPPED.to_owned()),
+                None => out.push(vec![SKIPPED.to_owned()]),
+            }
+            continue;
         };
         if current.as_ref() != Some(&session) {
             current = Some(session.clone());
