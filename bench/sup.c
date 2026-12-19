@@ -15,7 +15,7 @@ int main(int argc, char **argv) {
     if (argc < 5) return 2;
     uid_t uid = (uid_t)atoi(argv[1]);
     gid_t gid = (gid_t)atoi(argv[2]);
-    int out = open(argv[3], O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    int out = open(argv[3], O_WRONLY | O_CREAT | O_TRUNC, 0600);
     if (out < 0) return 2;
     struct timespec a, b;
     clock_gettime(CLOCK_MONOTONIC, &a);
