@@ -31,20 +31,19 @@ pub(super) fn cache_rates(
     from_file: bool,
 ) -> (f64, f64, Option<f64>) {
     let id = model.rsplit('/').next().unwrap_or_default();
-    let claude = id.starts_with("claude-")
-        || id.starts_with("anthropic.claude-")
-        || id.split_once('.').is_some_and(|(region, name)| {
-            matches!(region, "us" | "eu" | "apac" | "global")
-                && name.starts_with("anthropic.claude-")
-        });
-    if claude {
-        return (usage.multiplier, read_multiplier(model), price);
+    let id = match id.split_once('.') {
+        Some(("us" | "eu" | "apac" | "global", name)) => name.strip_prefix("anthropic."),
+        _ => id.strip_prefix("anthropic."),
+    }
+    .unwrap_or(id);
+    if id.starts_with("claude-") {
+        return (usage.multiplier, read_multiplier(id), price);
     }
     let cached = usage.write > 0 || usage.read > 0;
     (1.0, 1.0, price.filter(|_| !cached || from_file))
 }
 
-/// Cache reads as a multiple of the uncached input price, by the exact model id, from
+/// Cache reads as a multiple of the uncached input price, by the unprefixed model id, from
 /// <https://platform.claude.com/docs/en/about-claude/pricing> as read on 1 December 2026.
 fn read_multiplier(model: &str) -> f64 {
     match model {

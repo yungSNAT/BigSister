@@ -359,6 +359,22 @@ fn cost_of(prices: Prices, model: &str, cache: [u64; 2], rate: Option<f64>) -> (
 }
 
 #[test]
+fn provider_prefixes_preserve_claude_cache_read_discounts() {
+    for (model, expected) in [
+        ("anthropic/claude-fable-5-2", 2.05),
+        ("anthropic.claude-mythos-5-1", 2.05),
+        ("us.anthropic.claude-sonnet-5-5", 2.1),
+        ("eu.anthropic.claude-opus-5-5", 2.1),
+        ("apac.anthropic.claude-fable-5-1", 2.05),
+        ("global.anthropic.claude-mythos-5-2", 2.05),
+    ] {
+        let (usd, unpriced) = cost_of(Prices::bundled(), model, [0, 1_000_000], None);
+        assert_eq!(unpriced, 0, "{model}");
+        assert!((usd - expected).abs() < 1e-9, "{model}: {usd}");
+    }
+}
+
+#[test]
 fn another_model_s_cache_use_is_priced_only_at_a_price_the_user_gives() {
     const GEMINI: &str = "gemini-3.1-pro-preview";
     let price_file = || {
