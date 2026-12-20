@@ -248,6 +248,11 @@ fn store_files_finds_databases_logs_and_json_down_to_the_depth_limit() {
     ];
     assert_eq!(names, want.map(Path::new), "{found:?}");
     let _ = fs::remove_dir_all(&root);
+    let gone = watched_files(Agent::OpenClaw, &root);
+    assert!(
+        gone.is_empty(),
+        "a removed store folder holds nothing to watch"
+    );
 }
 
 #[test]

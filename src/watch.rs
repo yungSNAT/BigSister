@@ -168,14 +168,11 @@ fn store_files(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
         return;
     };
     for entry in entries.flatten() {
-        let Ok(kind) = entry.file_type() else {
-            continue;
-        };
         let path = entry.path();
-        if kind.is_dir() && depth < STORE_DEPTH {
-            store_files(&path, depth + 1, out);
-        } else if kind.is_file() && is_store_file(&path) {
-            out.push(path);
+        match entry.file_type() {
+            Ok(kind) if kind.is_dir() && depth < STORE_DEPTH => store_files(&path, depth + 1, out),
+            Ok(kind) if kind.is_file() && is_store_file(&path) => out.push(path),
+            _ => {}
         }
     }
 }
