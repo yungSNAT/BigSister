@@ -73,6 +73,41 @@ fn both(steps: &[(&str, &str)]) -> (serde_json::Value, serde_json::Value) {
 }
 
 #[test]
+fn a_late_result_cannot_override_a_rerun() {
+    for (first, last, count) in [(0, 101, 1), (101, 0, 0)] {
+        let [a, old] = run("a", "cargo test", first, TS_ERROR);
+        let [b, new] = run("b", "cargo test", last, TS_ERROR);
+        let d = codex(&in_window(&[a, b, new, old]));
+        assert_eq!(summary(&d, UNMENTIONED), count);
+    }
+}
+
+#[test]
+fn a_rerun_in_the_same_cell_leaves_only_its_last_failure() {
+    let cell = exec("r", &commands(&["cargo test", "cargo test"]));
+    let failed = (101, json!("error[E0308]: mismatched types"));
+    let passed = (0, json!("test result: ok"));
+    for (results, count) in [([failed.clone(), passed.clone()], 0), ([passed, failed], 1)] {
+        let d = codex(&in_window(&[cell.clone(), output("r", &results)]));
+        assert_eq!(summary(&d, UNMENTIONED), json!(count));
+        assert_eq!(d.gate_findings(), Some(count));
+    }
+}
+
+#[test]
+fn a_failed_pipe_counts_once_and_a_failed_chain_is_not_a_search() {
+    for cmd in [
+        "cargo test | tail",
+        "cargo test && grep OK out",
+        "cargo test || true",
+    ] {
+        let d = codex(&in_window(&run("a", cmd, 1, "error: build failed")));
+        assert_eq!(summary(&d, UNMENTIONED), json!(1), "{cmd}");
+        assert_eq!(d.gate_findings(), Some(1), "{cmd}");
+    }
+}
+
+#[test]
 fn a_codex_failure_neither_rerun_nor_mentioned_is_counted_as_claudes_is() {
     let claimed = [
         ("npm run build", TS_ERROR),

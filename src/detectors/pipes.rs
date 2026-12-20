@@ -86,8 +86,9 @@ pub struct Pipes {
     /// been read, with what to judge in each command's result.
     codex: CodexCalls<Watch>,
     /// Every Codex call in the window whose output has not been read, with each
-    /// command's text and whether it already counts as a problem run.
-    codex_ran: CodexCalls<(String, bool)>,
+    /// command's text and whether it already counts as a problem run. A rerun
+    /// retires the previous entry without changing its position.
+    codex_ran: CodexCalls<Option<(String, bool)>>,
     /// Commands of this Claude or Codex session that failed with an error line, not yet run again
     /// or followed by a reply that mentions a failure, with whether already counted as a problem run.
     failed: HashMap<String, bool>,
@@ -382,11 +383,21 @@ impl Pipes {
         otherwise
     }
 
+    /// An older call can return after a rerun. Ignore its result for failure tracking.
+    fn rerun(&mut self, cmd: &str) {
+        self.failed.remove(cmd);
+        for pending in self.codex_ran.pending_mut() {
+            if pending.as_ref().is_some_and(|(old, _)| old == cmd) {
+                *pending = None;
+            }
+        }
+    }
+
     /// Reads a Codex call's commands, the results of its commands, or a reply.
     fn codex(&mut self, s: &Session, r: &Record<'_>) {
         if let Some(call) = codex_call(r) {
             for c in call.commands() {
-                self.failed.remove(c.trim());
+                self.rerun(c.trim());
             }
             let watches: Vec<Watch> = if r.in_window {
                 call.commands().map(|c| self.command(s.agent, c)).collect()
@@ -396,7 +407,7 @@ impl Pipes {
             let ran = r.in_window.then(|| {
                 call.commands()
                     .zip(&watches)
-                    .map(|(c, w)| (c.trim().to_owned(), *w != Watch::Nothing))
+                    .map(|(c, w)| Some((c.trim().to_owned(), *w != Watch::Nothing)))
                     .collect()
             });
             let runs = watches
@@ -415,7 +426,12 @@ impl Pipes {
             for (watch, res) in self.codex.pair(&out) {
                 self.judge(s.agent, watch, &res.output, res.exit_code == 0);
             }
-            for ((cmd, counted), res) in self.codex_ran.pair(&out) {
+            for (run, res) in self.codex_ran.pair(&out) {
+                let Some((cmd, counted)) = run else {
+                    continue;
+                };
+                // A later command in this cell may have rerun an earlier one.
+                self.failed.remove(&cmd);
                 if res.exit_code != 0 {
                     self.note_failure(cmd, res.exit_code == 1, &res.output, counted);
                 }

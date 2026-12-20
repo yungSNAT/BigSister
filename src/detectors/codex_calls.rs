@@ -165,6 +165,14 @@ impl<T> CodexCalls<T> {
         }
     }
 
+    /// Per-command data still waiting for a result, in call order.
+    pub(super) fn pending_mut(&mut self) -> impl Iterator<Item = &mut T> {
+        self.open
+            .iter_mut()
+            .filter_map(|o| o.runs.as_mut())
+            .flat_map(|(runs, _)| runs)
+    }
+
     /// True for lines that may hold an open call's output or a command's item.
     #[must_use]
     pub fn wants(&self, line: &str) -> bool {
