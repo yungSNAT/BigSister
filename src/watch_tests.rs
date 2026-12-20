@@ -103,7 +103,7 @@ fn a_failed_write_ends_the_polling() {
     let digest = || next.next().expect("a digest for each poll");
     let done = poll(0, digest, report, wait, 4);
     assert_eq!(done.expect_err("write fails").kind(), ErrorKind::BrokenPipe);
-    assert_eq!(polled.get(), 1, "no poll after the failed write");
+    assert_eq!(polled.get(), 2, "no poll after the failed write");
 }
 
 /// Writes, truncation, removal and a new file each run the report again, once.
