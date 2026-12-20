@@ -12,7 +12,9 @@ mod tests;
 use feed::{Earlier, Window, scan_file};
 pub(crate) use files::{Lines, MAX_LINE, read_error};
 use files::{antigravity_logs, cline_logs, first_time, first_time_in, list_files, one_line};
-use pipeline::{scan_copilot_app, scan_copilot_vscode, scan_files, scan_opencode};
+use pipeline::{
+    scan_copilot_app, scan_copilot_vscode, scan_files, scan_opencode, scan_sqlite_stores,
+};
 pub use prune::SlimRecord;
 pub(crate) use prune::bits as claude_bits;
 pub(crate) use prune::{CompactId, OptLabel, OptU64, SlimAssistant, SlimCacheCreation, SlimUsage};
@@ -46,6 +48,8 @@ pub enum Agent {
     CopilotCli,
     CopilotVscode,
     CopilotApp,
+    Hermes,
+    OpenClaw,
     /// GenAI spans in OTLP/JSON trace files ([`crate::otlp`]).
     Otlp,
 }
@@ -67,6 +71,8 @@ impl Agent {
             Agent::CopilotCli => "copilot-cli",
             Agent::CopilotVscode => "copilot-vscode",
             Agent::CopilotApp => "copilot-app",
+            Agent::Hermes => "hermes",
+            Agent::OpenClaw => "openclaw",
             Agent::Otlp => "otlp",
         }
     }
@@ -95,6 +101,8 @@ impl Agent {
                 | Agent::CopilotCli
                 | Agent::CopilotVscode
                 | Agent::CopilotApp
+                | Agent::Hermes
+                | Agent::OpenClaw
                 | Agent::Otlp
         )
     }
@@ -358,23 +366,21 @@ fn scan_roots(
         match *agent {
             Agent::OpenCode => {
                 scan_opencode(root, &window, dets, &active, &mut st, &mut earlier);
-                out.push(st);
-                continue;
             }
             Agent::CopilotVscode => {
                 scan_copilot_vscode(root, &window, dets, &active, &mut st, &mut earlier);
-                out.push(st);
-                continue;
             }
             Agent::CopilotApp => {
                 scan_copilot_app(root, &window, dets, &active, &mut st, &mut earlier);
-                out.push(st);
-                continue;
             }
-            _ => {}
+            Agent::Hermes | Agent::OpenClaw => {
+                scan_sqlite_stores(*agent, root, &window, dets, &active, &mut st, &mut earlier);
+            }
+            _ => {
+                let files = prepare_root_files(*agent, root, cutoff, &window, &mut st);
+                scan_files(files, &window, dets, &active, &mut st, &mut earlier);
+            }
         }
-        let files = prepare_root_files(*agent, root, cutoff, &window, &mut st);
-        scan_files(files, &window, dets, &active, &mut st, &mut earlier);
         out.push(st);
     }
     out

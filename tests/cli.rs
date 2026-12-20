@@ -2669,7 +2669,7 @@ fn skill_names_every_agent_folder_option_and_gate() {
 fn usage_errors_exit_two() {
     assert_eq!(run(&[]).0, 2);
     assert_eq!(run(&["polls", "--no-such-flag"]).0, 2);
-    assert_eq!(run(&["polls", "--agent", "hermes"]).0, 2);
+    assert_eq!(run(&["polls", "--agent", "no-such-agent"]).0, 2);
 }
 
 #[test]
