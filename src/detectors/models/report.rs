@@ -16,7 +16,7 @@ pub(super) fn notes(opts: &Opts, has_otlp_dropped: bool) -> Vec<String> {
     let price = input_price(opts);
     let mut notes = vec![
         format!("Each reply counts once (the first record of its message.id); synthetic replies are left out, and a reply none of whose records reads whole (a message with an id, a model and a usage whose input_tokens, output_tokens, cache_creation_input_tokens, cache_read_input_tokens and, when it has a cache_creation split, ephemeral_5m_input_tokens and ephemeral_1h_input_tokens are integers from 0 to 2^40; a session id; and effort and agent type as text when recorded) counts as skipped (replies skipped) and adds to no total, so with any skipped the totals are a floor. Effort is the reasoning effort the reply records and agent type the subagent type Claude Code records (attributionAgent); {NONE} marks a reply that records neither."),
-        format!("Input usd est is an input-side estimate, not spend: uncached input at the input price, cache writes at 1.25 times it (5-minute) or 2 times (1-hour), as the reply records (1.25 times for replies without split, which record none), and cache reads at the model's cache read price, 0.025, 0.05 or 0.1 times the input price as Anthropic's pricing page gave on 1 December 2026, where the input price is {price}. Output tokens are counted but not priced, as bigsister reads input prices only; output costs several times as much as input per token. Input usd share is each row's part of all rows' input usd est, rounded to 2 places, so shares need not sum to 1. Unpriced replies are those of a model without a price, or of one priced by prompt size whose prompt size is not recorded; dollars and shares leave them out, and replies unpriced and unpriced input tokens (their input, cache write and cache read tokens) count them whatever --limit cuts. An illustration, not a bill."),
+        format!("Input usd est is an input-side estimate, not spend: uncached input at the input price, cache writes at 1.25 times it (5-minute) or 2 times (1-hour), as the reply records (1.25 times for replies without split, which record none), and cache reads at the model's cache read price, 0.025, 0.05 or 0.1 times the input price as Anthropic's pricing page gave on 1 December 2026, where the input price is {price}. Those multiples are Claude's: another model's cache writes and reads count at its input price, and its replies with either are unpriced unless --prices or --usd-per-mtok gives the price. Output tokens are counted but not priced, as bigsister reads input prices only; output costs several times as much as input per token. Input usd share is each row's part of all rows' input usd est, rounded to 2 places, so shares need not sum to 1. Unpriced replies are those of a model without a price, or of one priced by prompt size whose prompt size is not recorded; dollars and shares leave them out, and replies unpriced and unpriced input tokens (their input, cache write and cache read tokens) count them whatever --limit cuts. An illustration, not a bill."),
         "Each model is ranked at its base input price (its price for the shortest prompt, so a model priced by prompt size ranks the same whatever the prompt), from the bundled prices or the price file's with --prices, whatever --usd-per-mtok gives: a subagent session is on its parent's top model when the cheapest model of its replies in the window costs at least the dearest of its parent session's, so the same model on both sides is on top, and below when cheaper. It is indeterminate when the parent session (the main session whose id its records carry) was not read or had no reply in the window, or it or the subagent had a reply in the window skipped or on a model without a price (a skipped one without a session id, or whose blocks name different sessions, counts against every session its file's records in the window name, and against none, counting only in replies skipped, when no record names one), as such a reply's model may be dearer or cheaper. On top input usd est sums those sessions' input usd est.".to_owned(),
     ];
     if opts.by_branch {
@@ -72,13 +72,21 @@ impl Models {
         price: Option<f64>,
     ) {
         let u = &reply.usage;
+        // Only Claude models have cache prices here. Another model's cache writes and
+        // reads count at its input price, and only at a price the user gave.
+        let claude = reply.model.contains("claude");
+        let (write_mult, read_mult) = if claude {
+            (u.multiplier, read_multiplier(reply.model))
+        } else {
+            (1.0, 1.0)
+        };
+        let cached = u.write > 0 || u.read > 0;
+        let price = price.filter(|_| claude || !cached || self.prices.basis() == "prices_file");
         #[expect(
             clippy::cast_precision_loss,
             reason = "token counts stay far below 2^52"
         )]
-        let weighted = reply.input as f64
-            + u.write as f64 * u.multiplier
-            + u.read as f64 * read_multiplier(reply.model);
+        let weighted = reply.input as f64 + u.write as f64 * write_mult + u.read as f64 * read_mult;
         let scope = s.scope();
         let model = printed_str(reply.model);
         let effort = reply.effort.map_or(NONE, printed_str);
