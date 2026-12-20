@@ -1,3 +1,19 @@
+# v0.8.0
+
+BigSister v0.8.0 adds the `live` and `stranded` subcommands, Hermes Agent and OpenClaw session adapters, and cache rebuild reasons with prior cache-read baselines.
+
+## New since v0.7.0
+
+- Live sessions and stranded work (`#210`): `bigsister live` reports active and recent Claude Code, Codex and Antigravity sessions from transcript tails without printing message text, tool inputs, tool outputs or conversation titles. `bigsister stranded --root DIR` finds dirty or unpushed Git work trees that no live session is working in. Session folders and work-tree paths print only with `--paths`, Git branch names only with `--by-branch`, and `--fail-on stranded=N` gates a run.
+- Hermes Agent and OpenClaw adapters (`#213`): read Hermes Agent and Reformed Agent token use with `--agent hermes` (`--hermes-root`) and OpenClaw token use and tool calls with `--agent openclaw` (`--openclaw-root`) from their SQLite session stores. Both use the existing read-only snapshot with a table allowlist, and any query error gives one fixed reason, so a row's value is not quoted. The OpenCode, Copilot App, Hermes Agent and OpenClaw readers now share that behaviour.
+- Cache rebuild reasons (`#209`): classify each cache rebuild as a model change, a system, prompt or tools change, a mid-history edit or rewind, a 5-minute or longer TTL expiry, or unknown, without naming a cause that timing and recorded fields cannot prove. Track the median prior cache-read baseline per session and per window, reset on compaction, and flag rebuilds that are abnormal against it. Pruned Claude Code scans report the same as unpruned scans.
+
+## Fixes and maintenance since v0.7.0
+
+- Benchmark kit (`#214`): create the supervisor's captured output file with mode `0600`, so only its owner can read it.
+- Tests and dependencies (`#201`, `#202`): check recovered OpenCode usage against complete and interrupted calls, refresh the Rust dependencies and fuzz lockfile, and update the benchmark runner to `0.9.29`.
+- CI and docs (`#200`, `#203`, `#204`, `#205`, `#208`, `#211`, `#212`): pin and verify CI tooling, limit automated reviews to ready pull requests, add `CONTRIBUTING.md` and the OpenSSF Best Practices badge, use the Scorecard badge mirror and lead the README Use section with `bigsister all --sample`.
+
 # v0.7.0
 
 BigSister v0.7.0 adds the `contested` concurrent-write detector, upgrades `rusqlite` to `0.44.0`, ports offline pricing drift checks to Rust and adds a fail-closed docs-only CI gate.

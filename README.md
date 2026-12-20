@@ -11,6 +11,7 @@
 
 [![CI](https://github.com/yungSNAT/BigSister/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/yungSNAT/BigSister/actions/workflows/ci.yml?query=branch%3Amain) [![Codecov](https://codecov.io/gh/yungSNAT/BigSister/branch/main/graph/badge.svg)](https://app.codecov.io/gh/yungSNAT/BigSister/tree/main) [![Mutation score (CLI options)](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2FyungSNAT%2FBigSister%2Fmain%2F.github%2Fmutation-score%2Fbadge.json)](.github/mutation-score/report.md) [![SonarCloud](https://sonarcloud.io/api/project_badges/measure?project=yungSNAT_ShaphansAudit&metric=alert_status)](https://sonarcloud.io/summary/new_code?id=yungSNAT_ShaphansAudit) [![Codacy code quality](https://app.codacy.com/project/badge/Grade/0f24d7a2329f44358af9054ddf93fc4d)](https://app.codacy.com/gh/yungSNAT/BigSister/dashboard) [![CodeQL](https://github.com/yungSNAT/BigSister/actions/workflows/codeql.yml/badge.svg?branch=main)](https://github.com/yungSNAT/BigSister/actions/workflows/codeql.yml?query=branch%3Amain) [![OSV-Scanner](https://github.com/yungSNAT/BigSister/actions/workflows/osv-scanner.yml/badge.svg?branch=main)](https://github.com/yungSNAT/BigSister/actions/workflows/osv-scanner.yml?query=branch%3Amain)<br>
 [![OpenSSF Scorecard](https://raw.githubusercontent.com/ryanduguid/.github/badges/yungSNAT/BigSister.svg)](https://scorecard.dev/viewer/?uri=github.com/yungSNAT/BigSister) [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/18336/badge)](https://www.bestpractices.dev/projects/18336) [![dependency status](https://deps.rs/repo/github/yungSNAT/BigSister/status.svg)](https://deps.rs/repo/github/yungSNAT/BigSister) [![SLSA build provenance](.github/assets/badges/slsa.svg)](https://github.com/yungSNAT/BigSister/attestations) [![VirusTotal](.github/assets/badges/virustotal.svg)](https://github.com/yungSNAT/BigSister/releases/latest) [![Latest release](https://img.shields.io/github/v/release/yungSNAT/BigSister?style=flat&label=release&labelColor=000000&color=66023C)](https://github.com/yungSNAT/BigSister/releases/latest) [![licence: Apache-2.0](.github/assets/badges/licence.svg)](#licence)
+[![Listed on Rustyard](https://rustyard.store/badge.svg)](https://rustyard.store/apps/bigsister/)
 
 [Install](#install) · [Use](#use) · [Privacy](#privacy) · [Limits](#limits) · [Development](#development) · [Credits](#credits) · [Licence](#licence)
 
@@ -20,11 +21,15 @@ BigSister is a free command-line tool for finding repeated work and token costs 
 
 It reads the transcripts that Claude Code, Codex, [pi](https://github.com/earendil-works/pi), [OpenCode](https://github.com/anomalyco/opencode), [Gemini CLI](https://github.com/google-gemini/gemini-cli), [Qwen Code](https://github.com/QwenLM/qwen-code), Antigravity (desktop and CLI), [Cline](https://github.com/cline/cline), Cursor and GitHub Copilot save on your machine. The [report guide](#use) lists which sources support each measure, from context loaded before the first reply to slow hooks. For any other agent that records OpenTelemetry GenAI spans, it reads the OTLP/JSON trace files in a folder you name (`--otlp-root`) for cost by model and tool errors.
 
+It also reads the token use that [Hermes Agent](https://github.com/NousResearch/hermes-agent), its Rust rewrite [Reformed Agent](https://github.com/yungSNAT/reformed-agent) and [OpenClaw](https://github.com/openclaw/openclaw) keep in their SQLite session stores (`--agent hermes`, `--agent openclaw`), for cost by model; OpenClaw's sessions also count in `tools` and `contested`. Each store is read from a copy in memory, so quit the agent or its gateway first: a store whose write-ahead log holds records is reported as unreadable.
+
+Hermes Agent keeps one set of totals for each session, counted at the time the session started: a session started before `--since` is left out whole, and one started after it counts whole. BigSister assumes that a child session, which Hermes Agent starts when it compresses a session's context, holds only its own usage, not its parent's. A session found in several Hermes Agent stores counts once; one also in a Reformed Agent `sessions.db` counts there too, since that file holds only the calls Reformed Agent made.
+
 It prints names, paths, counts, sizes and times, as listed under [Privacy](#privacy). It never prints message text, tool inputs or tool outputs, and it makes no network call unless you pass `--prices-update`.
 
 ## Install
 
-[BigSister v0.7.0](https://github.com/yungSNAT/BigSister/releases/tag/v0.7.0) ships 6 prebuilt executables for Linux (`x86_64` and `aarch64`, statically linked with musl), macOS (`x86_64` and `aarch64`) and Windows (`x86_64` and `aarch64`), with a `SHA256SUMS` file, SPDX SBOMs and signed build provenance.
+[BigSister v0.8.0](https://github.com/yungSNAT/BigSister/releases/tag/v0.8.0) ships 6 prebuilt executables for Linux (`x86_64` and `aarch64`, statically linked with musl), macOS (`x86_64` and `aarch64`) and Windows (`x86_64` and `aarch64`), with a `SHA256SUMS` file, SPDX SBOMs and signed build provenance.
 
 BigSister was called ShaphansAudit at v0.1.0 (executable `shaphan`, repository `yungSNAT/ShaphansAudit`); [RELEASE_NOTES.md](RELEASE_NOTES.md) lists what changed in v0.2.0 for an existing v0.1.0 install.
 
@@ -32,21 +37,21 @@ With the [GitHub CLI](https://cli.github.com/) installed, the installer from [re
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/ryanduguid/release-policy/ffbeffd5ff595b9b2fcaa885395ffb21108aaa2b/scripts/install.sh |
-  sh -s -- --modify-path yungSNAT/BigSister v0.7.0
+  sh -s -- --modify-path yungSNAT/BigSister v0.8.0
 ```
 
 On Windows, in PowerShell:
 
 ```powershell
 $url = 'https://raw.githubusercontent.com/ryanduguid/release-policy/ffbeffd5ff595b9b2fcaa885395ffb21108aaa2b/scripts/install.ps1'
-& ([scriptblock]::Create((Invoke-RestMethod $url))) yungSNAT/BigSister v0.7.0 -ModifyPath
+& ([scriptblock]::Create((Invoke-RestMethod $url))) yungSNAT/BigSister v0.8.0 -ModifyPath
 ```
 
-Without the GitHub CLI, check the checksum yourself. The commands below download v0.7.0 for Linux x86_64, stop if the checksum differs and install to `~/.local/bin`. Include that directory in your `PATH`. For other targets, replace `x86_64-unknown-linux-musl` with `aarch64-unknown-linux-musl`, `x86_64-apple-darwin` or `aarch64-apple-darwin`. On macOS use `shasum -a 256 --check`.
+Without the GitHub CLI, check the checksum yourself. The commands below download v0.8.0 for Linux x86_64, stop if the checksum differs and install to `~/.local/bin`. Include that directory in your `PATH`. For other targets, replace `x86_64-unknown-linux-musl` with `aarch64-unknown-linux-musl`, `x86_64-apple-darwin` or `aarch64-apple-darwin`. On macOS use `shasum -a 256 --check`.
 
 ```bash
-base=https://github.com/yungSNAT/BigSister/releases/download/v0.7.0
-asset=bigsister-0.7.0-x86_64-unknown-linux-musl.tar.gz
+base=https://github.com/yungSNAT/BigSister/releases/download/v0.8.0
+asset=bigsister-0.8.0-x86_64-unknown-linux-musl.tar.gz
 curl -fsSLO "$base/$asset" && curl -fsSLO "$base/SHA256SUMS" &&
   awk -v f="$asset" '$2 == f' SHA256SUMS | sha256sum --check &&
   mkdir -p ~/.local/bin && tar -xzf "$asset" -C ~/.local/bin bigsister &&
@@ -56,8 +61,8 @@ curl -fsSLO "$base/$asset" && curl -fsSLO "$base/SHA256SUMS" &&
 On Windows, in PowerShell (swap `x86_64-pc-windows-msvc` for `aarch64-pc-windows-msvc` on arm64):
 
 ```powershell
-$base = 'https://github.com/yungSNAT/BigSister/releases/download/v0.7.0'
-$asset = 'bigsister-0.7.0-x86_64-pc-windows-msvc.zip'
+$base = 'https://github.com/yungSNAT/BigSister/releases/download/v0.8.0'
+$asset = 'bigsister-0.8.0-x86_64-pc-windows-msvc.zip'
 Invoke-WebRequest "$base/$asset" -OutFile $asset
 Invoke-WebRequest "$base/SHA256SUMS" -OutFile SHA256SUMS
 $sum = (Select-String -Path SHA256SUMS -SimpleMatch $asset).Line.Split(' ')[0]
@@ -66,7 +71,7 @@ Expand-Archive $asset "$env:LOCALAPPDATA\Programs\bigsister" -Force
 & "$env:LOCALAPPDATA\Programs\bigsister\bigsister.exe" --version
 ```
 
-A matching checksum verifies the download's integrity. To check who built it, run `gh attestation verify <file> --repo yungSNAT/BigSister --signer-workflow ryanduguid/release-policy/.github/workflows/release-binary.yml --source-ref refs/tags/v0.7.0` with the [GitHub CLI](https://cli.github.com/) (for v0.1.0, use `--repo yungSNAT/ShaphansAudit --source-ref refs/tags/v0.1.0`); [Verify a release](https://github.com/ryanduguid/release-policy/blob/main/docs/verify-a-release.md) explains what it proves.
+A matching checksum verifies the download's integrity. To check who built it, run `gh attestation verify <file> --repo yungSNAT/BigSister --signer-workflow ryanduguid/release-policy/.github/workflows/release-binary.yml --source-ref refs/tags/v0.8.0` with the [GitHub CLI](https://cli.github.com/) (for v0.1.0, use `--repo yungSNAT/ShaphansAudit --source-ref refs/tags/v0.1.0`); [Verify a release](https://github.com/ryanduguid/release-policy/blob/main/docs/verify-a-release.md) explains what it proves.
 
 ### From source
 
@@ -92,7 +97,7 @@ Start with the synthetic sample built into `bigsister` (it reads none of your fo
 bigsister all --sample
 ```
 
-In v0.7.0, the opening `ranked` section leads with `polls` (`output of commands run again with no edit since`) at 1,010 estimated waste tokens (10 of them unpriced; an illustrative US$0.01 at bundled prices), followed by `rereads` after a compaction and unused tool `schemas`. The sample holds synthetic Claude Code, Codex and pi sessions, with a Claude Code request log, and every section finds something in it. `--json`, `--csv`, `--markdown`, `--html`, `--limit`, `--agent` and the price options work with it; `--since` and the folder options do not, as the sample has its own window, from 2026-11-01. Hook and verb labels still name only programs found on your machine.
+In v0.8.0, the opening `ranked` section leads with `polls` (`output of commands run again with no edit since`) at 1,010 estimated waste tokens (10 of them unpriced; an illustrative US$0.01 at bundled prices), followed by `rereads` after a compaction and unused tool `schemas`. The sample holds synthetic Claude Code, Codex and pi sessions, with a Claude Code request log, and every section finds something in it. `--json`, `--csv`, `--markdown`, `--html`, `--limit`, `--agent` and the price options work with it; `--since` and the folder options do not, as the sample has its own window, from 2026-11-01. Hook and verb labels still name only programs found on your machine.
 
 To scan your local transcripts, run:
 
@@ -163,12 +168,12 @@ bigsister context --sample
 | `pipes` | Claude, Codex, pi, OpenCode, Gemini, Qwen, Antigravity (desktop and CLI), Cline | Known test, build and lint runners (see [DESIGN](docs/DESIGN.md)) piped into `tail`, `head` or another filter such as `grep` without `pipefail` or `PIPESTATUS`, and how many printed a failure whilst the call reported success; commands ending `\|\| true` or similar (clean-ups and searches aside) and how many still printed an error; and, in Claude Code sessions only, failed commands showing an error line that the session neither ran again exactly nor mentioned; in total and by agent |
 | `polls` | Claude, Codex, pi, OpenCode, Gemini, Qwen, Antigravity (desktop and CLI), Cline | Commands repeated within a session, exactly but for `sleep` and `timeout` durations, split into polls (no file edit since the last run) and reruns after an edit, the polls of a command whose previous run's result was an error, the characters polls returned, each verb class's total command result characters and identical commands re-run within 2 turns of a truncated or stashed output |
 | `rereads` | Claude, Codex, pi, OpenCode, Qwen | Files read again after a context compaction that had been read before it, and the characters those re-reads returned; files read again with no change seen (the same path and range, with no edit, writing shell command or other tool call that may write between; changes by the user or a background process are not seen); also compactions by recorded trigger (auto or manual) and compaction health: post/pre retention ratio (flagging > 95% drops), thrashing (< 10% saved across 2+ consecutive passes) and post-compaction file-churn/revert loops |
-| `tools` | Claude, pi, OpenCode, Gemini, Qwen, Antigravity (desktop and CLI), Cline, Cursor, GitHub Copilot, OTLP | Per tool: calls, the characters their results returned, errors, and image and document blocks; also runs of 3 or more errors in a row (cascades) and calls repeated with the same input after erring twice (retry churn) |
+| `tools` | Claude, pi, OpenCode, Gemini, Qwen, Antigravity (desktop and CLI), Cline, Cursor, GitHub Copilot, OpenClaw, OTLP | Per tool: calls, the characters their results returned, errors, and image and document blocks; also runs of 3 or more errors in a row (cascades) and calls repeated with the same input after erring twice (retry churn) |
 | `cache` | Claude | Cache write tokens split into new context and context cached again (rebuilt) after an idle gap, a model switch or otherwise, plus sub-TTL (< 5 minute) cache busts with raw token share vs cache-weighted USD share divergence, full rebuild reason attribution (API/input changes, 5m vs > 60m TTL expiry and explicit unknowns) and median prior cache-read baseline drop tracking |
-| `models` | Claude, OTLP | Input-side cost by scope, model, reasoning effort and subagent type, and how many subagent sessions ran on their parent session's top-priced model |
+| `models` | Claude, Hermes Agent, Reformed Agent, OpenClaw, OTLP | Input-side cost by scope, model, reasoning effort and subagent type, and how many subagent sessions ran on their parent session's top-priced model |
 | `hooks` | Claude | Hook runs, cancellations, timeouts and durations, by event, matcher and hook |
 | `permissions` | Claude | The permission decisions Claude Code 2.1.299 and later records on tool results: allowed and blocked, each by one cause (you, answering a prompt; a hook; the safety check; auto mode; a permission rule; the permission mode), by the recorded fields, by tool, and auto mode's blocks by category; tool results with no decision recorded are counted apart |
-| `contested` | Claude, Codex, pi, OpenCode, Gemini, Qwen, Antigravity (desktop and CLI), Cline, Cursor, GitHub Copilot | Files written by 2 or more distinct sessions during overlapping wall-clock `[first_write, last_write]` intervals, grouped by participating agents (with `--paths`, lists each contested path, participating sessions, writes and merged overlap seconds); sequential handoffs never trigger |
+| `contested` | Claude, Codex, pi, OpenCode, Gemini, Qwen, Antigravity (desktop and CLI), Cline, Cursor, GitHub Copilot, OpenClaw | Files written by 2 or more distinct sessions during overlapping wall-clock `[first_write, last_write]` intervals, grouped by participating agents (with `--paths`, lists each contested path, participating sessions, writes and merged overlap seconds); sequential handoffs never trigger |
 | `diff` | Claude, Codex, pi, OpenCode, Gemini, Qwen, Antigravity (desktop and CLI), Cline | Side-by-side comparison (`bigsister diff <before> <after>`) of 2 session folders or `START..END` time windows. Turn counts, token usage, cache hits and input cost come from Claude Code. Other measures follow the source lists above. See [Antigravity totals](#where-are-the-antigravity-token-totals) |
 | `live` | Claude, Codex, Antigravity (desktop and CLI) | Recent and active session status (`live`, `cut off`, `idle`, `unknown`) from transcript tails without reading message text or conversation titles: Claude turn state, rate-limit stops and Windows `~/.claude/sessions/<pid>.json` process liveness (`--claude-sessions-root`); Codex turn state and latest turn-local `rate_limits.primary`; Antigravity transcript and WAL recency with active-child propagation. Pass `--session ID` to inspect one session across its full history and `--paths` to include each session's working folder |
 | `stranded` | Claude, Codex | Read-only check (`bigsister stranded --root DIR`) of Git work trees (including linked worktrees) that are dirty, have unpushed commits or have unknown push status (no remote-tracking refs or failed push check), whose newest change falls within `--days` (default 3) and have no live session working in them. Counts by attendance status print by default; pass `--paths` for unattended work-tree paths and `--by-branch` for sanitised Git branch names |
@@ -191,7 +196,7 @@ In `diff`, Antigravity contributes to the poll estimates. The table's turn, inpu
 |---|---|---|
 | `--since` | `7d` | Start of the window: `Nd`, `Nh`, a date (local midnight) or an RFC 3339 time |
 | `--sample` | off | Read the sample transcripts built into `bigsister` instead of your folders, from 2026-11-01; not with `--since` or a folder option |
-| `--agent` | `all` | `claude`, `codex`, `pi`, `opencode`, `gemini`, `qwen`, `antigravity`, `antigravity-desktop`, `antigravity-cli`, `cline`, `cursor`, `copilot-cli`, `copilot-vscode`, `copilot-app`, `otlp` or `all` |
+| `--agent` | `all` | `claude`, `codex`, `pi`, `opencode`, `gemini`, `qwen`, `antigravity`, `antigravity-desktop`, `antigravity-cli`, `cline`, `cursor`, `copilot-cli`, `copilot-vscode`, `copilot-app`, `hermes`, `openclaw`, `otlp` or `all` |
 | `--claude-root DIR` | `~/.claude/projects` | Claude Code transcript folder; give it once for each folder to read, such as each account's config folder |
 | `--codex-root DIR` | `~/.codex/sessions` and `~/.codex/archived_sessions` | Codex transcript folder; a given folder replaces both |
 | `--pi-root DIR` | `~/.pi/agent/sessions` | pi session folder |
@@ -204,12 +209,14 @@ In `diff`, Antigravity contributes to the poll estimates. The table's turn, inpu
 | `--copilot-cli-root DIR` | `~/.copilot/session-state` | GitHub Copilot CLI sessions |
 | `--copilot-vscode-root DIR` | `~/.config/Code/User/workspaceStorage` | GitHub Copilot sessions in VS Code |
 | `--copilot-app-root DIR` | `~/.copilot/app` | GitHub Copilot App sessions |
+| `--hermes-root DIR` | `~/.hermes` (`~/AppData/Local/hermes` on Windows) | Hermes Agent home, holding `state.db` and `profiles/*/state.db`, or a Reformed Agent home holding `sessions.db` (such as `~/.reformed-agent`); `--agent hermes`. `HERMES_HOME` is not read, so give its folder here |
+| `--openclaw-root DIR` | `~/.openclaw` | OpenClaw state folder, holding `agents/*/agent/openclaw-agent.sqlite`; `--agent openclaw` |
 | `--cline-root DIR` | `~/.cline/data/sessions`, `~/.cline/data/tasks` and VS Code `saoudrizwan.claude-dev/tasks` | Cline transcript folder; a given folder replaces the defaults |
 | `--otlp-root DIR` | none | Folder of OTLP/JSON trace files holding GenAI spans (`*.json`, `*.jsonl`, `*.jsonl.zst`), as a collector's file exporter writes them; read only when given |
 | `--json` | off | Print one JSON object with `schema_version` 2 |
 | `--csv` | off | Print the report's sections as one CSV table, one value a record; not with `--json` |
 | `--markdown` | off | Print the report as Markdown, a heading a section and a table for each table, with the figures the text report prints, to paste into a pull request or an issue; not with `--json` or `--csv` |
-| `--html` | off | Print the report as one self-contained HTML page with the tables `--markdown` prints, to save as a file and open in a browser: its styles are inline, it has no script and its content security policy lets it fetch nothing; every name and path is escaped; light or dark to suit the system; not with `--json`, `--csv` or `--markdown` |
+| `--html` | off | Print the report as one self-contained HTML page with the tables `--markdown` prints, to save as a file and open in a browser: its styles are inline, it has no script and its content security policy lets it fetch nothing; the `ranked` section also gets an inline SVG bar chart of estimated waste in US dollars; every name and path is escaped; light or dark to suit the system; not with `--json`, `--csv` or `--markdown` |
 | `--limit N` | 20 | Rows per table |
 | `--paths` | off | List re-read and contested file paths, `live` session working folders and `stranded` unattended work-tree paths |
 | `--by-branch` | off | Add a `models` table of input-side cost by the Git branch each reply records, and a `branch` column to `stranded --paths`; off by default, as branch names can be private |
@@ -253,8 +260,8 @@ On a runner where a coding agent has worked, these steps put the report in the j
 ```yaml
       - name: Install bigsister
         run: |
-          base=https://github.com/yungSNAT/BigSister/releases/download/v0.7.0
-          asset=bigsister-0.7.0-x86_64-unknown-linux-musl.tar.gz
+          base=https://github.com/yungSNAT/BigSister/releases/download/v0.8.0
+          asset=bigsister-0.8.0-x86_64-unknown-linux-musl.tar.gz
           curl -fsSLO "$base/$asset" && curl -fsSLO "$base/SHA256SUMS"
           awk -v f="$asset" '$2 == f' SHA256SUMS | sha256sum --check
           mkdir -p ~/.local/bin && tar -xzf "$asset" -C ~/.local/bin bigsister

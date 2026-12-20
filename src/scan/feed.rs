@@ -72,6 +72,8 @@ impl Earlier {
             | Agent::CopilotCli
             | Agent::CopilotVscode
             | Agent::CopilotApp
+            | Agent::Hermes
+            | Agent::OpenClaw
             | Agent::Otlp => {
                 uuids.clear();
                 replies.clear();
@@ -190,6 +192,8 @@ pub(super) fn is_subagent(agent: Agent, path: &Path, first: &str) -> bool {
         | Agent::CopilotCli
         | Agent::CopilotVscode
         | Agent::CopilotApp
+        | Agent::Hermes
+        | Agent::OpenClaw
         | Agent::Otlp => false,
         Agent::OpenCode | Agent::Cline | Agent::Antigravity | Agent::AntigravityCli => {
             serde_json::from_str::<Value>(first)

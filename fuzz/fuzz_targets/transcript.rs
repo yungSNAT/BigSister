@@ -1,6 +1,6 @@
 #![no_main]
-//! Any bytes as Claude, Codex, pi, Gemini, Qwen, Antigravity, Cline, OTLP and OpenCode transcripts, `diff`, and all
-//! report formats (text, JSON and CSV).
+//! Any bytes as Claude, Codex, pi, Gemini, Qwen, Antigravity, Cline, OTLP and OpenCode transcripts, Hermes Agent and
+//! OpenClaw stores, `diff`, and all report formats (text, JSON and CSV).
 
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -24,6 +24,7 @@ thread_local! {
         std::fs::create_dir_all(dir.join("antigravity/c/.system_generated/logs"))
             .expect("fuzz antigravity folder");
         std::fs::create_dir_all(dir.join("cline/s")).expect("fuzz cline folder");
+        std::fs::create_dir_all(dir.join("openclaw/agents/a/agent")).expect("fuzz openclaw folder");
         for sub in ["before", "after"] {
             for agent in [
                 "claude",
@@ -66,6 +67,8 @@ fn diff_cli(before: String, after: String, json: bool, csv: bool) -> Cli {
         copilot_cli_root: Vec::new(),
         copilot_vscode_root: Vec::new(),
         copilot_app_root: Vec::new(),
+        hermes_root: Vec::new(),
+        openclaw_root: Vec::new(),
         otlp_root: Vec::new(),
         json,
         csv,
@@ -91,6 +94,10 @@ fuzz_target!(|data: &[u8]| {
         std::fs::write(scan_dir.join(name), data).expect("transcript");
     }
     std::fs::write(scan_dir.join("opencode.db"), data).expect("opencode db");
+    std::fs::write(scan_dir.join("state.db"), data).expect("hermes db");
+    let openclaw = dir.join("openclaw");
+    std::fs::write(openclaw.join("agents/a/agent/openclaw-agent.sqlite"), data)
+        .expect("openclaw db");
     let antigravity = dir.join("antigravity");
     std::fs::write(
         antigravity.join("c/.system_generated/logs/transcript_full.jsonl"),
@@ -112,6 +119,8 @@ fuzz_target!(|data: &[u8]| {
         (Agent::Cursor, scan_dir.clone()),
         (Agent::CopilotCli, scan_dir.clone()),
         (Agent::Otlp, scan_dir.clone()),
+        (Agent::Hermes, scan_dir.clone()),
+        (Agent::OpenClaw, openclaw),
         (Agent::OpenCode, scan_dir),
     ];
     let since = Timestamp::UNIX_EPOCH;
@@ -120,7 +129,7 @@ fuzz_target!(|data: &[u8]| {
     // Antigravity's and Cline's roots each hold one transcript file.
     for st in &stats {
         match st.agent {
-            Agent::OpenCode => {}
+            Agent::OpenCode | Agent::Hermes | Agent::OpenClaw => {}
             Agent::Antigravity | Agent::Cline => assert_eq!(st.files, 1, "{st:?}"),
             _ => assert_eq!(st.files + st.compressed, 2, "{st:?}"),
         }

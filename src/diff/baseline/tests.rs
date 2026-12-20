@@ -326,6 +326,8 @@ fn agent_from_name_maps_all_known_agents() {
         "copilot-cli",
         "copilot-vscode",
         "copilot-app",
+        "hermes",
+        "openclaw",
         "otlp",
     ] {
         assert!(agent_from_name(name).is_some(), "{name}");

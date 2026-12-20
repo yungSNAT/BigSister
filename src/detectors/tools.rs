@@ -159,6 +159,7 @@ impl Detector for Tools {
             Agent::CopilotCli,
             Agent::CopilotVscode,
             Agent::CopilotApp,
+            Agent::OpenClaw,
             Agent::Otlp,
         ]
     }
