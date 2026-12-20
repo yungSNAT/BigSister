@@ -256,32 +256,30 @@ fn file_hash(path: &Path, skip: Option<FileId>) -> u64 {
 /// A file's device and inode numbers.
 type FileId = (u64, u64);
 
-/// The device and inode numbers of the file `m` describes, on Unix.
-#[cfg(unix)]
+/// The device and inode numbers of the file `m` describes; none off Unix, where the
+/// standard library gives no stable file identity.
 fn file_id(m: &fs::Metadata) -> Option<FileId> {
-    use std::os::unix::fs::MetadataExt;
-    Some((m.dev(), m.ino()))
-}
-
-/// None: the standard library gives no stable file identity here.
-#[cfg(not(unix))]
-fn file_id(_: &fs::Metadata) -> Option<FileId> {
-    None
+    #[cfg(unix)]
+    let id = {
+        use std::os::unix::fs::MetadataExt;
+        Some((m.dev(), m.ino()))
+    };
+    #[cfg(not(unix))]
+    let id = {
+        let _ = m;
+        None
+    };
+    id
 }
 
 /// The file standard output points to, so that a report redirected into a watched folder
 /// does not start the next.
-#[cfg(unix)]
 fn stdout_file() -> Option<FileId> {
-    use std::os::fd::AsFd;
-    let fd = io::stdout().as_fd().try_clone_to_owned().ok()?;
-    file_id(&fs::File::from(fd).metadata().ok()?)
-}
-
-/// None: without a file identity, standard output's file cannot be told apart.
-#[cfg(not(unix))]
-fn stdout_file() -> Option<FileId> {
-    None
+    #[cfg(unix)]
+    let owned = std::os::fd::AsFd::as_fd(&io::stdout()).try_clone_to_owned();
+    #[cfg(windows)]
+    let owned = std::os::windows::io::AsHandle::as_handle(&io::stdout()).try_clone_to_owned();
+    file_id(&fs::File::from(owned.ok()?).metadata().ok()?)
 }
 
 fn hash(value: &impl Hash) -> u64 {

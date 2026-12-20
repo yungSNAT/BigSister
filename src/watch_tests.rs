@@ -375,10 +375,15 @@ fn the_digest_leaves_out_the_file_it_writes_to() {
     let root = claude_root("own-output");
     let file = root.join("proj/s.jsonl");
     let cli = polls_over(&root);
+    let other = root.join("proj/t.jsonl");
+    fs::copy(FIXTURE, &other).expect("second transcript");
     let own = file_id(&fs::metadata(&file).expect("metadata"));
     let first = digest(&cli, &[Agent::Claude], own);
     fs::write(&file, "").expect("transcript truncated");
-    assert_eq!(digest(&cli, &[Agent::Claude], own), first, "its own output");
+    let second = digest(&cli, &[Agent::Claude], own);
+    assert_eq!(second, first, "its own output");
+    fs::write(&other, "").expect("other transcript truncated");
+    assert_ne!(digest(&cli, &[Agent::Claude], own), second, "another file");
     let _ = fs::remove_dir_all(&root);
 }
 
