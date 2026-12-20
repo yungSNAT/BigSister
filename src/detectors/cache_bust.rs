@@ -845,6 +845,15 @@ mod tests {
         t.on_reply(reply(Some(600), 1_000_000, 1_000_000, false));
         // 1h session is excluded from 5m->1h switching ROI.
         t.on_reply(reply(Some(600), 1_000_000, 1_000_000, true));
+        // Exclude the first 1h write and a later 5m write in that session too.
+        t.on_reply(ReplyCtx {
+            one_hour_session: false,
+            ..reply(Some(600), 1_000_000, 1_000_000, true)
+        });
+        t.on_reply(ReplyCtx {
+            one_hour_session: true,
+            ..reply(Some(600), 1_000_000, 1_000_000, false)
+        });
 
         let opts = Opts::default();
         let summary: BTreeMap<String, Value> = t.summary(&opts).into_iter().collect();
