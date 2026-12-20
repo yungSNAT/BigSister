@@ -1716,8 +1716,8 @@ fn all_reports_each_root_and_counts_the_partial_last_line_once() {
     assert_eq!(roots[1]["files"], 2);
     assert_eq!(doc["schema_version"], 2);
     assert_eq!(doc["tool"], "bigsister");
-    // 11 detectors and the ranked figures.
-    assert_eq!(doc["detectors"].as_object().map(|o| o.len()), Some(12));
+    // 12 detectors and the ranked figures.
+    assert_eq!(doc["detectors"].as_object().map(|o| o.len()), Some(13));
 }
 
 /// `bigsister all` over the Claude transcripts in a fixture folder, which must hold 2.
@@ -2559,11 +2559,119 @@ fn help_says_pipes_reads_codex_commands_too() {
     );
 }
 
+/// `--help` names every source the scan reads, and the sections Cursor's, Copilot's,
+/// Hermes Agent's and OpenClaw's records feed, as each detector's `agents` lists them.
+#[test]
+fn help_names_cursor_copilot_and_the_sections_they_feed() {
+    let (code, stdout, _) = run(&["--help"]);
+    assert_eq!(code, 0);
+    let help = stdout.split_whitespace().collect::<Vec<_>>().join(" ");
+    for want in [
+        "Reads Claude Code, Codex, pi, OpenCode, Gemini CLI, Qwen Code, Antigravity, Cline, Cursor and GitHub Copilot transcripts, Hermes Agent, Reformed Agent and OpenClaw session stores, and OTLP/JSON trace files",
+        "subagents on their parent's top-priced model (Claude, Cursor, Copilot, Hermes, OpenClaw, OTLP)",
+        "error cascades and retry churn (Claude, pi, OpenCode, Gemini, Qwen, Antigravity, Cline, Cursor, Copilot, OpenClaw, OTLP)",
+        "overlapping wall-clock intervals (Claude, Codex, pi, OpenCode, Gemini, Qwen, Antigravity, Cline, Cursor, Copilot, OpenClaw)",
+        "cache hit %, sub-TTL cache busts, cost, turns, compactions and waste",
+    ] {
+        assert!(help.contains(want), "{want}\n{stdout}");
+    }
+}
+
+/// Each transcript folder option states the folder read without it; only `--otlp-root`
+/// has none, as OTLP files are read only from a folder given.
+#[test]
+fn help_gives_every_transcript_folder_a_default() {
+    let (code, stdout, _) = run(&["--help"]);
+    assert_eq!(code, 0);
+    let help = stdout.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut roots = 0;
+    for part in help.split(" --").skip(1) {
+        let Some((flag, text)) = part.split_once(" <DIR> ") else {
+            continue;
+        };
+        roots += 1;
+        if flag == "otlp-root" {
+            assert!(text.contains("read only when given"), "{part}");
+        } else {
+            assert!(
+                text.split(" --")
+                    .next()
+                    .is_some_and(|t| t.contains("[default: ~/")),
+                "--{flag} names no default folder\n{stdout}"
+            );
+        }
+    }
+    assert_eq!(roots, 16, "{stdout}");
+    for want in [
+        "[default: ~/.config/Code/User/workspaceStorage]",
+        "[default: ~/.copilot/app]",
+    ] {
+        assert!(help.contains(want), "{want}\n{stdout}");
+    }
+}
+
+/// `diff --help` says when `--fail-on-delta` fails, as `delta_breaches` decides it: a rise
+/// above PCT percent, a rise from 0, or a metric that cannot be evaluated.
+#[test]
+fn diff_help_says_when_fail_on_delta_fails() {
+    let (code, stdout, _) = run(&["diff", "--help"]);
+    assert_eq!(code, 0);
+    let help = stdout.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        help.contains("Exit with 3 when a diff metric rises by more than PCT percent, rises from 0, or cannot be evaluated (unpriced replies, or no transcript files on a side)"),
+        "{stdout}"
+    );
+    assert!(help.contains("saved baseline JSON file"), "{stdout}");
+}
+
+/// The skill names every `--agent` value and every transcript folder option `--help`
+/// lists, and the baseline and gate commands, so an agent reading it is not left behind.
+#[test]
+fn skill_names_every_agent_folder_option_and_gate() {
+    let skill = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("skills/bigsister/SKILL.md"),
+    )
+    .expect("SKILL.md");
+    let (code, stdout, _) = run(&["--help"]);
+    assert_eq!(code, 0);
+    let values = stdout
+        .split("[possible values: ")
+        .nth(1)
+        .and_then(|v| v.split(']').next())
+        .expect("--agent values");
+    for value in values.split(", ").filter(|v| *v != "all") {
+        assert!(
+            skill.contains(&format!("`{value}`")) || skill.contains(&format!("`--agent {value}`")),
+            "{value}"
+        );
+    }
+    let help = stdout.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut roots = 0;
+    for part in help.split(" --").skip(1) {
+        if let Some((flag, _)) = part.split_once(" <DIR> ") {
+            roots += 1;
+            assert!(skill.contains(&format!("`--{flag}`")), "--{flag}");
+        }
+    }
+    assert_eq!(roots, 16);
+    for want in [
+        "bigsister baseline save",
+        "saved baseline files",
+        "--fail-on-delta",
+        "--fail-on SECTION=COUNT",
+        "--min-files N",
+        "Cursor and GitHub Copilot",
+        "Hermes Agent, Reformed Agent and OpenClaw",
+    ] {
+        assert!(skill.contains(want), "{want}");
+    }
+}
+
 #[test]
 fn usage_errors_exit_two() {
     assert_eq!(run(&[]).0, 2);
     assert_eq!(run(&["polls", "--no-such-flag"]).0, 2);
-    assert_eq!(run(&["polls", "--agent", "hermes"]).0, 2);
+    assert_eq!(run(&["polls", "--agent", "no-such-agent"]).0, 2);
 }
 
 #[test]
@@ -4525,6 +4633,7 @@ fn sample_claude_root() -> PathBuf {
     copy_tree(Path::new(CLAUDE), &claude);
     copy_tree(Path::new(CONTEXT), &claude);
     copy_tree(Path::new(PERMISSIONS), &claude);
+    copy_tree(Path::new(CONTESTED), &claude);
     claude
 }
 
@@ -4566,7 +4675,7 @@ fn sample_reports_the_bundled_fixtures_with_no_transcripts_on_the_machine() {
     assert_eq!(
         roots,
         [
-            json!(["claude", "(bundled sample)", 6]),
+            json!(["claude", "(bundled sample)", 8]),
             json!(["codex", "(bundled sample)", 2]),
             json!(["pi", "(bundled sample)", 2])
         ]
@@ -4724,6 +4833,11 @@ fn antigravity_reads_one_log_per_conversation_preferring_the_full_one() {
 const PERMISSIONS: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/tests/fixtures/permissions/claude"
+);
+
+const CONTESTED: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/fixtures/contested/claude"
 );
 
 /// `permissions` over the permission fixture, as JSON.
@@ -5557,4 +5671,89 @@ fn cline_reports_unreadable_default_tasks_folder() {
     );
     std::fs::set_permissions(&tasks, std::fs::Permissions::from_mode(0o755)).expect("chmod 755");
     let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn contested_hides_paths_by_default_and_shows_them_with_paths() {
+    let (code, stdout, stderr) = run(&[
+        "contested",
+        "--claude-root",
+        CONTESTED,
+        "--since",
+        SINCE,
+        "--json",
+    ]);
+    assert_eq!(code, 0, "stderr: {stderr}");
+    assert!(!stdout.contains("/work/app/src/shared.rs"), "{stdout}");
+    let doc: Value = serde_json::from_str(&stdout).expect("valid JSON");
+    let c = &doc["detectors"]["contested"];
+    assert_eq!(c["summary"]["contested_files"], json!(1));
+    assert_eq!(c["summary"]["contested_writes"], json!(4));
+    assert_eq!(c["tables"].as_array().expect("tables").len(), 1);
+    assert_eq!(c["tables"][0]["rows"][0]["agents"], json!("claude"));
+    assert_eq!(c["tables"][0]["rows"][0]["overlap_secs"], json!(120));
+
+    let (code, stdout, stderr) = run(&[
+        "contested",
+        "--claude-root",
+        CONTESTED,
+        "--since",
+        SINCE,
+        "--paths",
+        "--json",
+    ]);
+    assert_eq!(code, 0, "stderr: {stderr}");
+    let doc: Value = serde_json::from_str(&stdout).expect("valid JSON");
+    let tables = doc["detectors"]["contested"]["tables"]
+        .as_array()
+        .expect("tables");
+    assert_eq!(tables.len(), 2);
+    assert_eq!(
+        tables[1]["rows"][0]["path"],
+        json!("/work/app/src/shared.rs")
+    );
+    assert_eq!(tables[1]["rows"][0]["sessions"], json!(2));
+}
+
+#[test]
+fn contested_fail_on_exits_3_on_overlap_and_0_when_clean() {
+    for extra in [
+        &["--fail-on", "contested=0"][..],
+        &["--fail-on", "contested=0", "--limit", "0"][..],
+        &["--fail-on", "contested=0", "--limit", "0", "--paths"][..],
+    ] {
+        let mut args = vec!["contested", "--claude-root", CONTESTED, "--since", SINCE];
+        args.extend_from_slice(extra);
+        let (code, _, stderr) = run(&args);
+        assert_eq!(code, 3, "{extra:?}: {stderr}");
+        assert!(
+            stderr.contains("contested has 1 findings, more than 0"),
+            "{extra:?}: {stderr}"
+        );
+    }
+    for fmt in [
+        &[][..],
+        &["--csv"][..],
+        &["--markdown"][..],
+        &["--html"][..],
+    ] {
+        let mut args = vec!["contested", "--claude-root", CONTESTED, "--since", SINCE];
+        args.extend_from_slice(fmt);
+        let (code, stdout, stderr) = run(&args);
+        assert_eq!(code, 0, "{fmt:?}: {stderr}");
+        assert!(
+            !stdout.contains("/work/app/src/shared.rs"),
+            "{fmt:?}: {stdout}"
+        );
+    }
+    let (code, _, stderr) = run(&[
+        "contested",
+        "--claude-root",
+        CLAUDE,
+        "--since",
+        SINCE,
+        "--fail-on",
+        "contested=0",
+    ]);
+    assert_eq!(code, 0, "stderr: {stderr}");
 }

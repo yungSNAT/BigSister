@@ -275,7 +275,7 @@ fn label<'a>(object: &'a Value, key: &'static str) -> Result<Option<&'a str>, &'
 }
 
 fn models_wants(s: &Session, line: &str) -> bool {
-    line.contains("\"type\":\"assistant\"")
+    line.contains("\"assistant\"")
         || (s.agent == Agent::Otlp && line.contains("\"type\":\"otlp_dropped\""))
 }
 
@@ -291,6 +291,8 @@ impl Detector for Models {
             Agent::CopilotCli,
             Agent::CopilotVscode,
             Agent::CopilotApp,
+            Agent::Hermes,
+            Agent::OpenClaw,
             Agent::Otlp,
         ]
     }
@@ -312,7 +314,7 @@ impl Detector for Models {
     }
 
     fn claude_scan_bits(&self) -> Option<(u64, u64)> {
-        Some((crate::scan::claude_bits::TYPE_ASSISTANT, 0))
+        Some((crate::scan::claude_bits::ASSISTANT_Q, 0))
     }
 
     fn root(&mut self, agent: Agent, root: &std::path::Path) {

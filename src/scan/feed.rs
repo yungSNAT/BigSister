@@ -72,6 +72,8 @@ impl Earlier {
             | Agent::CopilotCli
             | Agent::CopilotVscode
             | Agent::CopilotApp
+            | Agent::Hermes
+            | Agent::OpenClaw
             | Agent::Otlp => {
                 uuids.clear();
                 replies.clear();
@@ -190,6 +192,8 @@ pub(super) fn is_subagent(agent: Agent, path: &Path, first: &str) -> bool {
         | Agent::CopilotCli
         | Agent::CopilotVscode
         | Agent::CopilotApp
+        | Agent::Hermes
+        | Agent::OpenClaw
         | Agent::Otlp => false,
         Agent::OpenCode | Agent::Cline | Agent::Antigravity | Agent::AntigravityCli => {
             serde_json::from_str::<Value>(first)
@@ -579,13 +583,21 @@ impl<'a, 'b> Feed<'a, 'b> {
     }
 }
 
+const CLAUDE_MODEL_KEY: &str = "\"message\":{\"model\":\"";
+
 pub(super) fn claude_model_name(line: &str) -> Option<&str> {
-    const KEY: &str = "\"message\":{\"model\":\"";
-    let at = line.find(KEY)?;
-    let rest = &line[at + KEY.len()..];
+    let at = line.find(CLAUDE_MODEL_KEY)?;
+    let rest = &line[at + CLAUDE_MODEL_KEY.len()..];
     let model = rest.split('"').next().unwrap_or("");
     // Claude Code writes a synthetic reply itself; no model read anything.
     (model != "<synthetic>").then_some(model)
+}
+
+/// Whether a Claude line may name a model where `claude_model_name` does not look: after
+/// another key of `message`, or spaced. Claude Code writes `model` first, other writers
+/// as they like; the line's parsed record then gives the model.
+pub(super) fn has_late_model(line: &str) -> bool {
+    line.contains("\"model\"") && !line.contains(CLAUDE_MODEL_KEY)
 }
 
 pub(super) fn codex_model_line(line: &str) -> bool {

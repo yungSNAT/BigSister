@@ -243,7 +243,7 @@ fn ts_policy_body() -> String {
     )
 }
 
-fn scan_models_section(dir: PathBuf, prices: &Rc<Prices>) -> Section {
+fn scan_sections(dir: PathBuf, prices: &Rc<Prices>) -> Vec<Section> {
     let programs = Rc::new(Programs::from_env());
     let mut dets = detectors::build(Command::All, &programs, prices);
     let since = crate::time::parse_ts("2026-11-01T00:00:00Z");
@@ -253,8 +253,12 @@ fn scan_models_section(dir: PathBuf, prices: &Rc<Prices>) -> Section {
         by_day: true,
         ..Opts::default()
     };
-    dets.iter()
-        .map(|d| d.section(&opts))
+    dets.iter().map(|d| d.section(&opts)).collect()
+}
+
+fn scan_models_section(dir: PathBuf, prices: &Rc<Prices>) -> Section {
+    scan_sections(dir, prices)
+        .into_iter()
         .find(|s| s.summary.iter().any(|(k, _)| k == "replies"))
         .expect("models")
 }
@@ -303,6 +307,114 @@ fn timestamp_policy_matches_across_slim_and_full_paths() {
 }
 
 #[test]
+fn reply_priced_whatever_the_order_or_spacing_of_its_message_keys() {
+    let dir = test_dir("model-key-order");
+    let _ = fs::remove_dir_all(&dir);
+    let u = r#""usage":{"input_tokens":1000000,"output_tokens":5,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}"#;
+    // `model` after other keys, then spaced, then a synthetic reply in the same order.
+    let body = format!(
+        concat!(
+            r#"{{"type":"assistant","sessionId":"s1","timestamp":"2026-11-10T12:00:00Z","uuid":"t1","message":{{"id":"m1","type":"message","role":"assistant","model":"claude-sonnet-4-5-20250929",{u}}}}}"#,
+            "\n",
+            r#"{{"type":"assistant","sessionId":"s1","timestamp":"2026-11-10T12:00:00Z","uuid":"t2","message": {{"model": "claude-sonnet-4-5-20250929","id":"m2",{u}}}}}"#,
+            "\n",
+            r#"{{"type":"assistant","sessionId":"s1","timestamp":"2026-11-10T12:00:00Z","uuid":"t3","message":{{"id":"m3","model":"<synthetic>",{u}}}}}"#,
+            "\n"
+        ),
+        u = u
+    );
+    let (slim_dir, full_dir) = (dir.join("slim"), dir.join("full"));
+    fs::create_dir_all(&slim_dir).expect("slim");
+    fs::create_dir_all(&full_dir).expect("full");
+    fs::write(slim_dir.join("a.jsonl"), &body).expect("write slim");
+    fs::write(
+        full_dir.join("a.jsonl"),
+        format!(
+            "{body}{{\"type\":\"api-request\",\"timestamp\":\"2026-11-10T12:00:00Z\",\"uuid\":\"ar1\"}}\n"
+        ),
+    )
+    .expect("write full");
+    let prices = Rc::new(Prices::bundled());
+    let (s_slim, s_full) = (
+        scan_models_section(slim_dir, &prices),
+        scan_models_section(full_dir, &prices),
+    );
+    assert_eq!(s_slim.summary, s_full.summary);
+    let field = |k| s_slim.summary.iter().find(|(n, _)| n == k).map(|(_, v)| v);
+    assert_eq!(field("replies"), Some(&serde_json::json!(2)));
+    assert_eq!(field("replies_unpriced"), Some(&serde_json::json!(0)));
+    assert_eq!(field("unpriced_input_tokens"), Some(&serde_json::json!(0)));
+    // 2 million input tokens at USD 3 per million.
+    assert!(s_slim.tables[0].rows[0].contains(&serde_json::json!(6.0)));
+    fs::remove_dir_all(&dir).expect("clean up");
+}
+
+#[test]
+fn spaced_transcript_reads_as_its_compact_form() {
+    let dir = test_dir("spaced-records");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("temp folder");
+    let u = r#""usage":{"input_tokens":1000,"output_tokens":5,"cache_read_input_tokens":4000,"cache_creation_input_tokens":200}"#;
+    let turn = |n: u8, ask: &str, reply: &str| {
+        format!(
+            concat!(
+                r#"{{"type":"user","sessionId":"s1","timestamp":"2026-11-10T12:00:0{n}Z","uuid":"u{n}","message":{{"role":"user","content":{ask}}}}}"#,
+                "\n",
+                r#"{{"type":"assistant","sessionId":"s1","timestamp":"2026-11-10T12:00:1{n}Z","uuid":"a{n}","parentUuid":"u{n}","message":{{"model":"claude-sonnet-4-5-20250929","id":"m{n}","role":"assistant","content":{reply},{u}}}}}"#,
+                "\n"
+            ),
+            n = n,
+            ask = ask,
+            reply = reply,
+            u = u
+        )
+    };
+    let text = r#"[{"type":"text","text":"ok"}]"#;
+    let plain = turn(1, r#""hi""#, text) + &turn(2, r#""more""#, text);
+    let tools = turn(
+        1,
+        r#""hi""#,
+        r#"[{"type":"tool_use","id":"toolu_1","name":"Read","input":{"file_path":"/w/a.txt"}}]"#,
+    ) + &turn(
+        2,
+        r#"[{"type":"tool_result","tool_use_id":"toolu_1","content":"x"}]"#,
+        text,
+    );
+    // Claude Code's own `api-request` record, always compact, turns slim parsing off;
+    // tool records turn pruning off.
+    let api =
+        "{\"type\":\"api-request\",\"timestamp\":\"2026-11-10T12:00:00Z\",\"uuid\":\"ar1\"}\n";
+    let prices = Rc::new(Prices::bundled());
+    let read = |body: &str| {
+        fs::write(dir.join("a.jsonl"), body).expect("write");
+        scan_sections(dir.clone(), &prices)
+    };
+    for (compact, tail) in [(&plain, ""), (&plain, api), (&tools, "")] {
+        // As Python's `json.dumps` writes it: a space after each colon and comma.
+        let spaced = compact.replace("\":", "\": ").replace(",\"", ", \"");
+        assert!(spaced.contains(r#"{"type": "assistant", "sessionId": "s1""#));
+        let want = read(&format!("{compact}{tail}"));
+        let got = read(&format!("{spaced}{tail}"));
+        assert_eq!(format!("{want:?}"), format!("{got:?}"), "{spaced}");
+        let replies = got
+            .iter()
+            .flat_map(|s| &s.summary)
+            .find(|(k, _)| k == "replies");
+        assert_eq!(replies.map(|(_, v)| v), Some(&serde_json::json!(2)));
+    }
+    fs::remove_dir_all(&dir).expect("clean up");
+}
+
+#[test]
+fn late_model_is_any_model_key_but_the_first_of_message() {
+    use crate::scan::feed::has_late_model;
+    assert!(has_late_model(r#"{"message":{"id":"m","model":"x"}}"#));
+    assert!(has_late_model(r#"{"message": {"model": "x"}}"#));
+    assert!(!has_late_model(r#"{"message":{"model":"x","id":"m"}}"#));
+    assert!(!has_late_model(r#"{"message":{"id":"m"}}"#));
+}
+
+#[test]
 fn duplicate_type_key_preserves_reply_id_for_cross_file_dedup() {
     let dir = test_dir("dup-type-key");
     let _ = fs::remove_dir_all(&dir);
@@ -339,14 +451,14 @@ fn duplicate_type_key_preserves_reply_id_for_cross_file_dedup() {
         &mut dets,
     );
     assert_eq!(stats[0].files, 2);
-    // Reply m_dup from file a must suppress the duplicate in file b.
+    // Reply m_dup counts once: its spaced, last `type` in file a, then not its copy in file b.
     let sec = dets[1].section(&Opts::default());
     let replies = sec
         .summary
         .iter()
         .find(|(k, _)| k == "replies")
         .map(|(_, v)| v.clone());
-    assert_eq!(replies, Some(serde_json::json!(0)));
+    assert_eq!(replies, Some(serde_json::json!(1)));
     fs::remove_dir_all(&dir).expect("clean up");
 }
 

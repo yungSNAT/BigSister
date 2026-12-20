@@ -1,3 +1,46 @@
+# v0.8.0
+
+BigSister v0.8.0 adds the `live` and `stranded` subcommands, Hermes Agent and OpenClaw session adapters, and cache rebuild reasons with prior cache-read baselines.
+
+## New since v0.7.0
+
+- Live sessions and stranded work (`#210`): `bigsister live` reports active and recent Claude Code, Codex and Antigravity sessions from transcript tails without printing message text, tool inputs, tool outputs or conversation titles. `bigsister stranded --root DIR` finds dirty or unpushed Git work trees that no live session is working in. Session folders and work-tree paths print only with `--paths`, Git branch names only with `--by-branch`, and `--fail-on stranded=N` gates a run.
+- Hermes Agent and OpenClaw adapters (`#213`): read Hermes Agent and Reformed Agent token use with `--agent hermes` (`--hermes-root`) and OpenClaw token use and tool calls with `--agent openclaw` (`--openclaw-root`) from their SQLite session stores. Both use the existing read-only snapshot with a table allowlist, and any query error gives one fixed reason, so a row's value is not quoted. The OpenCode, Copilot App, Hermes Agent and OpenClaw readers now share that behaviour.
+- Cache rebuild reasons (`#209`): classify each cache rebuild as a model change, a system, prompt or tools change, a mid-history edit or rewind, a 5-minute or longer TTL expiry, or unknown, without naming a cause that timing and recorded fields cannot prove. Track the median prior cache-read baseline per session and per window, reset on compaction, and flag rebuilds that are abnormal against it. Pruned Claude Code scans report the same as unpruned scans.
+
+## Fixes and maintenance since v0.7.0
+
+- Benchmark kit (`#214`): create the supervisor's captured output file with mode `0600`, so only its owner can read it.
+- Tests and dependencies (`#201`, `#202`): check recovered OpenCode usage against complete and interrupted calls, refresh the Rust dependencies and fuzz lockfile, and update the benchmark runner to `0.9.29`.
+- CI and docs (`#200`, `#203`, `#204`, `#205`, `#208`, `#211`, `#212`): pin and verify CI tooling, limit automated reviews to ready pull requests, add `CONTRIBUTING.md` and the OpenSSF Best Practices badge, use the Scorecard badge mirror and lead the README Use section with `bigsister all --sample`.
+
+# v0.7.0
+
+BigSister v0.7.0 adds the `contested` concurrent-write detector, upgrades `rusqlite` to `0.44.0`, ports offline pricing drift checks to Rust and adds a fail-closed docs-only CI gate.
+
+## New since v0.6.2
+
+- Concurrent-write detector (`#196`): add `contested` (and include it in `all`) to flag files written by 2 or more distinct sessions during overlapping wall-clock intervals, with relative path resolution via session `cwd`, exact union overlap duration, `--paths` detail listing and `--fail-on contested=N` gating.
+
+## Fixes and maintenance since v0.6.2
+
+- Dependencies and CI (`#197`): upgrade `rusqlite` to `0.44.0`, add a fail-closed docs-only CI gate with Codecov `empty-upload`, enforce LF line endings via `.gitattributes` and add the `deps.rs` badge.
+- Rust maintenance port (`#198`): replace the Python offline pricing drift checker with a Rust tool under `tools/check-prices-drift` and document porting decisions in `PORTING.md`.
+
+# v0.6.2
+
+BigSister v0.6.2 adds 1-hour cache TTL ROI summary metrics, fixes spaced JSON and non-first-key model parsing in Claude Code transcripts, adds a reproducible offline benchmark rerun kit, and enables tokenless Codecov uploads for public fork pull requests.
+
+## New since v0.6.1
+
+- Cache TTL ROI metrics (`#192`): report 1-hour cache TTL return-on-investment summaries alongside existing cache token breakdowns.
+- Offline benchmark kit (`#188`, `#186`, `#193`): add a one-command offline rerun kit (`bench/run.sh`) and publish the 14–15 December 2026 re-check figures.
+
+## Fixes and maintenance since v0.6.1
+
+- Transcript parsing (`#182`, `#187`, `#191`): count assistant turns and replies in spaced JSON transcripts across model, cache and startup scanners, and price Claude replies when `model` is not the first message key.
+- CI and quality gates (`#181`, `#184`, `#194`): add RAII temp-dir cleanup in tests, publish the verified mutation score workflow, and add a read-only tokenless `codecov-fork` job for public fork pull requests.
+
 # v0.6.1
 
 BigSister v0.6.1 cuts Claude Code JSONL scan latency and static musl RSS, publishes the 12 December 2026 offline transcript scan benchmark, updates the binary release workflow to `release-policy v0.12.1` for Windows ARM64 packaging, and carries forward all v0.6.0 features (whose release workflow failed on Windows ARM64 before publishing).

@@ -6,9 +6,9 @@ use clap::{Parser, Subcommand, ValueEnum};
 
 /// Find where your coding agent's tokens go, from its own transcripts.
 ///
-/// Reads Claude Code, Codex, pi, OpenCode, Gemini CLI, Qwen Code, Antigravity and Cline
-/// transcripts, and OTLP/JSON trace files of GenAI spans, on this machine and prints names,
-/// counts and sizes. Never prints message text, tool inputs or tool outputs.
+/// Reads Claude Code, Codex, pi, OpenCode, Gemini CLI, Qwen Code, Antigravity, Cline, Cursor
+/// and GitHub Copilot transcripts, Hermes Agent, Reformed Agent and OpenClaw session stores,
+/// and OTLP/JSON trace files of GenAI spans, on this machine and prints names, counts and sizes. Never prints message text, tool inputs or tool outputs.
 #[derive(Parser, Debug)]
 #[command(name = "bigsister", version)]
 pub struct Cli {
@@ -34,6 +34,8 @@ pub struct Cli {
             "copilot_cli_root",
             "copilot_vscode_root",
             "copilot_app_root",
+            "hermes_root",
+            "openclaw_root",
             "otlp_root",
         ]
     )]
@@ -87,12 +89,18 @@ pub struct Cli {
     /// Copilot CLI session folder, repeatable [default: ~/.copilot/session-state]
     #[arg(long, global = true, value_name = "DIR")]
     pub copilot_cli_root: Vec<PathBuf>,
-    /// Copilot VS Code workspaceStorage / chatSessions folder, repeatable
+    /// Copilot VS Code workspaceStorage / chatSessions folder, repeatable [default: ~/.config/Code/User/workspaceStorage]
     #[arg(long, global = true, value_name = "DIR")]
     pub copilot_vscode_root: Vec<PathBuf>,
-    /// Copilot App SQLite session folder, repeatable
+    /// Copilot App SQLite session folder, repeatable [default: ~/.copilot/app]
     #[arg(long, global = true, value_name = "DIR")]
     pub copilot_app_root: Vec<PathBuf>,
+    /// Hermes Agent or Reformed Agent home holding state.db, sessions.db or profiles/*/state.db, repeatable [default: ~/.hermes; ~/AppData/Local/hermes on Windows]
+    #[arg(long, global = true, value_name = "DIR")]
+    pub hermes_root: Vec<PathBuf>,
+    /// OpenClaw state folder holding agents/*/agent/openclaw-agent.sqlite, repeatable [default: ~/.openclaw]
+    #[arg(long, global = true, value_name = "DIR")]
+    pub openclaw_root: Vec<PathBuf>,
     /// Folder of OTLP/JSON trace files holding GenAI spans (*.json, *.jsonl, *.jsonl.zst), repeatable; read only when given. A session also read from transcripts counts twice
     #[arg(long, global = true, value_name = "DIR")]
     pub otlp_root: Vec<PathBuf>,
@@ -109,11 +117,11 @@ pub struct Cli {
     #[arg(long, global = true, conflicts_with_all = ["json", "csv"])]
     pub markdown: bool,
 
-    /// Print the report as one self-contained HTML page holding the tables --markdown prints, with no script and nothing fetched, to save as a file
+    /// Print the report as one self-contained HTML page holding the tables --markdown prints and an SVG bar chart of the ranked section, with no script and nothing fetched, to save as a file
     #[arg(long, global = true, conflicts_with_all = ["json", "csv", "markdown"])]
     pub html: bool,
 
-    /// Exit with 3 when a report section has more than COUNT findings (`pipes` counts unguarded, exit-masked and unmentioned problem runs; other sections count their table rows, whether or not --limit prints them); SECTION=COUNT, repeatable
+    /// Exit with 3 when a report section has more than COUNT findings (`pipes` counts unguarded, exit-masked and unmentioned problem runs; `contested` counts contested files; `stranded` counts unattended dirty, unpushed or push-status-unknown work trees; other sections count their table rows, whether or not --limit prints them); SECTION=COUNT, repeatable
     #[arg(long, global = true, value_name = "SECTION=COUNT", value_parser = parse_fail_on)]
     pub fail_on: Vec<(String, usize)>,
 
@@ -125,11 +133,11 @@ pub struct Cli {
     #[arg(long, global = true, default_value_t = 20, value_name = "N")]
     pub limit: usize,
 
-    /// Also list re-read file paths (rereads only)
+    /// Also list re-read and contested file paths, live session working folders and stranded unattended work-tree paths
     #[arg(long, global = true)]
     pub paths: bool,
 
-    /// Also give input-side cost by Git branch (models only)
+    /// Also give input-side cost by Git branch (models) and Git branch names for stranded --paths
     #[arg(long, global = true)]
     pub by_branch: bool,
 
@@ -184,6 +192,14 @@ fn parse_fail_on_delta(s: &str) -> Result<(String, f64), String> {
     Ok((name.to_owned(), pct))
 }
 
+/// A positive finite number of days for `bigsister stranded --days`.
+fn parse_positive_days(s: &str) -> Result<f64, String> {
+    match s.parse::<f64>() {
+        Ok(d) if d.is_finite() && d > 0.0 && d <= 36_500.0 => Ok(d),
+        _ => Err("expected a finite number of days above 0 and at most 36500".to_owned()),
+    }
+}
+
 /// What to report.
 #[derive(Subcommand, Debug, Clone, PartialEq)]
 pub enum Command {
@@ -201,23 +217,46 @@ pub enum Command {
     Polls,
     /// Files read again after a context compaction, or with no change seen (Claude, Codex, pi, OpenCode, Qwen)
     Rereads,
-    /// Tool calls by tool: result sizes, errors, error cascades and retry churn (Claude, pi, OpenCode, Gemini, Qwen, Antigravity, Cline, OTLP)
+    /// Tool calls by tool: result sizes, errors, error cascades and retry churn (Claude, pi, OpenCode, Gemini, Qwen, Antigravity, Cline, Cursor, Copilot, OpenClaw, OTLP)
     Tools,
-    /// Cache writes by cause: new context, or rebuilds after an idle gap, a model switch or otherwise (Claude)
+    /// Cache writes by cause: new context, or rebuilds after an idle gap, a model switch or otherwise; sub-TTL cache busts, rebuild reasons and rebuilds abnormal against the session's prior cache reads (Claude)
     Cache,
-    /// Input-side cost by model, reasoning effort and subagent type, and subagents on their parent's top-priced model (Claude, OTLP)
+    /// Input-side cost by model, reasoning effort and subagent type, and subagents on their parent's top-priced model (Claude, Cursor, Copilot, Hermes, OpenClaw, OTLP)
     Models,
     /// Hook durations, cancellations and timeouts (Claude)
     Hooks,
     /// Permission decisions on tool calls, allowed and blocked, by cause and tool (Claude)
     Permissions,
-    /// Compare tokens, cache hit %, cost, turns, compactions and waste across 2 session sets, time windows or saved baseline files
+    /// Files written by 2 or more distinct sessions during overlapping wall-clock intervals (Claude, Codex, pi, OpenCode, Gemini, Qwen, Antigravity, Cline, Cursor, Copilot, OpenClaw)
+    Contested,
+    /// Recent and active sessions: live, cut off or idle state, Claude process check and Codex usage limit (Claude, Codex, Antigravity)
+    Live {
+        /// List only this Claude session, Codex thread or Antigravity conversation id, whatever its age
+        #[arg(long, value_name = "ID", value_parser = clap::builder::NonEmptyStringValueParser::new())]
+        session: Option<String>,
+        /// Claude Code process registry folder [default: ~/.claude/sessions]
+        #[arg(long, value_name = "DIR")]
+        claude_sessions_root: Option<PathBuf>,
+    },
+    /// Dirty, unpushed or push-status-unknown Git work trees with no live agent session working in them
+    Stranded {
+        /// Folder searched up to 3 levels deep for Git repositories and their linked worktrees; repeatable
+        #[arg(long = "root", required = true, value_name = "DIR")]
+        roots: Vec<PathBuf>,
+        /// Ignore dirty, unpushed or push-status-unknown work trees whose newest change is older than this many days (above 0, up to 36500)
+        #[arg(long, default_value_t = 3.0, value_name = "DAYS", value_parser = parse_positive_days)]
+        days: f64,
+        /// Claude Code process registry folder [default: ~/.claude/sessions]
+        #[arg(long, value_name = "DIR")]
+        claude_sessions_root: Option<PathBuf>,
+    },
+    /// Compare tokens, cache hit %, sub-TTL cache busts, cost, turns, compactions and waste across 2 session sets, time windows or saved baseline files
     Diff {
         /// Baseline session folder, saved baseline JSON file, or time window (START..END, e.g. 14d..7d)
         before: String,
         /// Comparison session folder, saved baseline JSON file, or time window (START..END, e.g. 7d..now)
         after: String,
-        /// Exit with 3 when a diff metric's percentage increase exceeds PCT; METRIC=PCT, repeatable (e.g. input_usd_est=10)
+        /// Exit with 3 when a diff metric rises by more than PCT percent, rises from 0, or cannot be evaluated (unpriced replies, or no transcript files on a side); METRIC is a row of the diff table; METRIC=PCT, repeatable (e.g. input_usd_est=10)
         #[arg(long, value_name = "METRIC=PCT", value_parser = parse_fail_on_delta)]
         fail_on_delta: Vec<(String, f64)>,
     },
@@ -263,6 +302,8 @@ pub enum AgentChoice {
     CopilotCli,
     CopilotVscode,
     CopilotApp,
+    Hermes,
+    Openclaw,
     Otlp,
     All,
 }
@@ -281,5 +322,14 @@ mod tests {
             parse_fail_on_delta("turns=12.5").unwrap(),
             ("turns".to_owned(), 12.5)
         );
+    }
+
+    #[test]
+    fn parse_positive_days_checks_bounds_and_finiteness() {
+        for bad in ["0", "-1", "NaN", "inf", "36500.1", "abc"] {
+            assert!(parse_positive_days(bad).is_err(), "{bad}");
+        }
+        assert_eq!(parse_positive_days("0.5").unwrap(), 0.5);
+        assert_eq!(parse_positive_days("36500").unwrap(), 36_500.0);
     }
 }

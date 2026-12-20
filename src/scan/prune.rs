@@ -187,6 +187,7 @@ pub(crate) struct SlimAssistant {
     pub(crate) attribution_agent: OptLabel,
     pub(crate) git_branch: Option<CompactId>,
     pub(crate) entrypoint: Option<CompactId>,
+    pub(crate) cwd: OptLabel,
     pub(crate) message_is_object: bool,
     pub(crate) msg_id: Option<CompactId>,
     pub(crate) model: Option<CompactId>,
@@ -204,6 +205,7 @@ impl SlimAssistant {
             + self.attribution_agent.heap_bytes()
             + opt(&self.git_branch)
             + opt(&self.entrypoint)
+            + self.cwd.heap_bytes()
             + opt(&self.msg_id)
             + opt(&self.model)
     }
@@ -270,12 +272,17 @@ pub(crate) mod bits {
     pub const RAW_HOOK: u64 = 1 << 29;
     pub const UNICODE_ESC: u64 = 1 << 30;
     pub const TYPE_API_REQUEST_PREFIX: u64 = 1 << 32;
+    pub const CWD_Q: u64 = 1 << 33;
+    pub const MCP_INSTRUCTIONS_Q: u64 = 1 << 34;
+    pub const PROMPT_SNAPSHOT_Q: u64 = 1 << 35;
 
     pub const CACHE_META: u64 = API_REQUEST_Q
         | API_SHAPE_Q
         | DEFERRED_TOOLS_Q
         | MCP_TOOLS_Q
         | TOOLS_DELTA_Q
+        | MCP_INSTRUCTIONS_Q
+        | PROMPT_SNAPSHOT_Q
         | REWIND_Q
         | MICROCOMPACT_Q;
 
@@ -289,6 +296,8 @@ pub(crate) mod bits {
         | RAW_DEFERRED
         | RAW_MCP_TOOLS
         | RAW_TOOLS_DELTA
+        | MCP_INSTRUCTIONS_Q
+        | PROMPT_SNAPSHOT_Q
         | RAW_REWIND
         | RAW_MICROCOMPACT
         | RAW_SKILL_LISTING
@@ -297,7 +306,7 @@ pub(crate) mod bits {
         | UNICODE_ESC;
 }
 
-const CLAUDE_PATTERNS: [&str; 33] = [
+const CLAUDE_PATTERNS: [&str; 36] = [
     "\"type\":\"assistant\"",
     "\"type\":\"user\"",
     "\"assistant\"",
@@ -331,6 +340,9 @@ const CLAUDE_PATTERNS: [&str; 33] = [
     "\\u",
     "\"message\":{\"model\":\"",
     "\"type\":\"api-request",
+    "\"cwd\"",
+    "\"mcp_instructions_delta\"",
+    "\"prompt_snapshot\"",
 ];
 
 static CLAUDE_AC: LazyLock<AhoCorasick> = LazyLock::new(|| {
@@ -370,9 +382,7 @@ impl ClaudeLineScan {
 
     pub(super) fn hints(self) -> LineHints {
         let mut h = 0u8;
-        if self.mask & bits::TYPE_ASSISTANT != 0 {
-            h |= LineHints::TYPE_ASSISTANT | LineHints::ASSISTANT;
-        } else if self.mask & bits::ASSISTANT_Q != 0 {
+        if self.mask & bits::ASSISTANT_Q != 0 {
             h |= LineHints::ASSISTANT;
         }
         if self.mask & bits::TOOL_USE_Q != 0 {

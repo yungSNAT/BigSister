@@ -96,6 +96,8 @@ pub struct Cache {
     previous: Option<Previous>,
     /// Whether a reply of the session so far wrote at the 1-hour lifetime.
     one_hour: bool,
+    /// Whether the session's active cache lifetime (5m vs 1h) is proven by recorded splits.
+    ttl_known: bool,
     /// Whether the next reply's writes are all new context: a compaction came after the
     /// previous reply, or a reply did not read.
     fresh: bool,
@@ -127,6 +129,7 @@ pub(super) struct Usage {
     pub(super) write: u64,
     /// The write price multiplier, weighted by the tokens written at each lifetime.
     pub(super) multiplier: f64,
+    five_minute: bool,
     one_hour: bool,
     /// Whether the reply records its split by lifetime.
     pub(super) split: bool,
@@ -289,13 +292,14 @@ fn build_usage(
         read,
         write,
         multiplier,
+        five_minute: five > 0,
         one_hour: hour > 0,
         split: split.is_some(),
     })
 }
 
 fn cache_wants(_s: &Session, line: &str) -> bool {
-    line.contains("\"type\":\"assistant\"")
+    line.contains("\"assistant\"")
         || line.contains("\"compact_boundary\"")
         || cache_bust::wants_meta(line)
 }
@@ -323,12 +327,13 @@ impl Detector for Cache {
 
     fn claude_scan_bits(&self) -> Option<(u64, u64)> {
         use crate::scan::claude_bits as b;
-        Some((b::TYPE_ASSISTANT | b::COMPACT_Q | b::CACHE_META, 0))
+        Some((b::ASSISTANT_Q | b::COMPACT_Q | b::CACHE_META, 0))
     }
 
     fn begin(&mut self, _s: &Session) {
         self.previous = None;
         self.one_hour = false;
+        self.ttl_known = false;
         self.fresh = false;
         self.unreadable = None;
         self.ids.clear();
@@ -483,7 +488,11 @@ impl Detector for Cache {
             .into_iter()
             .chain(self.busts.summary(opts))
             .collect(),
-            tables: vec![self.table(opts), self.busts.table(opts)],
+            tables: vec![
+                self.table(opts),
+                self.busts.table(opts),
+                self.busts.reasons_table(opts),
+            ],
             notes: notes(opts),
         }
     }
@@ -569,6 +578,7 @@ impl Cache {
         };
         self.ids.extend(id);
         self.skipped += u64::from(in_window);
+        self.ttl_known &= self.one_hour;
         true
     }
 
@@ -621,6 +631,9 @@ impl Cache {
             write_mult: u.multiplier,
             price: meta.price,
             fresh: self.fresh,
+            one_hour_session: self.one_hour,
+            one_hour_write: u.one_hour,
+            ttl_known: self.ttl_known,
             uuid: meta.uuid,
             parent_uuid: meta.parent_uuid,
             has_tool_load: meta.has_tool_load,
@@ -637,12 +650,19 @@ impl Cache {
                 self.idle |= cause == Cause::Idle && rebuilt > 0;
             }
         }
-        self.one_hour |= u.one_hour;
         self.fresh = false;
         self.set_previous(u, reply);
     }
 
     fn set_previous(&mut self, u: &Usage, reply: &Reply<'_>) {
+        if u.one_hour {
+            self.one_hour = true;
+            self.ttl_known = true;
+        } else if u.five_minute {
+            self.ttl_known = true;
+        } else if u.write > 0 && !self.one_hour {
+            self.ttl_known = false;
+        }
         if let Some(prev) = self.previous.as_mut() {
             prev.read = u.read;
             prev.write = u.write;

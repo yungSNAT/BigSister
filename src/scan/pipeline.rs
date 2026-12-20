@@ -406,6 +406,34 @@ pub(super) fn scan_copilot_app(
     scan_synthetic_sessions(root, items, window, dets, active, st, earlier);
 }
 
+/// Scans each session of each Hermes Agent or OpenClaw SQLite store under `root`, as
+/// [`crate::hermes::read_root`] and [`crate::openclaw::read_root`] give them, as one
+/// transcript. A store that cannot be read counts as one unreadable file, with the reason
+/// the reader gives.
+pub(super) fn scan_sqlite_stores(
+    agent: Agent,
+    root: &Path,
+    window: &Window<'_>,
+    dets: &mut [&mut (dyn Detector + 'static)],
+    active: &[usize],
+    st: &mut RootStats,
+    earlier: &mut Earlier,
+) {
+    let stores = if agent == Agent::Hermes {
+        crate::hermes::read_root(root)
+    } else {
+        crate::openclaw::read_root(root)
+    };
+    let items = stores
+        .into_iter()
+        .flat_map(|(_, read)| match read {
+            Ok(sessions) => sessions.into_iter().map(|lines| Ok((lines, 0))).collect(),
+            Err(reason) => vec![Err(reason)],
+        })
+        .collect();
+    scan_synthetic_sessions(root, items, window, dets, active, st, earlier);
+}
+
 fn scan_synthetic_sessions(
     root: &Path,
     items: Vec<Result<(Vec<String>, u64), String>>,

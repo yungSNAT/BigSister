@@ -1,0 +1,15 @@
+# Language choices
+
+BigSister and its offline maintenance command use Rust. Run the pricing comparison from the checkout:
+
+```sh
+cargo run --locked --manifest-path tools/check-prices-drift/Cargo.toml -- --bundled src/prices.json --reference reference.json --json
+```
+
+The command reads both snapshots under the supplied `--root` (defaulting to the current directory). It prints the comparison to standard output and exits 0 when the prices agree, 1 when an input cannot be read or parsed and 2 when prices differ. The separate crate keeps this command and its exact float parsing out of the distributed BigSister binary.
+
+## Benchmark kit
+
+`bench/sup.c` is the static supervisor inside the Linux sandbox. Its small compiler and runtime requirements let the fixture monitor run in an isolated root without installing Rust or its dependencies there. The supervisor and its published benchmark receipts remain in their recorded stack to preserve comparable measurements.
+
+`bench/run.sh` uses Bash to configure namespaces, assemble the isolated root and run the benchmark tools. The benchmark instructions and published commands rely on that entry point. The measurement and report logic lives in the Rust crate under `bench/`.

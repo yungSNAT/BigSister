@@ -56,14 +56,14 @@ impl Detector for Startup {
             return false;
         }
         let shape = !self.cur.shape_seen && line.contains("\"type\":\"api-request-shape\"");
-        shape || line.contains("\"type\":\"attachment\"") || line.contains("\"type\":\"assistant\"")
+        shape || line.contains("\"type\":\"attachment\"") || line.contains("\"assistant\"")
     }
 
     fn prefilter(&self) -> Option<crate::scan::Prefilter> {
         Some(crate::scan::Prefilter::Superset(|_, line| {
             line.contains("\"type\":\"api-request-shape\"")
                 || line.contains("\"type\":\"attachment\"")
-                || line.contains("\"type\":\"assistant\"")
+                || line.contains("\"assistant\"")
         }))
     }
 
@@ -74,7 +74,7 @@ impl Detector for Startup {
         Some(
             (!self.cur.shape_seen && h.has(crate::scan::LineHints::API_REQUEST_SHAPE))
                 || h.has(crate::scan::LineHints::ATTACHMENT)
-                || h.has(crate::scan::LineHints::TYPE_ASSISTANT),
+                || h.has(crate::scan::LineHints::ASSISTANT),
         )
     }
 
@@ -88,10 +88,7 @@ impl Detector for Startup {
 
     fn claude_scan_bits(&self) -> Option<(u64, u64)> {
         use crate::scan::claude_bits as b;
-        Some((
-            0,
-            b::API_SHAPE_TYPE | b::ATTACHMENT_TYPE | b::TYPE_ASSISTANT,
-        ))
+        Some((0, b::API_SHAPE_TYPE | b::ATTACHMENT_TYPE | b::ASSISTANT_Q))
     }
 
     fn done(&self, s: &Session) -> bool {

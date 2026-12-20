@@ -10,6 +10,9 @@ pub mod cursor;
 pub mod detectors;
 pub mod diff;
 pub mod gemini;
+pub mod hermes;
+pub mod live;
+pub mod openclaw;
 pub mod opencode;
 pub mod otlp;
 pub mod pi;
@@ -94,13 +97,26 @@ fn run_non_detector(cli: &Cli) -> Result<Option<(String, u8, Vec<String>)>, Stri
             reject_gate(cli)?;
             diff::save_baseline(cli, out, label.as_deref()).map(|s| Some((s, 0, Vec::new())))
         }
+        cli::Command::Live {
+            session,
+            claude_sessions_root,
+        } => live::run_live(cli, session.as_deref(), claude_sessions_root.as_deref()).map(Some),
+        cli::Command::Stranded {
+            roots,
+            days,
+            claude_sessions_root,
+        } => live::run_stranded(cli, roots, *days, claude_sessions_root.as_deref()).map(Some),
         _ => Ok(None),
     }
 }
 
 /// The exit code and its messages: 4 when fewer files than `--min-files` hold a record in the
 /// window, since a count over too little evidence means nothing, else 3 on any breach, else 0.
-fn verdict(cli: &Cli, stats: &[scan::RootStats], breaches: Vec<String>) -> (u8, Vec<String>) {
+pub(crate) fn verdict(
+    cli: &Cli,
+    stats: &[scan::RootStats],
+    breaches: Vec<String>,
+) -> (u8, Vec<String>) {
     let files: u64 = stats.iter().map(|r| r.files_with_records).sum();
     match cli.min_files {
         Some(min) if files < min => (
@@ -134,7 +150,7 @@ fn reject_gate(cli: &Cli) -> Result<(), String> {
 
 /// The `--fail-on` thresholds exceeded. Detectors may supply a deduplicated gate count (e.g.
 /// unique problem runs in `pipes`); otherwise sections count table rows, including `--limit` omitted.
-fn breaches(
+pub(crate) fn breaches(
     cli: &Cli,
     sections: &[report::Section],
     gate: &[(&'static str, usize)],
@@ -256,7 +272,7 @@ fn completions(shell: clap_complete::Shell) -> String {
 }
 
 /// Where the window starts: `--since`, or the sample's own start with `--sample`.
-fn window_start(cli: &Cli) -> Result<Option<jiff::Timestamp>, String> {
+pub(crate) fn window_start(cli: &Cli) -> Result<Option<jiff::Timestamp>, String> {
     let when = if cli.sample {
         sample::SINCE
     } else {
@@ -387,6 +403,8 @@ pub(crate) fn allows_agent(cli: &Cli, agent: Agent) -> bool {
         AgentChoice::CopilotCli => agent == Agent::CopilotCli,
         AgentChoice::CopilotVscode => agent == Agent::CopilotVscode,
         AgentChoice::CopilotApp => agent == Agent::CopilotApp,
+        AgentChoice::Hermes => agent == Agent::Hermes,
+        AgentChoice::Openclaw => agent == Agent::OpenClaw,
         AgentChoice::Otlp => agent == Agent::Otlp,
     }
 }
@@ -408,12 +426,14 @@ pub(crate) fn single_agent(cli: &Cli) -> Option<Agent> {
         AgentChoice::CopilotCli => Some(Agent::CopilotCli),
         AgentChoice::CopilotVscode => Some(Agent::CopilotVscode),
         AgentChoice::CopilotApp => Some(Agent::CopilotApp),
+        AgentChoice::Hermes => Some(Agent::Hermes),
+        AgentChoice::Openclaw => Some(Agent::OpenClaw),
         AgentChoice::Otlp => Some(Agent::Otlp),
     }
 }
 
 /// Each agent, the folders its option gives and its usual folder under the home folder.
-fn candidates(cli: &Cli) -> [(Agent, &[PathBuf], &'static str); 14] {
+fn candidates(cli: &Cli) -> [(Agent, &[PathBuf], &'static str); 16] {
     [
         (Agent::Claude, &cli.claude_root, ".claude/projects"),
         (Agent::Codex, &cli.codex_root, ".codex/sessions"),
@@ -444,6 +464,16 @@ fn candidates(cli: &Cli) -> [(Agent, &[PathBuf], &'static str); 14] {
             ".config/Code/User/workspaceStorage",
         ),
         (Agent::CopilotApp, &cli.copilot_app_root, ".copilot/app"),
+        (
+            Agent::Hermes,
+            &cli.hermes_root,
+            if cfg!(windows) {
+                "AppData/Local/hermes"
+            } else {
+                ".hermes"
+            },
+        ),
+        (Agent::OpenClaw, &cli.openclaw_root, ".openclaw"),
         (Agent::Otlp, &cli.otlp_root, ""),
     ]
 }
@@ -734,6 +764,8 @@ mod codex_archive_tests {
             (AgentChoice::CopilotCli, Some(Agent::CopilotCli)),
             (AgentChoice::CopilotVscode, Some(Agent::CopilotVscode)),
             (AgentChoice::CopilotApp, Some(Agent::CopilotApp)),
+            (AgentChoice::Hermes, Some(Agent::Hermes)),
+            (AgentChoice::Openclaw, Some(Agent::OpenClaw)),
             (AgentChoice::Otlp, Some(Agent::Otlp)),
         ];
         for (choice, expected) in cases {

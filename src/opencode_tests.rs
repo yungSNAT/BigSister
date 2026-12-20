@@ -56,6 +56,46 @@ fn a_step_left_without_its_finish_keeps_its_calls() {
     );
 }
 
+#[test]
+fn recovered_message_totals_never_add_to_recorded_step_usage() {
+    let parts = [
+        part("p0", &json!({"type": "step-start"})),
+        part("p1", &call("a")),
+        part(
+            "p2",
+            &json!({"type": "step-finish", "tokens": {"input": 8, "output": 3}}),
+        ),
+        part("p3", &json!({"type": "step-start"})),
+        part("p4", &call("b")),
+        part(
+            "p5",
+            &json!({"type": "step-finish", "tokens": {"input": 5, "output": 2}}),
+        ),
+    ];
+    let message_data = r#"{"role":"assistant","tokens":{"input":13,"output":5}}"#;
+    // Replay the aggregate beside both calls, then with the last finish missing.
+    // The aggregate is neither an extra call nor evidence of a particular step's cost.
+    for (recorded, last_usage) in [
+        (&parts[..], json!({"input_tokens":5,"output_tokens":2})),
+        (&parts[..5], json!({})),
+    ] {
+        let mut lines = Vec::new();
+        message("m", 0, message_data, recorded, &mut lines);
+        let assistants: Vec<Value> = lines
+            .iter()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .filter(|row| row["type"] == "assistant")
+            .collect();
+        assert_eq!(assistants.len(), 2);
+        assert_eq!(
+            assistants[0]["message"]["usage"],
+            json!({"input_tokens":8,"output_tokens":3})
+        );
+        assert_eq!(assistants[1]["message"]["usage"], last_usage);
+        assert_eq!(assistants[1]["message"]["content"][0]["id"], "b");
+    }
+}
+
 /// Only `TABLES` can be read through the connection `open` gives.
 #[test]
 fn a_table_other_than_sessions_messages_and_parts_is_refused() {

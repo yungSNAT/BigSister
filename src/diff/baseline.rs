@@ -32,6 +32,8 @@ const VALID_AGENTS: &[&str] = &[
     "copilotcli",
     "copilotvscode",
     "copilotapp",
+    "hermes",
+    "openclaw",
     "otlp",
 ];
 
@@ -199,6 +201,8 @@ pub(super) fn agent_from_name(name: &str) -> Option<Agent> {
         "copilot-cli" => Some(Agent::CopilotCli),
         "copilot-vscode" => Some(Agent::CopilotVscode),
         "copilot-app" => Some(Agent::CopilotApp),
+        "hermes" => Some(Agent::Hermes),
+        "openclaw" => Some(Agent::OpenClaw),
         "otlp" => Some(Agent::Otlp),
         _ => None,
     }

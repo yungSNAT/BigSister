@@ -348,6 +348,15 @@ impl<'a> Scanner<'a> {
         }
     }
 
+    fn read_opt_cwd(&mut self) -> Result<OptLabel, ()> {
+        self.skip_ws();
+        if self.peek() == Some(b'n') {
+            self.expect_bytes(b"null")?;
+            return Ok(OptLabel::Missing);
+        }
+        self.read_opt_label()
+    }
+
     fn read_opt_id(&mut self) -> Result<Option<CompactId>, ()> {
         match self.read_opt_label()? {
             OptLabel::Str(id) => Ok(Some(id)),
@@ -461,6 +470,7 @@ impl<'a> Scanner<'a> {
             "attributionAgent" => out.attribution_agent = self.read_opt_label()?,
             "gitBranch" => out.git_branch = self.read_opt_id()?,
             "entrypoint" => out.entrypoint = self.read_opt_id()?,
+            "cwd" => out.cwd = self.read_opt_cwd()?,
             "message" => self.read_message(out)?,
             _ => return Ok(false),
         }

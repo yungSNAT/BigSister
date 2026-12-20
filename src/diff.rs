@@ -442,6 +442,8 @@ fn dir_roots(cli: &Cli, path: &Path) -> Vec<(Agent, PathBuf)> {
         (Agent::CopilotCli, "copilot-cli"),
         (Agent::CopilotVscode, "copilot-vscode"),
         (Agent::CopilotApp, "copilot-app"),
+        (Agent::Hermes, "hermes"),
+        (Agent::OpenClaw, "openclaw"),
         (Agent::Otlp, "otlp"),
     ];
     let found: Vec<(Agent, PathBuf)> = subdirs

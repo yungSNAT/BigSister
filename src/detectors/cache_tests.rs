@@ -45,6 +45,7 @@ fn read_and_wrote(at: &str, read: u64, write: u64) -> Reply<'static> {
             read,
             write,
             multiplier: WRITE_5M,
+            five_minute: false,
             one_hour: false,
             split: true,
         },

@@ -1,4 +1,6 @@
 name: ci
+# Record the tested merge even when GitHub omits the fork link from workflow_run.
+run-name: ${{ github.event_name == 'pull_request' && format('PR {0} {1} {2} {3}', github.event.number, github.base_ref, github.event.pull_request.base.sha, github.sha) || '' }}
 
 on:
   push:
@@ -14,14 +16,85 @@ permissions:
   contents: read
 
 jobs:
-  check:
-    name: check (${{ matrix.os }})
+  # Classifies pull-request diffs so pure documentation PRs skip the heavy Rust
+  # compile/coverage jobs while keeping every required check name stable. Pushes
+  # to main, manual runs and any uncertain or failing classification run full CI.
+  changes:
+    name: detect changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    defaults:
+      run:
+        shell: bash
+    outputs:
+      code: ${{ steps.detect.outputs.code }}
+    steps:
+      - name: Check out repository for pull request diff
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Classify changed files
+        id: detect
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" != "pull_request" ]; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          tmp="$(mktemp)"
+          trap 'rm -f "$tmp"' EXIT
+          diff_ok=0
+          if git rev-parse --verify -q HEAD^2 >/dev/null 2>&1; then
+            if git diff --no-renames --name-only -z HEAD^1 HEAD > "$tmp" 2>/dev/null; then
+              diff_ok=1
+            fi
+          elif [ -n "$BASE_SHA" ] && [ -n "$HEAD_SHA" ]; then
+            if git diff --no-renames --name-only -z "${BASE_SHA}...${HEAD_SHA}" > "$tmp" 2>/dev/null; then
+              diff_ok=1
+            fi
+          fi
+          if [ "$diff_ok" -ne 1 ]; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          code=false
+          files=0
+          # RELEASE_NOTES.md and VERSION are verified by tests/cli.rs, so they stay out of this allowlist.
+          while IFS= read -r -d '' path; do
+            files=$((files + 1))
+            case "$path" in
+              ""|*".."*|/*)
+                code=true
+                break
+                ;;
+              README.md|llms.txt|SECURITY.md|NOTICE|LICENSE|PORTING.md|docs/*.md|.github/assets/*.svg|skills/*.md)
+                ;;
+              *)
+                code=true
+                break
+                ;;
+            esac
+          done < "$tmp"
+          if [ "$files" -eq 0 ]; then
+            code=true
+          fi
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+
+  # Non-matrix per-OS jobs keep required check names (`check (ubuntu-latest)` and
+  # `check (windows-latest)`) stable even when skipped on a docs-only PR; a
+  # skipped matrix job would collapse to the literal template string instead.
+  check-ubuntu:
+    name: check (ubuntu-latest)
+    needs: [changes]
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code != 'false') }}
     timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
     defaults:
       run:
         shell: bash
@@ -32,9 +105,9 @@ jobs:
       # The published coverage includes the Unix and Windows code paths.
       - name: Install the pinned cargo-llvm-cov
         if: runner.os != 'macOS'
-        uses: taiki-e/install-action@b5eb9569a29786d1a546d194cfecdb4cb75a3814 # v2.90.14
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
-          tool: cargo-llvm-cov@0.9.1
+          tool: cargo-llvm-cov@0.9.4
           fallback: none
       # rustup installs the toolchain pinned in rust-toolchain.toml.
       - name: Install the Rust toolchain
@@ -46,9 +119,16 @@ jobs:
         run: |
           cargo fmt --check
           cargo clippy --locked --all-targets -- -D warnings
+          cargo fmt --check --manifest-path tools/check-prices-drift/Cargo.toml
+          cargo clippy --locked --all-targets --manifest-path tools/check-prices-drift/Cargo.toml -- -D warnings
           if [ "$RUNNER_OS" != macOS ]; then
             rustup component add llvm-tools
             cargo llvm-cov --locked --remap-path-prefix --lcov --output-path coverage.lcov
+            cargo llvm-cov --locked --manifest-path tools/check-prices-drift/Cargo.toml --remap-path-prefix --lcov --output-path pricing-drift.lcov
+            # llvm-cov can finish without a newline. Keep the next source record separate.
+            printf '\n' >> coverage.lcov
+            sed 's|^SF:|SF:tools/check-prices-drift/|' pricing-drift.lcov >> coverage.lcov
+            grep -q '^SF:tools/check-prices-drift/' coverage.lcov
             if [ "$RUNNER_OS" = Windows ]; then
               sed -i '/^SF:/s|\\|/|g' coverage.lcov
             fi
@@ -56,10 +136,17 @@ jobs:
             cargo test --doc --locked
           else
             cargo test --locked
+            cargo test --locked --manifest-path tools/check-prices-drift/Cargo.toml
           fi
           if [ "$RUNNER_OS" = Linux ]; then
             # The fuzz target runs only on a schedule; check that it still builds.
             cargo check --locked --manifest-path fuzz/Cargo.toml
+            # bench/run.sh needs root, so it runs by hand; check the kit's code and script.
+            cargo fmt --check --manifest-path bench/Cargo.toml
+            cargo clippy --locked --manifest-path bench/Cargo.toml --all-targets -- -D warnings
+            cargo test --locked --manifest-path bench/Cargo.toml
+            shellcheck bench/run.sh
+            gcc -Wall -Werror -O2 -static -o /dev/null bench/sup.c
           fi
           cargo build --locked --release
       - name: Run the release build on the fixtures
@@ -83,6 +170,17 @@ jobs:
           path: coverage.lcov
           retention-days: 1
 
+  check-windows:
+    name: check (windows-latest)
+    needs: [changes]
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code != 'false') }}
+    timeout-minutes: 30
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps: *check-steps
+
   # Holds the merged report Codecov reads at 100%. Codecov counts a line covered when
   # either the Linux or the Windows run covers it, so the floor takes each line's
   # highest count across both reports, prints each file:line still at 0 and fails on
@@ -90,7 +188,8 @@ jobs:
   # run's own summary, so it cannot hold the merged figure.
   coverage-floor:
     name: coverage floor
-    needs: [check]
+    needs: [check-ubuntu, check-windows]
+    if: ${{ !cancelled() && needs.check-ubuntu.result == 'success' && needs.check-windows.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -109,10 +208,18 @@ jobs:
   # The upload runs apart from the tests, so the OIDC token is never available whilst
   # test code runs. Pull requests upload too, so Codecov reports patch and project
   # coverage before a merge. A fork's pull request gets no OIDC token, so it is left out.
+  # On a confirmed docs-only PR where the check jobs were intentionally skipped, send
+  # an empty-upload notification so the required codecov/patch check does not hang.
   codecov:
     name: upload coverage to Codecov
-    needs: [check]
-    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    needs: [changes, check-ubuntu, check-windows]
+    if: >-
+      !cancelled() &&
+      (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) &&
+      ((needs.check-ubuntu.result == 'success' && needs.check-windows.result == 'success') ||
+       (github.event_name == 'pull_request' && needs.changes.result == 'success' &&
+        needs.changes.outputs.code == 'false' &&
+        needs.check-ubuntu.result == 'skipped' && needs.check-windows.result == 'skipped'))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     # A Codecov outage must not fail the checks.
@@ -124,16 +231,71 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - if: needs.check-ubuntu.result == 'success'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: coverage*
           path: reports
-      - uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+      - if: needs.check-ubuntu.result == 'success'
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           use_oidc: true
           version: v11.3.2
           files: reports/coverage/coverage.lcov,reports/coverage-windows/coverage.lcov
           disable_search: true
+          fail_ci_if_error: true
+      - name: Notify Codecov of docs-only skip
+        if: needs.check-ubuntu.result == 'skipped'
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          use_oidc: true
+          version: v11.3.2
+          run_command: empty-upload
+          force: true
+          fail_ci_if_error: true
+
+  # Public fork pull requests receive no OIDC token, so upload tokenlessly with read-only
+  # permissions and no secrets, keeping OIDC authentication intact for main and same-repo PRs.
+  codecov-fork:
+    name: upload fork coverage to Codecov
+    needs: [changes, check-ubuntu, check-windows]
+    if: >-
+      !cancelled() &&
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name != github.repository &&
+      ((needs.check-ubuntu.result == 'success' && needs.check-windows.result == 'success') ||
+       (needs.changes.result == 'success' && needs.changes.outputs.code == 'false' &&
+        needs.check-ubuntu.result == 'skipped' && needs.check-windows.result == 'skipped'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    continue-on-error: true
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - if: needs.check-ubuntu.result == 'success'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: coverage*
+          path: reports
+      - if: needs.check-ubuntu.result == 'success'
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          use_oidc: false
+          version: v11.3.2
+          files: reports/coverage/coverage.lcov,reports/coverage-windows/coverage.lcov
+          disable_search: true
+          fail_ci_if_error: true
+      - name: Notify Codecov of docs-only skip
+        if: needs.check-ubuntu.result == 'skipped'
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          use_oidc: false
+          version: v11.3.2
+          run_command: empty-upload
+          force: true
           fail_ci_if_error: true
 
   # The same steps on macOS, for pushes to main and manual runs only: the leg was

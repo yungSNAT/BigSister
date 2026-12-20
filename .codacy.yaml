@@ -1,6 +1,6 @@
 # Opengrep does not scan the integration tests under tests/, where its
 # temporary-folder rules flag fixtures; src/ is still scanned. Lizard's file-size
-# check skips lockfiles, which Cargo generates.
+# check skips lockfiles, which Cargo and npm generate.
 engines:
   opengrep:
     exclude_paths:
@@ -9,3 +9,4 @@ engines:
     exclude_paths:
       - "Cargo.lock"
       - "**/Cargo.lock"
+      - "**/package-lock.json"
