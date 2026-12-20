@@ -84,6 +84,8 @@ fn diff_cli(before: String, after: String, json: bool, csv: bool) -> Cli {
         usd_per_mtok: None,
         prices: None,
         prices_update: false,
+        on_write: false,
+        on_write_interval: 2,
     }
 }
 
