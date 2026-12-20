@@ -85,7 +85,13 @@ fn every_declared_conflict_involves_a_global_option() {
 /// above, so declaring one needs an enforcement and a test of its own.
 #[test]
 fn no_group_is_declared_on_the_command() {
-    assert_eq!(Cli::command().get_groups().count(), 0);
+    let command = Cli::command();
+    // The derive adds one group named after the struct, holding every option.
+    let declared: Vec<_> = command
+        .get_groups()
+        .filter(|g| g.get_id() != "Cli")
+        .collect();
+    assert!(declared.is_empty(), "{declared:?}");
 }
 
 #[test]
@@ -131,23 +137,4 @@ fn the_binary_exits_2_with_a_usage_error_for_opposite_sides() {
     assert!(out.stdout.is_empty());
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.starts_with("error: the argument '--csv' cannot be used with '--json'"));
-}
-
-#[test]
-fn zz_probe_clap_alone() {
-    let mut missed = std::collections::BTreeMap::<String, Vec<&str>>::new();
-    for (a, b) in declared_conflicts() {
-        for (place, words) in placements(&a, &b) {
-            if Cli::command().try_get_matches_from(&words).is_ok() {
-                missed
-                    .entry(format!("{} / {}", a.get_id(), b.get_id()))
-                    .or_default()
-                    .push(place);
-            }
-        }
-    }
-    for (pair, places) in &missed {
-        println!("MISSED {pair}: {places:?}");
-    }
-    println!("MISSED-PAIRS {}", missed.len());
 }
