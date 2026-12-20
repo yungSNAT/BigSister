@@ -2559,17 +2559,18 @@ fn help_says_pipes_reads_codex_commands_too() {
     );
 }
 
-/// `--help` names every source the scan reads, and the sections Cursor's and Copilot's
-/// transcripts feed, as `Models::agents` and `Tools::agents` list them.
+/// `--help` names every source the scan reads, and the sections Cursor's, Copilot's,
+/// Hermes Agent's and OpenClaw's records feed, as each detector's `agents` lists them.
 #[test]
 fn help_names_cursor_copilot_and_the_sections_they_feed() {
     let (code, stdout, _) = run(&["--help"]);
     assert_eq!(code, 0);
     let help = stdout.split_whitespace().collect::<Vec<_>>().join(" ");
     for want in [
-        "Reads Claude Code, Codex, pi, OpenCode, Gemini CLI, Qwen Code, Antigravity, Cline, Cursor and GitHub Copilot transcripts, and OTLP/JSON trace files",
-        "subagents on their parent's top-priced model (Claude, Cursor, Copilot, OTLP)",
-        "error cascades and retry churn (Claude, pi, OpenCode, Gemini, Qwen, Antigravity, Cline, Cursor, Copilot, OTLP)",
+        "Reads Claude Code, Codex, pi, OpenCode, Gemini CLI, Qwen Code, Antigravity, Cline, Cursor and GitHub Copilot transcripts, Hermes Agent, Reformed Agent and OpenClaw session stores, and OTLP/JSON trace files",
+        "subagents on their parent's top-priced model (Claude, Cursor, Copilot, Hermes, OpenClaw, OTLP)",
+        "error cascades and retry churn (Claude, pi, OpenCode, Gemini, Qwen, Antigravity, Cline, Cursor, Copilot, OpenClaw, OTLP)",
+        "overlapping wall-clock intervals (Claude, Codex, pi, OpenCode, Gemini, Qwen, Antigravity, Cline, Cursor, Copilot, OpenClaw)",
         "cache hit %, sub-TTL cache busts, cost, turns, compactions and waste",
     ] {
         assert!(help.contains(want), "{want}\n{stdout}");
@@ -2600,7 +2601,7 @@ fn help_gives_every_transcript_folder_a_default() {
             );
         }
     }
-    assert_eq!(roots, 14, "{stdout}");
+    assert_eq!(roots, 16, "{stdout}");
     for want in [
         "[default: ~/.config/Code/User/workspaceStorage]",
         "[default: ~/.copilot/app]",
@@ -2652,7 +2653,7 @@ fn skill_names_every_agent_folder_option_and_gate() {
             assert!(skill.contains(&format!("`--{flag}`")), "--{flag}");
         }
     }
-    assert_eq!(roots, 14);
+    assert_eq!(roots, 16);
     for want in [
         "bigsister baseline save",
         "saved baseline files",
@@ -2660,6 +2661,7 @@ fn skill_names_every_agent_folder_option_and_gate() {
         "--fail-on SECTION=COUNT",
         "--min-files N",
         "Cursor and GitHub Copilot",
+        "Hermes Agent, Reformed Agent and OpenClaw",
     ] {
         assert!(skill.contains(want), "{want}");
     }

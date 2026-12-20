@@ -7,8 +7,8 @@ use clap::{Parser, Subcommand, ValueEnum};
 /// Find where your coding agent's tokens go, from its own transcripts.
 ///
 /// Reads Claude Code, Codex, pi, OpenCode, Gemini CLI, Qwen Code, Antigravity, Cline, Cursor
-/// and GitHub Copilot transcripts, and OTLP/JSON trace files of GenAI spans, on this machine and prints names,
-/// counts and sizes. Never prints message text, tool inputs or tool outputs.
+/// and GitHub Copilot transcripts, Hermes Agent, Reformed Agent and OpenClaw session stores,
+/// and OTLP/JSON trace files of GenAI spans, on this machine and prints names, counts and sizes. Never prints message text, tool inputs or tool outputs.
 #[derive(Parser, Debug)]
 #[command(name = "bigsister", version)]
 pub struct Cli {
@@ -117,7 +117,7 @@ pub struct Cli {
     #[arg(long, global = true, conflicts_with_all = ["json", "csv"])]
     pub markdown: bool,
 
-    /// Print the report as one self-contained HTML page holding the tables --markdown prints, with no script and nothing fetched, to save as a file
+    /// Print the report as one self-contained HTML page holding the tables --markdown prints and an SVG bar chart of the ranked section, with no script and nothing fetched, to save as a file
     #[arg(long, global = true, conflicts_with_all = ["json", "csv", "markdown"])]
     pub html: bool,
 
@@ -217,17 +217,17 @@ pub enum Command {
     Polls,
     /// Files read again after a context compaction, or with no change seen (Claude, Codex, pi, OpenCode, Qwen)
     Rereads,
-    /// Tool calls by tool: result sizes, errors, error cascades and retry churn (Claude, pi, OpenCode, Gemini, Qwen, Antigravity, Cline, Cursor, Copilot, OTLP)
+    /// Tool calls by tool: result sizes, errors, error cascades and retry churn (Claude, pi, OpenCode, Gemini, Qwen, Antigravity, Cline, Cursor, Copilot, OpenClaw, OTLP)
     Tools,
-    /// Cache writes by cause: new context, or rebuilds after an idle gap, a model switch or otherwise (Claude)
+    /// Cache writes by cause: new context, or rebuilds after an idle gap, a model switch or otherwise; sub-TTL cache busts, rebuild reasons and rebuilds abnormal against the session's prior cache reads (Claude)
     Cache,
-    /// Input-side cost by model, reasoning effort and subagent type, and subagents on their parent's top-priced model (Claude, Cursor, Copilot, OTLP)
+    /// Input-side cost by model, reasoning effort and subagent type, and subagents on their parent's top-priced model (Claude, Cursor, Copilot, Hermes, OpenClaw, OTLP)
     Models,
     /// Hook durations, cancellations and timeouts (Claude)
     Hooks,
     /// Permission decisions on tool calls, allowed and blocked, by cause and tool (Claude)
     Permissions,
-    /// Files written by 2 or more distinct sessions during overlapping wall-clock intervals
+    /// Files written by 2 or more distinct sessions during overlapping wall-clock intervals (Claude, Codex, pi, OpenCode, Gemini, Qwen, Antigravity, Cline, Cursor, Copilot, OpenClaw)
     Contested,
     /// Recent and active sessions: live, cut off or idle state, Claude process check and Codex usage limit (Claude, Codex, Antigravity)
     Live {
