@@ -85,7 +85,7 @@ fn diff_cli(before: String, after: String, json: bool, csv: bool) -> Cli {
         prices: None,
         prices_update: false,
         on_write: false,
-        on_write_interval: 2,
+        on_write_interval: None,
     }
 }
 

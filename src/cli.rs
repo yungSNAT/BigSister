@@ -166,24 +166,18 @@ pub struct Cli {
     #[arg(long, global = true, conflicts_with_all = ["prices", "usd_per_mtok"])]
     pub prices_update: bool,
 
-    /// Print the report, then print it again each time a transcript file, session store or --prices file it reads is written, added, truncated or removed, until stopped with Ctrl-C; not with --sample, --prices-update, --csv, --html, --fail-on or --min-files, or with live, stranded, diff, baseline or completions
-    #[arg(
-        long,
-        global = true,
-        conflicts_with_all = ["sample", "prices_update", "csv", "html", "fail_on", "min_files"]
-    )]
+    /// Print the report, then print it again each time a transcript file, session store, Antigravity metadata file or --prices file it reads is written, added, truncated or removed, until stopped with Ctrl-C or until the first report after its output closes; a session store whose write-ahead log holds records is refused, so such a store cannot be watched whilst its agent runs; not with --sample, --prices-update, --csv, --html, --fail-on or --min-files, or with live, stranded, diff, baseline or completions
+    #[arg(long, global = true)]
     pub on_write: bool,
 
-    /// Seconds between --on-write's checks for writes, from 1 to 3600; after a write it waits for a check that finds none, or for 5 checks in a row that find one
+    /// Seconds between --on-write's checks for writes, from 1 to 3600 [default: 2]; after a write it waits for a check that finds none, or for 5 checks in a row that find one
     #[arg(
         long,
         global = true,
-        default_value_t = 2,
         value_name = "SECONDS",
-        value_parser = clap::value_parser!(u64).range(1..=3600),
-        requires = "on_write"
+        value_parser = clap::value_parser!(u64).range(1..=3600)
     )]
-    pub on_write_interval: u64,
+    pub on_write_interval: Option<u64>,
 }
 
 /// A price per million tokens: a finite number above 0 and at most 1000.

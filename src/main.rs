@@ -1,7 +1,7 @@
 use std::io::{ErrorKind, Write};
 use std::process::ExitCode;
 
-use clap::Parser;
+use clap::{CommandFactory, Parser};
 
 fn main() -> ExitCode {
     let mut args = std::env::args_os();
@@ -14,6 +14,11 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     let cli = bigsister::cli::Cli::parse();
+    if let Some(e) = bigsister::watch::refusal(&cli) {
+        bigsister::cli::Cli::command()
+            .error(clap::error::ErrorKind::ArgumentConflict, e)
+            .exit();
+    }
     if cli.on_write {
         let (mut out, mut err) = (std::io::stdout().lock(), std::io::stderr());
         return match bigsister::watch::run(&cli, &mut out, &mut err) {

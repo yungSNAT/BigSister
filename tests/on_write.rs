@@ -84,12 +84,18 @@ fn ended(child: &mut Child) -> ExitStatus {
     }
 }
 
-/// After a write, it prints the report again; with its output closed, that ends it with 0.
+/// A closed output is found only when a report is written: the watch goes on until a
+/// write prints the report again, which then ends it with 0.
 #[test]
 fn a_write_after_the_output_closes_ends_the_watch_with_success() {
     let root = claude_root("closed");
     let (mut child, out) = start(&root);
     drop(out);
+    std::thread::sleep(Duration::from_millis(2500));
+    assert!(
+        child.try_wait().expect("child status").is_none(),
+        "still watching with no write"
+    );
     let mut text = fs::read(FIXTURE).expect("fixture");
     text.extend_from_slice(&fs::read(FIXTURE).expect("fixture"));
     fs::write(root.join("s.jsonl"), text).expect("transcript written");
@@ -111,7 +117,23 @@ fn a_write_after_the_output_closes_ends_the_watch_with_success() {
     let _ = fs::remove_dir_all(&root);
 }
 
+/// Whether process `pid` ignores SIGINT, as `ps` reports it; false when `ps` cannot tell.
+#[cfg(unix)]
+fn ignores_interrupt(pid: &str) -> bool {
+    let Ok(out) = Command::new("ps")
+        .args(["-o", "sigignore=", "-p", pid])
+        .output()
+    else {
+        return false;
+    };
+    let mask = String::from_utf8_lossy(&out.stdout);
+    let mask = mask.trim().trim_start_matches("0x");
+    u64::from_str_radix(mask, 16).is_ok_and(|mask| mask & 2 != 0)
+}
+
 /// Ctrl-C ends it as the interrupt signal ends any program: no handler changes the status.
+/// A process started with SIGINT ignored, as some CI shells start jobs, keeps it ignored,
+/// so there the test cannot send it and is skipped.
 #[cfg(unix)]
 #[test]
 fn an_interrupt_ends_the_watch_by_the_signal() {
@@ -119,6 +141,11 @@ fn an_interrupt_ends_the_watch_by_the_signal() {
     let root = claude_root("interrupt");
     let (mut child, _out) = start(&root);
     let pid = child.id().to_string();
+    if ignores_interrupt(&pid) {
+        let _ = child.kill();
+        eprintln!("skipped: SIGINT was inherited as ignored, so the watch cannot get it");
+        return;
+    }
     let sent = Command::new("kill")
         .args(["-INT", &pid])
         .status()
@@ -128,32 +155,109 @@ fn an_interrupt_ends_the_watch_by_the_signal() {
     let _ = fs::remove_dir_all(&root);
 }
 
+/// Reports written to a file in a watched folder do not start the next report.
+#[cfg(unix)]
+#[test]
+fn its_own_output_in_a_watched_folder_starts_no_report() {
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("on-write-own-output");
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).expect("export folder");
+    let report = root.join("watch.json");
+    let file = fs::File::create(&report).expect("report file");
+    let root_arg = root.to_str().expect("UTF-8 path");
+    let mut child = bigsister(&[
+        "all",
+        "--json",
+        "--agent",
+        "otlp",
+        "--otlp-root",
+        root_arg,
+        "--since",
+        "2020-01-01T00:00:00Z",
+        "--on-write",
+        "--on-write-interval",
+        "1",
+    ])
+    .stdout(file)
+    .stderr(Stdio::null())
+    .spawn()
+    .expect("start bigsister");
+    std::thread::sleep(Duration::from_millis(4500));
+    let _ = child.kill();
+    let _ = child.wait();
+    let text = fs::read_to_string(&report).expect("reports");
+    assert_eq!(text.matches("\"tool\": \"bigsister\"").count(), 1, "{text}");
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// The options it refuses, on either side of the subcommand, end it as a usage error.
 #[test]
 fn refuses_what_it_cannot_watch() {
-    let usage: [&[&str]; 7] = [
-        &["all", "--on-write", "--sample"],
-        &["all", "--on-write", "--prices-update"],
-        &["all", "--on-write", "--csv"],
-        &["all", "--on-write", "--html"],
-        &["all", "--on-write", "--fail-on", "pipes=0"],
-        &["all", "--on-write", "--min-files", "1"],
-        &["all", "--on-write-interval", "5"],
+    let refused: [&[&str]; 6] = [
+        &["--sample"],
+        &["--prices-update"],
+        &["--csv"],
+        &["--html"],
+        &["--fail-on", "pipes=0"],
+        &["--min-files", "1"],
     ];
-    for args in usage {
+    for option in refused {
+        let before = [option, &["all", "--on-write"][..]].concat();
+        let after = [&["--on-write", "all"][..], option].concat();
+        for args in [before, after] {
+            let out = bigsister(&args).output().expect("run");
+            assert_eq!(out.status.code(), Some(2), "{args:?}");
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert!(err.contains("--on-write does not go with"), "{err}");
+        }
+    }
+    for args in [
+        &["all", "--on-write-interval", "5"][..],
+        &["--on-write-interval", "5", "all"],
+        &["live", "--on-write"],
+        &["--on-write", "stranded", "--root", "x"],
+    ] {
         let out = bigsister(args).output().expect("run");
         assert_eq!(out.status.code(), Some(2), "{args:?}");
+        assert!(out.stdout.is_empty(), "no report");
     }
     for interval in ["0", "3601", "0.5"] {
         let args = ["all", "--on-write", "--on-write-interval", interval];
         let out = bigsister(&args).output().expect("run");
         assert_eq!(out.status.code(), Some(2), "{interval}");
     }
-    let out = bigsister(&["live", "--on-write"]).output().expect("run");
-    assert_eq!(out.status.code(), Some(1));
-    let err = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        err.starts_with("bigsister: --on-write applies to the report commands"),
-        "{err}"
-    );
-    assert!(out.stdout.is_empty(), "no report");
+}
+
+/// A first run that fails ends it as the plain command ends, the interval given on
+/// either side of the subcommand.
+#[test]
+fn a_first_run_that_fails_ends_as_the_plain_command_does() {
+    let plain = bigsister(&["all", "--since", "nonsense"])
+        .output()
+        .expect("run");
+    assert_eq!(plain.status.code(), Some(1), "a runtime error");
+    for args in [
+        &["all", "--since", "nonsense", "--on-write"][..],
+        &[
+            "--on-write",
+            "all",
+            "--since",
+            "nonsense",
+            "--on-write-interval",
+            "5",
+        ],
+        &[
+            "--on-write-interval",
+            "5",
+            "all",
+            "--since",
+            "nonsense",
+            "--on-write",
+        ],
+    ] {
+        let out = bigsister(args).output().expect("run");
+        assert_eq!(out.status.code(), plain.status.code(), "{args:?}");
+        assert_eq!(out.stderr, plain.stderr, "{args:?}");
+        assert!(out.stdout.is_empty(), "no report");
+    }
 }

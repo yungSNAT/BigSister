@@ -158,24 +158,86 @@ fn a_run_that_fails_is_reported_and_the_watch_goes_on() {
     let _ = fs::remove_dir_all(&root);
 }
 
+/// `args` with `--on-write` on the other side of the subcommand `command` from `option`,
+/// each way round.
+fn both_sides(option: &[&str], command: &[&str]) -> [Vec<String>; 2] {
+    let watch: &[&str] = &["--on-write"];
+    let before = [option, command, watch].concat();
+    let after = [watch, command, option].concat();
+    [before, after].map(|args| args.into_iter().map(str::to_owned).collect())
+}
+
+fn refusal_of(args: &[String]) -> Option<String> {
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    refusal(&cli(&args))
+}
+
+#[test]
+fn refuses_options_it_cannot_watch_on_either_side_of_the_subcommand() {
+    let options: [&[&str]; 6] = [
+        &["--sample"],
+        &["--prices-update"],
+        &["--csv"],
+        &["--html"],
+        &["--fail-on", "pipes=0"],
+        &["--min-files", "1"],
+    ];
+    for option in options {
+        for args in both_sides(option, &["all"]) {
+            let want = format!("--on-write does not go with {}", option[0]);
+            assert_eq!(refusal_of(&args), Some(want), "{args:?}");
+        }
+    }
+}
+
 #[test]
 fn refuses_commands_it_cannot_watch() {
-    let args: [&[&str]; 3] = [
-        &["live", "--on-write"],
-        &["completions", "bash", "--on-write"],
-        &["diff", "1d..now", "2d..1d", "--on-write"],
+    let commands: [&[&str]; 5] = [
+        &["live"],
+        &["stranded", "--root", "x"],
+        &["diff", "1d..now", "2d..1d"],
+        &["baseline", "save", "b.json"],
+        &["completions", "bash"],
     ];
-    for args in args {
-        let mut out = Vec::new();
-        let refused = watch(&cli(args), &mut out, &mut io::sink(), |_| {}, 1);
-        assert!(
-            refused
-                .expect_err("refused")
-                .starts_with("--on-write applies"),
-            "{args:?}"
-        );
-        assert!(out.is_empty(), "no report for {args:?}");
+    for command in commands {
+        for args in both_sides(&[], command) {
+            let refused = refusal_of(&args).expect("refused");
+            assert!(refused.starts_with("--on-write applies"), "{args:?}");
+        }
     }
+}
+
+#[test]
+fn takes_the_interval_from_either_side_only_with_on_write() {
+    for args in both_sides(&["--on-write-interval", "5"], &["all"]) {
+        assert_eq!(refusal_of(&args), None, "{args:?}");
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        assert_eq!(cli(&args).on_write_interval, Some(5), "{args:?}");
+    }
+    for args in [
+        ["all", "--on-write-interval", "5"],
+        ["--on-write-interval", "5", "all"],
+    ] {
+        let refused = refusal(&cli(&args));
+        let want = "--on-write-interval needs --on-write";
+        assert_eq!(refused.as_deref(), Some(want), "{args:?}");
+    }
+    assert_eq!(refusal(&cli(&["all"])), None, "no watch, nothing to refuse");
+}
+
+#[test]
+fn a_first_run_that_fails_ends_the_watch_with_its_error() {
+    let root = claude_root("first-fails");
+    let root_arg = root.to_str().expect("UTF-8 path");
+    let plain = ["polls", "--agent", "claude", "--claude-root", root_arg];
+    let args = [&plain[..], &["--since", "nonsense"][..]].concat();
+    let mut out = Vec::new();
+    let watched = [&args[..], &["--on-write"][..]].concat();
+    let failed = watch(&cli(&watched), &mut out, &mut io::sink(), |_| {}, 1);
+    let plain_error = crate::run(&cli(&args)).expect_err("the plain run fails");
+    assert_eq!(failed, Err(plain_error), "the plain command's error");
+    assert!(out.is_empty(), "no report");
+    let _ = fs::remove_dir_all(&root);
 }
 
 /// Output that fails every write with the kind it holds.
@@ -263,16 +325,82 @@ fn the_digest_follows_transcripts_and_the_price_file() {
     let path = |p: &Path| p.to_str().expect("UTF-8 path").to_owned();
     let (root_arg, prices_arg) = (path(&root), path(&prices));
     let cli = cli(&["polls", "--claude-root", &root_arg, "--prices", &prices_arg]);
-    let first = digest(&cli, &[Agent::Claude]);
+    let first = digest(&cli, &[Agent::Claude], None);
     assert_eq!(
-        digest(&cli, &[Agent::Claude]),
+        digest(&cli, &[Agent::Claude], None),
         first,
         "no change, same digest"
     );
     fs::write(&prices, "{} ").expect("price file written");
-    let second = digest(&cli, &[Agent::Claude]);
+    let second = digest(&cli, &[Agent::Claude], None);
     assert_ne!(second, first, "the price file");
     fs::write(root.join("proj/s.jsonl"), "").expect("transcript truncated");
-    assert_ne!(digest(&cli, &[Agent::Claude]), second, "the transcript");
+    assert_ne!(
+        digest(&cli, &[Agent::Claude], None),
+        second,
+        "the transcript"
+    );
     let _ = fs::remove_dir_all(&root);
+}
+
+/// `polls` over the Claude transcripts in `root`.
+fn polls_over(root: &Path) -> Cli {
+    cli(&["polls", "--claude-root", root.to_str().expect("UTF-8 path")])
+}
+
+#[test]
+fn the_digest_follows_a_new_modified_time_at_the_same_length() {
+    let root = claude_root("modified");
+    let file = root.join("proj/s.jsonl");
+    let cli = polls_over(&root);
+    let first = digest(&cli, &[Agent::Claude], None);
+    let transcript = fs::File::options()
+        .write(true)
+        .open(&file)
+        .expect("transcript");
+    let modified = transcript
+        .metadata()
+        .and_then(|m| m.modified())
+        .expect("modified time");
+    transcript
+        .set_modified(modified - Duration::from_secs(3600))
+        .expect("modified time set");
+    assert_ne!(digest(&cli, &[Agent::Claude], None), first, "the new time");
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[cfg(unix)]
+#[test]
+fn the_digest_leaves_out_the_file_it_writes_to() {
+    let root = claude_root("own-output");
+    let file = root.join("proj/s.jsonl");
+    let cli = polls_over(&root);
+    let own = file_id(&fs::metadata(&file).expect("metadata"));
+    let first = digest(&cli, &[Agent::Claude], own);
+    fs::write(&file, "").expect("transcript truncated");
+    assert_eq!(digest(&cli, &[Agent::Claude], own), first, "its own output");
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn antigravity_metadata_files_are_watched_with_its_transcripts() {
+    let base = temp_dir("antigravity");
+    let brain = base.join("brain");
+    let generated = brain.join("abc").join(".system_generated");
+    let conversations = base.join("conversations");
+    let mut want = vec![
+        generated.join("logs").join("transcript.jsonl"),
+        generated.join("subagents").join("child.json"),
+        conversations.join("abc.db"),
+        conversations.join("abc.db-wal"),
+    ];
+    for file in &want {
+        fs::create_dir_all(file.parent().expect("folder")).expect("folders");
+        fs::write(file, "").expect("file");
+    }
+    let mut found = watched_files(Agent::Antigravity, &brain);
+    found.sort();
+    want.sort();
+    assert_eq!(found, want);
+    let _ = fs::remove_dir_all(&base);
 }
