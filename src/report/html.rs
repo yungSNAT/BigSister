@@ -192,7 +192,8 @@ fn chart_bar(out: &mut String, top: f64, label: &str, dollars: Option<f64>, max:
 }
 
 /// Renders sections as one HTML page: the sections, summaries, tables and notes
-/// [`super::markdown`] prints, with the figures [`super::text`] prints.
+/// [`super::markdown`] prints, with the figures [`super::text`] prints, and an inline SVG
+/// bar chart of the `ranked` section's estimated waste, with no script.
 #[must_use]
 pub fn html(meta: &Meta<'_>, sections: &[Section]) -> String {
     let heading = esc(&format!(

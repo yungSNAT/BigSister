@@ -216,7 +216,7 @@ In `diff`, Antigravity contributes to the poll estimates. The table's turn, inpu
 | `--json` | off | Print one JSON object with `schema_version` 2 |
 | `--csv` | off | Print the report's sections as one CSV table, one value a record; not with `--json` |
 | `--markdown` | off | Print the report as Markdown, a heading a section and a table for each table, with the figures the text report prints, to paste into a pull request or an issue; not with `--json` or `--csv` |
-| `--html` | off | Print the report as one self-contained HTML page with the tables `--markdown` prints, to save as a file and open in a browser: its styles are inline, it has no script and its content security policy lets it fetch nothing; every name and path is escaped; light or dark to suit the system; not with `--json`, `--csv` or `--markdown` |
+| `--html` | off | Print the report as one self-contained HTML page with the tables `--markdown` prints, to save as a file and open in a browser: its styles are inline, it has no script and its content security policy lets it fetch nothing; the `ranked` section also gets an inline SVG bar chart of estimated waste in US dollars, drawn without JavaScript; every name and path is escaped; light or dark to suit the system; not with `--json`, `--csv` or `--markdown` |
 | `--limit N` | 20 | Rows per table |
 | `--paths` | off | List re-read and contested file paths, `live` session working folders and `stranded` unattended work-tree paths |
 | `--by-branch` | off | Add a `models` table of input-side cost by the Git branch each reply records, and a `branch` column to `stranded --paths`; off by default, as branch names can be private |
