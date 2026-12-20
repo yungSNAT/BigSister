@@ -1,7 +1,7 @@
 //! Command-line interface.
 
-use std::path::PathBuf;
 use std::ffi::OsString;
+use std::path::PathBuf;
 
 use clap::parser::ValueSource;
 use clap::{ArgMatches, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};

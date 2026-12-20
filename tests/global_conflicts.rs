@@ -96,7 +96,14 @@ fn options_that_do_not_conflict_still_go_together() {
         &["bigsister", "--sample", "all", "--json"],
         &["bigsister", "--json", "all", "--sample"],
         &["bigsister", "--since", "1d", "all", "--claude-root", "x"],
-        &["bigsister", "--claude-root", "x", "all", "--codex-root", "y"],
+        &[
+            "bigsister",
+            "--claude-root",
+            "x",
+            "all",
+            "--codex-root",
+            "y",
+        ],
         &["bigsister", "--csv", "all", "--prices", "p.json"],
         &["bigsister", "--prices", "p.json", "all", "--json"],
     ] {
@@ -106,7 +113,10 @@ fn options_that_do_not_conflict_still_go_together() {
 
 #[test]
 fn a_default_since_does_not_conflict_with_sample() {
-    for args in [["bigsister", "--sample", "all"], ["bigsister", "all", "--sample"]] {
+    for args in [
+        ["bigsister", "--sample", "all"],
+        ["bigsister", "all", "--sample"],
+    ] {
         assert!(parse_from(args).expect("parses").sample, "{args:?}");
     }
 }
@@ -129,7 +139,10 @@ fn zz_probe_clap_alone() {
     for (a, b) in declared_conflicts() {
         for (place, words) in placements(&a, &b) {
             if Cli::command().try_get_matches_from(&words).is_ok() {
-                missed.entry(format!("{} / {}", a.get_id(), b.get_id())).or_default().push(place);
+                missed
+                    .entry(format!("{} / {}", a.get_id(), b.get_id()))
+                    .or_default()
+                    .push(place);
             }
         }
     }
