@@ -73,7 +73,7 @@ jobs:
       - name: Mutate the changed lines
         if: steps.diff.outputs.run == 'true'
         run: |
-          set -uo pipefail
+          set -euo pipefail
           [[ $(cargo mutants --version) == "cargo-mutants 27.1.0" ]] || exit 1
           code=0
           timeout -k 30s 38m cargo mutants --no-config --no-shuffle --in-place \
@@ -84,7 +84,7 @@ jobs:
             echo "cargo-mutants exit code: $code"
             echo
             for kind in caught missed timeout unviable; do
-              n=$(grep -cs . "mutants.out/$kind.txt")
+              n=$(grep -cs . "mutants.out/$kind.txt" || true)
               echo "- $kind: ${n:-0}"
             done
             for kind in missed timeout; do
