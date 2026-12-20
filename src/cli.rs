@@ -268,7 +268,7 @@ pub enum Command {
     Context,
     /// Tool schemas loaded against tools called, and skills listed against skills used (Claude)
     Schemas,
-    /// Known test, build and lint runs a pipe into a filter hides, exit masks and unmentioned failures (Claude, Codex, pi, OpenCode, Gemini, Qwen, Antigravity, Cline; unmentioned failures Claude only)
+    /// Known test, build and lint runs a pipe into a filter hides, exit masks and unmentioned failures (Claude, Codex, pi, OpenCode, Gemini, Qwen, Antigravity, Cline; unmentioned failures Claude Code and Codex only)
     Pipes,
     /// Commands repeated with no edit in between (Claude, Codex, pi, OpenCode, Gemini, Qwen, Antigravity, Cline)
     Polls,
