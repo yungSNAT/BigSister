@@ -144,12 +144,9 @@ fn refuses_what_it_cannot_watch() {
         assert_eq!(out.status.code(), Some(2), "{args:?}");
     }
     for interval in ["0", "3601", "0.5"] {
-        let out = bigsister(&["all", "--on-write", "--on-write-interval", interval]);
-        assert_eq!(
-            out.output().expect("run").status.code(),
-            Some(2),
-            "{interval}"
-        );
+        let args = ["all", "--on-write", "--on-write-interval", interval];
+        let out = bigsister(&args).output().expect("run");
+        assert_eq!(out.status.code(), Some(2), "{interval}");
     }
     let out = bigsister(&["live", "--on-write"]).output().expect("run");
     assert_eq!(out.status.code(), Some(1));
