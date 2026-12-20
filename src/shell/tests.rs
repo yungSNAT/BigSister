@@ -855,3 +855,23 @@ fn commands_that_may_write() {
         assert!(may_write(writes), "{writes}");
     }
 }
+
+#[test]
+fn a_status_read_search_stops_after_its_limit() {
+    // Each runner saves its status in a variable no later command replaces, so
+    // without the limit each search runs on to the end: about 6 million segments.
+    let runs = 2000;
+    let cmd: String = (0..runs)
+        .map(|i| format!("cargo test | tail; r{i}=${{PIPESTATUS[0]}}; "))
+        .collect();
+    pipes::SCANNED.with(|n| n.set(0));
+    let started = std::time::Instant::now();
+    assert!(!pipe_check(&cmd).guarded);
+    eprintln!("{runs} runners checked in {:?}", started.elapsed());
+    // Runner `i`'s search starts at segment 3i + 2 of 3 * runs.
+    let expected: usize = (0..runs)
+        .map(|i| (3 * runs - 3 * i - 2).min(pipes::STATUS_SEARCH_LIMIT))
+        .sum();
+    assert_eq!(pipes::SCANNED.with(std::cell::Cell::get), expected);
+    assert!(expected <= runs * pipes::STATUS_SEARCH_LIMIT);
+}
