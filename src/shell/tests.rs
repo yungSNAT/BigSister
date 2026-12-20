@@ -244,6 +244,8 @@ fn pipe_checks_guard_only_when_pipefail_is_on_or_the_status_is_read() {
         "(set -o pipefail; cargo test | tail -5)",
         "{ set -o pipefail; cargo test | tail -5; }",
         "set -o pipefail; ssh build-box cargo test | tail",
+        "if true; then set -o pipefail; fi; cargo test | tail",
+        "(set -o pipefail; cargo test | tail)",
     ] {
         assert!(pipe_check(guarded).guarded, "{guarded}");
     }
@@ -264,6 +266,9 @@ fn pipe_checks_guard_only_when_pipefail_is_on_or_the_status_is_read() {
         "ssh build-box cargo test | tail",
         "set -o pipefail; ssh build-box 'cargo test | tail'",
         "set -o pipefail; cargo test",
+        // Words after `--` are positional parameters, and `--foo` is no flag cluster.
+        "set -- -o pipefail; cargo test | tail",
+        "set --foo pipefail; cargo test | tail",
     ] {
         assert!(!pipe_check(unguarded).guarded, "{unguarded}");
     }
@@ -276,6 +281,8 @@ fn pipe_checks_follow_pipefail_per_shell() {
         "(set -o pipefail; cargo build | tail -5); set -o pipefail; cargo test | tail",
         "set -o pipefail; echo \"$(date)\"; cargo test | tail",
         "set -o pipefail; cargo test | tail -n $(echo 5)",
+        "set -o pipefail; cargo test | tail -n $((2+3))",
+        "set -o pipefail; for ((i=0; i<2; i++)); do cargo test | tail; done",
     ] {
         assert!(pipe_check(guarded).guarded, "{guarded}");
     }
@@ -288,6 +295,10 @@ fn pipe_checks_follow_pipefail_per_shell() {
         "set -o pipefail | cat; cargo test | tail",
         "set -o pipefail & cargo test | tail",
         "set -o pipefail; (set +o pipefail; cargo test | tail -5)",
+        // Arithmetic and arrays close no subshell, even across `;`.
+        "(for ((i=0; i<2; i++)); do :; done; set -o pipefail; true); cargo test | tail",
+        "(a=(x y); set -o pipefail; true); cargo test | tail",
+        "(echo $((1+2)); set -o pipefail); cargo test | tail",
     ] {
         let c = pipe_check(unguarded);
         assert!(c.runner && c.piped && !c.guarded, "{unguarded}");
@@ -344,12 +355,46 @@ fn pipe_checks_guard_only_when_the_status_read_hands_it_on() {
 }
 
 #[test]
+fn pipe_checks_count_a_status_read_only_when_it_reaches_the_shell() {
+    for guarded in [
+        "cargo test | tail -5; ([ ${PIPESTATUS[0]} -eq 0 ] || exit 1)",
+        "cargo test | tail -5; declare -i rc=${PIPESTATUS[0]}; exit $rc",
+        // A keyword alone on its line runs nothing.
+        "cargo test | tail -5 && {\n  exit ${PIPESTATUS[0]}\n}",
+    ] {
+        assert!(pipe_check(guarded).guarded, "{guarded}");
+    }
+    for unguarded in [
+        // An exit inside a subshell, or in an `if` condition, leaves the shell running.
+        "cargo test | tail -5; ([ ${PIPESTATUS[0]} -eq 0 ] || exit 1); echo done",
+        "cargo test | tail -5; [ ${PIPESTATUS[0]} -eq 0 ] || (exit 1); echo done",
+        "cargo test | tail -5; if (exit ${PIPESTATUS[0]}); then echo ok; fi",
+        "(true; cargo test | tail -5; [ ${PIPESTATUS[0]} -eq 0 ] || exit 0)",
+        // The read follows another pipeline, or runs only if `tail` fails.
+        "cargo test | tail -5 & exit ${PIPESTATUS[0]}",
+        "cargo test | tail -5 || exit ${PIPESTATUS[0]}",
+        // A later assignment replaces the saved status.
+        r#"cargo test | tail -5; rc=${PIPESTATUS[0]}; rc=0; exit "$rc""#,
+        // A pipeline still open at the end hands nothing on.
+        "cargo test | tail -5 |",
+    ] {
+        let c = pipe_check(unguarded);
+        assert!(c.runner && c.piped && !c.guarded, "{unguarded}");
+    }
+}
+
+#[test]
 fn split_keeps_raw_words_and_marks_background_commands() {
     let segs = split(r#"echo "a b" 'c'; sleep 1 & make && make test &> log"#);
     assert_eq!(segs[0].words, ["echo", "a b", "c"]);
     assert_eq!(segs[0].raw, ["echo", r#""a b""#, "'c'"]);
     let background: Vec<bool> = segs.iter().map(|s| s.background).collect();
     assert_eq!(background, [false, true, false, false, false]);
+    let or: Vec<bool> = split("make || echo failed | cat")
+        .iter()
+        .map(|s| s.or)
+        .collect();
+    assert_eq!(or, [true, false, false]);
 }
 
 #[test]

@@ -25,6 +25,8 @@ pub struct Segment {
     pub piped: bool,
     /// Ends with a single `&`, so it runs in the background, in a subshell.
     pub background: bool,
+    /// Ends with `||`, so the next command runs only if this one fails.
+    pub or: bool,
 }
 
 /// Splits a command at unquoted `|`, `|&`, `||`, `;`, `&`, `&&` and newlines, and
@@ -64,17 +66,17 @@ pub fn split(cmd: &str) -> Vec<Segment> {
                 if pipe {
                     chars.next_if_eq(&'&');
                 }
-                t.end_segment(pipe);
+                if let Some(s) = t.end_segment(pipe) {
+                    s.or = !pipe;
+                }
             }
             (None, '&') => {
                 let background = chars.next_if_eq(&'&').is_none() && chars.peek() != Some(&'>');
-                let before = t.segments.len();
-                t.end_segment(false);
-                if background && t.segments.len() > before {
-                    t.segments[before].background = true;
+                if let Some(s) = t.end_segment(false) {
+                    s.background = background;
                 }
             }
-            (None, ';') => t.end_segment(false),
+            (None, ';') => _ = t.end_segment(false),
             (None, '\n') => {
                 t.end_segment(false);
                 for delimiter in std::mem::take(&mut t.heredocs) {
@@ -143,18 +145,21 @@ impl Splitter {
         self.raws.push(raw);
     }
 
-    fn end_segment(&mut self, piped: bool) {
+    /// Ends the current segment and returns it, if it has any words.
+    fn end_segment(&mut self, piped: bool) -> Option<&mut Segment> {
         self.end_word();
-        if !self.words.is_empty() {
-            let words = std::mem::take(&mut self.words);
-            let raw = std::mem::take(&mut self.raws);
-            self.segments.push(Segment {
-                words,
-                raw,
-                piped,
-                background: false,
-            });
+        if self.words.is_empty() {
+            return None;
         }
+        let words = std::mem::take(&mut self.words);
+        let raw = std::mem::take(&mut self.raws);
+        self.segments.push(Segment {
+            words,
+            raw,
+            piped,
+            ..Segment::default()
+        });
+        self.segments.last_mut()
     }
 }
 

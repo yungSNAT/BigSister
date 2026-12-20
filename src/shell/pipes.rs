@@ -72,20 +72,32 @@ pub struct PipeCheck {
 /// (`Some(false)`): `set -o`/`+o pipefail` (or a flag cluster such as `-euo`),
 /// `shopt -so`/`-uo pipefail`, or zsh's `setopt`/`unsetopt pipefail`, whose option
 /// names ignore case and underscores and take a `no` prefix. A subshell or group,
-/// as in `(set -o pipefail; …)`, sets it for the commands inside.
+/// as in `(set -o pipefail; …)`, sets it for the commands inside, and a leading
+/// keyword, as in `then set -o pipefail`, is passed over. `set` reads no option after
+/// `--`.
 fn pipefail_setting(words: &[&str]) -> Option<bool> {
     let words: Vec<&str> = words
         .iter()
-        .map(|w| w.trim_start_matches(['(', '{']))
+        .map(|w| w.trim_start_matches(['(', '{']).trim_end_matches(')'))
         .filter(|w| !w.is_empty())
+        .skip_while(|w| LEADING_KEYWORDS.contains(w))
         .collect();
     let (first, rest) = words.split_first()?;
     match program(first).as_str() {
-        "set" => rest.windows(2).rev().find_map(|p| {
-            let flags = p[0].strip_suffix('o').filter(|_| p[1] == "pipefail")?;
-            let on = flags.strip_prefix('-').map(|_| true);
-            on.or_else(|| flags.strip_prefix('+').map(|_| false))
-        }),
+        "set" => rest
+            .split(|w| *w == "--")
+            .next()?
+            .windows(2)
+            .rev()
+            .find_map(|p| {
+                let flags = p[0].strip_suffix('o').filter(|_| p[1] == "pipefail")?;
+                let (sign, letters) = flags.split_at_checked(1)?;
+                let on = [("-", true), ("+", false)].iter().find(|s| s.0 == sign)?.1;
+                letters
+                    .chars()
+                    .all(|c| c.is_ascii_alphabetic())
+                    .then_some(on)
+            }),
         "shopt" if rest.contains(&"pipefail") => {
             let flags: String = rest.iter().filter_map(|w| w.strip_prefix('-')).collect();
             match (
@@ -177,46 +189,60 @@ fn expands(raw: &str, names: &[String]) -> bool {
 /// The subshells a segment enters and leaves: `lead` subshells opened by `(` at the
 /// start of its first word, before its command runs, then in order the `$(`
 /// substitutions and other word-initial `(` it opens (`true`) and the `)` that close
-/// one (`false`). `((`, `$((` and their `))` are arithmetic, not subshells.
+/// one (`false`). `((`, `$((` and their `))` are arithmetic, and `=(` opens an array,
+/// not subshells; either can span segments, as `for ((i=0; i<3; i++))` does.
 ///
-/// shortcut: a `case` pattern's `)` reads as closing a subshell.
+/// shortcut: a `case` pattern's `)` reads as closing a subshell, and a `(` inside
+/// a word in arithmetic, as in `$((2*(3+4)))`, is not matched.
 #[derive(Default)]
 struct Scopes {
     lead: usize,
     events: Vec<bool>,
 }
 
-fn scopes(raw: &[String]) -> Scopes {
+/// What a `(` still open opened.
+enum Open {
+    Subshell,
+    Arithmetic,
+    Array,
+}
+
+/// A segment's `Scopes`, given what the segments before it left `open`.
+fn scopes(raw: &[String], open: &mut Vec<Open>) -> Scopes {
     let mut scopes = Scopes::default();
-    let mut arithmetic = 0usize;
     for (n, word) in raw.iter().enumerate() {
         let b = unquoted(word);
         let mut j = 0;
         if b.starts_with(b"((") {
-            arithmetic += 1;
+            open.push(Open::Arithmetic);
             j = 2;
         } else if n == 0 {
             while b.get(j) == Some(&b'(') {
+                open.push(Open::Subshell);
                 scopes.lead += 1;
                 j += 1;
             }
         }
         while j < b.len() {
             let rest = &b[j..];
+            let word_start = j == 0;
+            j += 1;
             if rest.starts_with(b"$((") {
-                arithmetic += 1;
-                j += 3;
-            } else if rest.starts_with(b"$(") || (j == 0 && rest[0] == b'(') {
-                scopes.events.push(true);
-                j += if rest[0] == b'$' { 2 } else { 1 };
-            } else if arithmetic > 0 && rest.starts_with(b"))") {
-                arithmetic -= 1;
+                open.push(Open::Arithmetic);
                 j += 2;
+            } else if rest.starts_with(b"=(") {
+                open.push(Open::Array);
+                j += 1;
+            } else if rest.starts_with(b"$(") || (word_start && rest[0] == b'(') {
+                open.push(Open::Subshell);
+                scopes.events.push(true);
+                j += usize::from(rest[0] == b'$');
             } else if rest[0] == b')' {
-                scopes.events.push(false);
-                j += 1;
-            } else {
-                j += 1;
+                match open.pop() {
+                    Some(Open::Arithmetic) => j += usize::from(rest.starts_with(b"))")),
+                    Some(Open::Array) => {}
+                    _ => scopes.events.push(false),
+                }
             }
         }
     }
@@ -242,24 +268,28 @@ fn depths(all: &[Scopes]) -> Vec<(usize, usize)> {
         .collect()
 }
 
-/// A segment's command name and the raw words after it, past keywords such as `if`
-/// or `then`, and whether it runs in a subshell it opens, as `(exit 1)` does.
-fn command_of<'a>(seg: &'a Segment, scopes: &Scopes) -> Option<(String, &'a [String], bool)> {
+/// A segment's command: its name and the raw words after it, past keywords such as
+/// `if` or `then`, and whether it runs in a subshell it opens, as `(exit 1)` and
+/// `if (exit 1)` do.
+type Command<'a> = (String, &'a [String], bool);
+
+/// A segment's `Command`; none for a keyword alone, as `{` on its own line is.
+fn command_of(seg: &Segment) -> Option<Command<'_>> {
     let at = seg
         .raw
         .iter()
         .position(|w| !LEADING_KEYWORDS.contains(&w.as_str()))?;
-    let name = program(seg.words[at].trim_start_matches('('));
-    Some((name, &seg.raw[at + 1..], scopes.lead > 0))
+    let name = program(seg.words[at].trim_matches(['(', ')']));
+    Some((name, &seg.raw[at + 1..], seg.raw[at].starts_with('(')))
 }
 
 /// Whether a segment fails the shell or function: `exit` or `return` with no status
 /// or one other than `0`, or `false`.
-fn fails(seg: &Segment, scopes: &Scopes) -> bool {
-    match command_of(seg, scopes) {
-        Some((cmd, args, false)) if cmd == "exit" || cmd == "return" => {
-            args.first().is_none_or(|a| expanded(a) != "0")
-        }
+fn fails(seg: &Segment) -> bool {
+    match command_of(seg) {
+        Some((cmd, args, false)) if cmd == "exit" || cmd == "return" => args
+            .first()
+            .is_none_or(|a| expanded(a).trim_end_matches(')') != "0"),
         Some((cmd, _, false)) => cmd == "false",
         _ => false,
     }
@@ -269,40 +299,40 @@ fn fails(seg: &Segment, scopes: &Scopes) -> bool {
 /// it, or a test of it, such as `[ "$rc" -eq 0 ]`, followed by a command that fails
 /// the shell, as `|| exit 1` or `then exit 1` is. As the last command, a test of it
 /// or a subshell's `(exit "$rc")` hands it on too, as the command's own status. An
-/// `exit` inside a subshell, as in `(…; exit "$rc"); echo done`, hands it on only if
-/// nothing runs after that subshell.
+/// `exit` inside a subshell, as in `(…; exit "$rc"); echo done` or `([ "$rc" -eq 0 ]
+/// || exit 1); echo done`, hands it on only if nothing runs after that subshell.
 ///
 /// shortcut: a test's direction is not read, so `[ "$rc" -eq 0 ] && exit 1`
 /// counts as well.
 fn carries_status(
     segs: &[Segment],
-    all: &[Scopes],
     depth: &[(usize, usize)],
     k: usize,
+    (cmd, args, subshell): Command<'_>,
     names: &[String],
 ) -> bool {
-    let Some((cmd, args, subshell)) = command_of(&segs[k], &all[k]) else {
-        return false;
-    };
     let last = k + 1 == segs.len();
+    // Whether nothing after segment `n` runs outside the shell `n` runs in.
+    let ends = |n: usize| depth[n + 1..].iter().all(|d| d.0 >= depth[n].0);
     let reads = args.iter().any(|a| expands(a, names));
     match cmd.as_str() {
         "exit" | "return" if subshell => reads && last,
-        "exit" | "return" => reads && depth[k + 1..].iter().all(|d| d.0 >= depth[k].0),
+        "exit" | "return" => reads && ends(k),
         "[" | "[[" | "test" => {
-            reads && (last || segs.get(k + 1).is_some_and(|n| fails(n, &all[k + 1])))
+            reads && (last || (segs.get(k + 1).is_some_and(fails) && ends(k + 1)))
         }
         _ => false,
     }
 }
 
 /// The variables a segment made only of assignments, as `rc=${PIPESTATUS[0]}` or
-/// `local rc=$status` is, sets from one of `names`. An assignment before a command,
-/// as in `rc=$status make`, sets it for that command only.
-fn captured(seg: &Segment, names: &[String]) -> Vec<String> {
+/// `local rc=$status` is, sets, each with whether its value reads one of `names`. An
+/// assignment before a command, as in `rc=$status make`, sets it for that command
+/// only.
+fn assignments(seg: &Segment, names: &[String]) -> Vec<(String, bool)> {
     let mut words = seg.words.iter().zip(&seg.raw).peekable();
     words.next_if(|(w, _)| DECLARERS.contains(&w.as_str()));
-    let mut found = Vec::new();
+    let mut set = Vec::new();
     for (w, raw) in words {
         if w.starts_with('-') {
             continue;
@@ -310,39 +340,48 @@ fn captured(seg: &Segment, names: &[String]) -> Vec<String> {
         let Some(eq) = w.find('=').filter(|_| is_assignment(w)) else {
             return Vec::new();
         };
-        if expands(raw, names) {
-            found.push(w[..eq].to_owned());
-        }
+        set.push((w[..eq].to_owned(), expands(raw, names)));
     }
-    found
+    set
 }
 
 /// Whether the exit statuses of the pipeline that segment `i` starts are handed on:
 /// the command right after it exits or returns with one or tests one before
 /// exiting, or saves one in a variable that a later command hands on so. Printing a
 /// status, as `echo ${PIPESTATUS[0]}` does, or saving it without checking it hands
-/// nothing on, and any other command replaces the statuses with its own. A pipeline
-/// whose subshell closes before the read, as in `(cargo test | tail); exit
-/// ${PIPESTATUS[0]}`, leaves only the subshell's status to read.
-fn status_read_after(segs: &[Segment], all: &[Scopes], depth: &[(usize, usize)], i: usize) -> bool {
+/// nothing on, any other command replaces the statuses with its own, and a later
+/// assignment, as `rc=0` is, replaces a saved one. A pipeline whose subshell closes
+/// before the read, as in `(cargo test | tail); exit ${PIPESTATUS[0]}`, leaves only
+/// the subshell's status to read; one sent to the background with `&`, or followed
+/// by `||`, hands nothing on to the command after it.
+fn status_read_after(segs: &[Segment], depth: &[(usize, usize)], i: usize) -> bool {
     let Some(end) = (i..segs.len()).find(|&k| !segs[k].piped) else {
         return false;
     };
-    if depth[end].1 < depth[i].0 {
+    if depth[end].1 < depth[i].0 || segs[end].background || segs[end].or {
         return false;
     }
     let arrays: Vec<String> = STATUS_ARRAYS.map(str::to_owned).to_vec();
     let mut saved: Vec<String> = Vec::new();
+    let mut first = true;
     for k in end + 1..segs.len() {
-        let names = if k == end + 1 { &arrays } else { &saved };
-        if carries_status(segs, all, depth, k, names) {
+        let Some(command) = command_of(&segs[k]) else {
+            continue;
+        };
+        let names = if first { &arrays } else { &saved };
+        if carries_status(segs, depth, k, command, names) {
             return true;
         }
-        let more = captured(&segs[k], names);
-        if k == end + 1 && more.is_empty() {
+        let set = assignments(&segs[k], names);
+        if first && !set.iter().any(|s| s.1) {
             return false;
         }
-        saved.extend(more);
+        first = false;
+        saved.retain(|name| set.iter().all(|s| s.0 != *name));
+        saved.extend(
+            set.into_iter()
+                .filter_map(|(name, read)| read.then_some(name)),
+        );
     }
     false
 }
@@ -357,7 +396,8 @@ fn status_read_after(segs: &[Segment], all: &[Scopes], depth: &[(usize, usize)],
 #[must_use]
 pub fn pipe_check(cmd: &str) -> PipeCheck {
     let segs = split(cmd);
-    let all: Vec<Scopes> = segs.iter().map(|s| scopes(&s.raw)).collect();
+    let mut open = Vec::new();
+    let all: Vec<Scopes> = segs.iter().map(|s| scopes(&s.raw, &mut open)).collect();
     let depth = depths(&all);
     let mut check = PipeCheck::default();
     let mut pipefail = false;
@@ -395,7 +435,7 @@ pub fn pipe_check(cmd: &str) -> PipeCheck {
             check.piped |= into_tail;
             check.filtered |= into_filter;
             local_pipe = true;
-            all_guarded &= pipefail || status_read_after(&segs, &all, &depth, i);
+            all_guarded &= pipefail || status_read_after(&segs, &depth, i);
         }
         pipefail = after_scopes(&mut outer, pipefail, &all[i].events);
     }
@@ -418,10 +458,11 @@ fn after_scopes(outer: &mut Vec<bool>, mut pipefail: bool, events: &[bool]) -> b
 
 /// Whether segment `i` pipes into `tail` or `head`, and whether into another filter.
 fn piped_into(segs: &[Segment], i: usize) -> (bool, bool) {
-    let next = segs
-        .get(i + 1)
-        .filter(|_| segs[i].piped)
-        .and_then(|next| command_words(&next.words).first().map(|w| program(w)));
+    let next = segs.get(i + 1).filter(|_| segs[i].piped).and_then(|next| {
+        let words = command_words(&next.words);
+        // `tail)` ends a subshell, as in `(set -o pipefail; cargo test | tail)`.
+        words.first().map(|w| program(w.trim_end_matches(')')))
+    });
     let next = next.as_deref();
     (
         next.is_some_and(|p| matches!(p, "tail" | "head")),
