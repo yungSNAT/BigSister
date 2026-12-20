@@ -33,7 +33,7 @@ fn a_reused_claude_tool_use_id_pairs_with_neither_run() {
 /// The `pipes` summary after one Claude session of `steps`, all in the window: a
 /// step is `("say", text)`, `("edit", path)` or `(command, output)`, a command
 /// failing when its output starts `Exit code` or a hook's `PreToolUse:` denial.
-fn session(steps: &[(&str, &str)]) -> Pipes {
+pub(super) fn session(steps: &[(&str, &str)]) -> Pipes {
     session_as(Agent::Claude, steps)
 }
 
@@ -72,8 +72,8 @@ fn session_as(agent: Agent, steps: &[(&str, &str)]) -> Pipes {
     d
 }
 
-const UNMENTIONED: &str = "failed_then_neither_rerun_nor_mentioned";
-const TS_ERROR: &str = "Exit code 1\nsrc/index.ts(4,7): error TS2322: Type 'string' is not assignable to type 'number'.";
+pub(super) const UNMENTIONED: &str = "failed_then_neither_rerun_nor_mentioned";
+pub(super) const TS_ERROR: &str = "Exit code 1\nsrc/index.ts(4,7): error TS2322: Type 'string' is not assignable to type 'number'.";
 
 #[test]
 fn a_failed_command_neither_rerun_nor_mentioned_is_counted() {
