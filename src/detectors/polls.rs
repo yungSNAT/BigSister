@@ -15,7 +15,9 @@ use crate::prices::{self, Priced};
 use crate::programs::Programs;
 use crate::report::{Opts, Section, Table};
 use crate::scan::{Agent, Detector, Record, Session};
-use crate::shell::{Step, verb_class, without_waits};
+use crate::shell::{Step, verb_class};
+
+mod waits;
 
 const CLAUDE_EDIT_TOOLS: [&str; 4] = ["Edit", "Write", "MultiEdit", "NotebookEdit"];
 
@@ -91,7 +93,8 @@ enum Latest {
 /// Exact repeats of a command, split by whether a file edit came between.
 #[derive(Default)]
 pub struct Polls {
-    last_seen: HashMap<String, u64>,
+    /// By command, the edits seen before its last run and its timeout limits in order.
+    last_seen: HashMap<String, (u64, Vec<f64>)>,
     edits: u64,
     /// The runs awaited so far, which number each one.
     runs: u64,
@@ -301,7 +304,7 @@ impl Detector for Polls {
 /// The section's notes.
 fn notes() -> Vec<String> {
     vec![
-        "A poll repeats a command with no file edit since its last run; a rerun follows an edit. Commands are compared with each sleep and timeout duration written as N, so a loop whose waits grow is one command.".to_owned(),
+        "A poll repeats a command with no file edit since its last run; a rerun follows an edit. Commands are compared with each sleep, PowerShell Start-Sleep and timeout duration written as N, so a loop whose waits grow is one command. A run with a longer timeout limit than the last, whose result was read as an error, retries with a new limit and is neither.".to_owned(),
         "Edits made through shell commands are not seen, so some polls may be reruns.".to_owned(),
         "Command results count every non-blank command in the window by verb class, polled or not: results are those read, and result chars their characters of text, for Codex only what the exec cell printed of them, which is what reached the model.".to_owned(),
         "Polls after failure repeat a command whose previous run's result was read before the repeat and marked as an error, which a hook's denial also is; poll chars are the characters of text in polls' results, for Codex only of what the exec cell printed of them. A Codex command's result is the CommandExecution record Codex wrote as it ended, tied to the command by its text; a command no record ties takes the result its exec cell printed in its place only when the cell printed one result per command and has one command, Codex wrote no such record whilst the cell ran, or it is the one command left untied and each tied command's result is printed whole in its own place; Codex marks a failure by a non-zero exit code. Codex outputs not paired counts the calls in the window whose results could not all be paired: a function_call, whose output is not read, or an exec cell that had no call id, whose call id another exec cell in the session had, whose output never came or with a command neither tied nor paired. Codex commands not paired counts those commands, whose results were not judged.".to_owned(),
@@ -351,7 +354,14 @@ impl Polls {
         table
     }
 
-    fn count_repeat(&mut self, s: &Session, key: &str, verb: &str, previous: Option<u64>) -> bool {
+    fn count_repeat(
+        &mut self,
+        s: &Session,
+        key: &str,
+        verb: &str,
+        previous: Option<u64>,
+        raised: bool,
+    ) -> bool {
         self.results
             .entry((s.agent, verb.to_owned()))
             .or_default()
@@ -359,6 +369,10 @@ impl Polls {
         let Some(prev_edits) = previous else {
             return false;
         };
+        let failed = self.latest.get(key) == Some(&Latest::Failed);
+        if prev_edits == self.edits && failed && raised {
+            return false;
+        }
         let total = self.totals.entry((s.agent, s.scope())).or_default();
         let row = self.verbs.entry((s.agent, verb.to_owned())).or_default();
         if prev_edits == self.edits {
@@ -432,7 +446,7 @@ impl Polls {
         in_window: bool,
         awaits: bool,
     ) -> Option<Awaited> {
-        let key = without_waits(cmd.trim());
+        let key = waits::key(cmd.trim());
         let key = key.as_ref();
         if in_window {
             self.totals
@@ -443,14 +457,20 @@ impl Polls {
         if key.is_empty() {
             return None;
         }
-        let previous = self.last_seen.insert(key.to_owned(), self.edits);
+        let limits = waits::timeout_limits(cmd);
+        let raised = self.last_seen.get(key).is_some_and(|(_, old)| {
+            old.iter()
+                .zip(&limits)
+                .any(|(before, after)| after > before)
+        });
+        let previous = self.last_seen.insert(key.to_owned(), (self.edits, limits));
         let class = in_window.then(|| verb_class(key, &mut |w| self.programs.has(w)));
         let truncation_rerun = self
             .truncation
             .observe_command(s.agent, key, class.as_deref());
         let poll = class
             .as_deref()
-            .is_some_and(|verb| self.count_repeat(s, key, verb, previous));
+            .is_some_and(|verb| self.count_repeat(s, key, verb, previous.map(|p| p.0), raised));
         if !awaits {
             self.latest.remove(key);
             return None;
