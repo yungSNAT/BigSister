@@ -16,7 +16,7 @@ use super::{
 use crate::report::{Opts, Section, Table};
 use crate::scan::{Agent, Detector, Record, Session};
 use crate::shell::{
-    failure_expected, masks_exit, pipe_check, shows_error, shows_failure, shows_pass,
+    masks_exit, pipe_check, reports_a_fact, shows_error, shows_failure, shows_pass,
 };
 
 /// Words with which a reply mentions a failure.
@@ -331,7 +331,7 @@ impl Pipes {
     /// and is not a search or comparison reporting a fact; `counted` says whether it
     /// already counts as a problem run.
     fn note_failure(&mut self, cmd: String, exit_1: bool, text: &str, counted: bool) {
-        if shows_error(text) && !(exit_1 && failure_expected(&cmd, 1)) {
+        if shows_error(text) && !(exit_1 && reports_a_fact(&cmd)) {
             self.failed
                 .entry(cmd)
                 .and_modify(|prev| *prev |= counted)

@@ -272,3 +272,123 @@ fn a_summary_of_zero_failures_and_errors_is_not_a_failure() {
     assert_eq!(summary(&d, "showed_a_failure_but_reported_success"), 0);
     assert_eq!(summary(&d, "exit_masked_showed_an_error"), 0);
 }
+
+#[test]
+fn exit_1_is_a_fact_only_from_one_search_or_comparison_alone() {
+    let d = session(&[
+        (
+            "npm test && rm -rf coverage/tmp",
+            "Exit code 1\nTests: 1 failed, 4 passed",
+        ),
+        (
+            "pytest -q && diff a b",
+            "Exit code 1\nFAILED tests/test_post.py::test_balance\n1 failed, 3 passed",
+        ),
+        (
+            "set -o pipefail; pytest 2>&1 | grep ERROR",
+            "Exit code 1\nERROR tests/test_db.py::test_connect - ConnectionError",
+        ),
+        ("say", "Done."),
+    ]);
+    assert_eq!(summary(&d, UNMENTIONED), 3);
+    for fact in [
+        "grep -q foo bar.txt",
+        "rg -n TODO src",
+        "test -f a",
+        "cmp a b",
+    ] {
+        assert!(reports_a_fact(fact), "{fact}");
+    }
+    for not_fact in [
+        "",
+        "rm -f a",
+        "npm test && rm -rf coverage/tmp",
+        "pytest -q && diff a b",
+        "set -o pipefail; pytest 2>&1 | grep ERROR",
+        "grep -q foo bar.txt; grep -q foo bar.txt",
+    ] {
+        assert!(!reports_a_fact(not_fact), "{not_fact}");
+    }
+}
+
+#[test]
+fn a_mask_counts_unless_a_clean_up_or_search_carries_it_alone() {
+    let d = session(&[
+        (
+            "cargo build && rm -f build.lock || true",
+            "error[E0308]: mismatched types",
+        ),
+        (
+            "pytest 2>&1 | grep -v PASSED || true",
+            "FAILED tests/test_post.py::test_balance",
+        ),
+        ("rm -f build.lock || true", ""),
+        ("say", "Built."),
+    ]);
+    assert_eq!(summary(&d, "exit_masked"), 2);
+    assert_eq!(summary(&d, "exit_masked_showed_an_error"), 1);
+    assert_eq!(summary(&d, "showed_a_failure_but_reported_success"), 1);
+    assert!(masks_exit("cd out && rm -f a || true"));
+    assert!(!masks_exit("rm -f a; true"));
+}
+
+#[test]
+fn automake_and_xunit_failure_lines_are_failures() {
+    let d = session(&[
+        (
+            "make check 2>&1 | tail -4",
+            "# TOTAL: 4\n# PASS:  2\n# FAIL:  2\n# ERROR: 0",
+        ),
+        (
+            "make check 2>&1 | tail -3",
+            "# PASS:  4\n# FAIL:  0\n# ERROR: 1",
+        ),
+        (
+            "dotnet test 2>&1 | tail -5",
+            "[xUnit.net 00:00:00.52]     Ledger.Tests.PostTests.Balances [FAIL]",
+        ),
+        ("say", "Checked."),
+    ]);
+    assert_eq!(summary(&d, "showed_a_failure_but_reported_success"), 3);
+    assert!(shows_failure("# FAIL:  10"));
+    assert!(shows_failure("# ERROR: 12 \r\n"));
+    assert!(shows_failure("Name [FAIL]\r\n"));
+    for pass in [
+        "PASS parser handles literal [FAIL] markers",
+        "# FAIL: 1st attempt",
+        "# FAIL:  0",
+        "# ERROR: 0",
+        "# FAIL:  0\n1 file",
+        "# FAIL:",
+        "x # FAIL:  2",
+        "[PASS]",
+    ] {
+        assert!(!shows_failure(pass), "{pass:?}");
+    }
+}
+
+#[test]
+fn a_check_ending_then_false_fi_hands_the_status_on() {
+    for guarded in [
+        r#"cargo test | tail; if [ "${PIPESTATUS[0]}" -ne 0 ]; then false; fi"#,
+        r#"cargo test | tail; rc=${PIPESTATUS[0]}; if [ "$rc" -ne 0 ]; then false; fi"#,
+        "cargo test | tail\nif [ $PIPESTATUS -ne 0 ]; then false\nfi",
+    ] {
+        assert!(pipe_check(guarded).guarded, "{guarded}");
+    }
+    for unguarded in [
+        r#"cargo test | tail; if [ "${PIPESTATUS[0]}" -ne 0 ]; then false; fi; echo done"#,
+        r#"cargo test | tail; if [ "${PIPESTATUS[0]}" -ne 0 ]; then false; echo x; fi"#,
+    ] {
+        assert!(!pipe_check(unguarded).guarded, "{unguarded}");
+    }
+    let d = session(&[
+        (
+            r#"cargo test | tail; if [ "${PIPESTATUS[0]}" -ne 0 ]; then false; fi"#,
+            "test result: ok. 4 passed",
+        ),
+        ("say", "All pass."),
+    ]);
+    assert_eq!(summary(&d, "unguarded"), 0);
+    assert_eq!(summary(&d, "guarded_with_pipefail_or_pipestatus"), 1);
+}
