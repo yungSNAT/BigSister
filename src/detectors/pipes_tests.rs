@@ -351,7 +351,11 @@ fn automake_and_xunit_failure_lines_are_failures() {
     ]);
     assert_eq!(summary(&d, "showed_a_failure_but_reported_success"), 3);
     assert!(shows_failure("# FAIL:  10"));
+    assert!(shows_failure("# ERROR: 12 \r\n"));
+    assert!(shows_failure("Name [FAIL]\r\n"));
     for pass in [
+        "PASS parser handles literal [FAIL] markers",
+        "# FAIL: 1st attempt",
         "# FAIL:  0",
         "# ERROR: 0",
         "# FAIL:  0\n1 file",

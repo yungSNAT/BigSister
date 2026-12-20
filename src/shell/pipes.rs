@@ -19,7 +19,7 @@ static RUNNER: LazyLock<Regex> = LazyLock::new(|| {
 // runners' wording shows as "no pass or fail line". Extend the patterns per runner.
 static FAIL: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?m)test result: FAILED|\bFAILED\b|^\s*(?:--- )?FAIL\b|\b[1-9]\d* failed|# fail [1-9]|^# (?:FAIL|ERROR):[ \t]+[1-9]|\[FAIL\]|\bnot ok \d|panicked at|error: test failed|error: could not compile",
+        r"(?m)test result: FAILED|\bFAILED\b|^\s*(?:--- )?FAIL\b|\b[1-9]\d* failed|# fail [1-9]|^# (?:FAIL|ERROR):[ \t]+[1-9][0-9]*[ \t]*\r?$|[ \t]\[FAIL\][ \t]*\r?$|\bnot ok \d|panicked at|error: test failed|error: could not compile",
     )
     .expect("valid regex")
 });
