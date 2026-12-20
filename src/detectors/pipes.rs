@@ -16,7 +16,7 @@ use super::{
 use crate::report::{Opts, Section, Table};
 use crate::scan::{Agent, Detector, Record, Session};
 use crate::shell::{
-    failure_expected, masks_exit, pipe_check, shows_error, shows_failure, shows_pass,
+    masks_exit, pipe_check, reports_a_fact, shows_error, shows_failure, shows_pass,
 };
 
 /// Words with which a reply mentions a failure.
@@ -293,7 +293,7 @@ impl Pipes {
             if !success
                 && s.agent == Agent::Claude
                 && shows_error(&text)
-                && !(text.lines().next() == Some("Exit code 1") && failure_expected(&cmd, 1))
+                && !(text.lines().next() == Some("Exit code 1") && reports_a_fact(&cmd))
             {
                 let counted = watch != Watch::Nothing;
                 self.failed

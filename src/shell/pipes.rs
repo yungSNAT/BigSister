@@ -19,7 +19,7 @@ static RUNNER: LazyLock<Regex> = LazyLock::new(|| {
 // runners' wording shows as "no pass or fail line". Extend the patterns per runner.
 static FAIL: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?m)test result: FAILED|\bFAILED\b|^\s*(?:--- )?FAIL\b|\b[1-9]\d* failed|# fail [1-9]|\bnot ok \d|panicked at|error: test failed|error: could not compile",
+        r"(?m)test result: FAILED|\bFAILED\b|^\s*(?:--- )?FAIL\b|\b[1-9]\d* failed|# fail [1-9]|^# (?:FAIL|ERROR):[ \t]+[1-9]|\[FAIL\]|\bnot ok \d|panicked at|error: test failed|error: could not compile",
     )
     .expect("valid regex")
 });
@@ -43,6 +43,8 @@ const EXPECTED_FAILURES: [&str; 12] = [
     "rm", "rmdir", "kill", "pkill", "killall", "taskkill", "mkdir", "grep", "rg", "diff", "cmp",
     "test",
 ];
+/// Searches and comparisons, which exit 1 when nothing matches or the inputs differ.
+const SEARCHES: [&str; 5] = ["grep", "rg", "diff", "cmp", "test"];
 /// Programs that filter what they read, as `tail` and `head` do, hiding the exit status
 /// of the command piped into them.
 const FILTERS: [&str; 10] = [
@@ -318,6 +320,12 @@ fn fails(seg: &Segment, last: bool) -> bool {
     }
 }
 
+/// Whether only `fi`s are left in `rest`, so a command before them is the last to run
+/// in its branch of a final `if`, and the `if` ends with its status.
+fn only_fi(rest: &[Segment]) -> bool {
+    rest.iter().all(|s| s.words == ["fi"])
+}
+
 /// Whether segment `k` hands on a status `names` read: `exit` with it, or a test of
 /// it, such as `[ "$rc" -eq 0 ]`, followed by a command that fails the shell, as
 /// `|| exit 1` or `then exit 1` is. As the last command, a test of it, `return`
@@ -347,7 +355,7 @@ fn carries_status(
                 && (last
                     || (segs
                         .get(k + 1)
-                        .is_some_and(|s| fails(s, k + 2 == segs.len()))
+                        .is_some_and(|s| fails(s, only_fi(&segs[k + 2..])))
                         && ends(k + 1)))
         }
         _ => false,
@@ -374,6 +382,14 @@ fn assignments(seg: &Segment, names: &[String]) -> Vec<(String, bool)> {
     set
 }
 
+/// The segments after a pipeline that `status_read_after` looks at for a command
+/// handing its status on. A check comes within a few commands of the pipeline or the
+/// save; the bound keeps the search linear in the command's length when runners save
+/// their statuses in distinct variables that are never replaced, which would
+/// otherwise search on to the end after every runner. A check further on is missed,
+/// so the run counts as unguarded.
+pub(super) const STATUS_SEARCH_LIMIT: usize = 64;
+
 /// Whether the exit status of segment `i`, a stage of a pipeline, is handed on: the
 /// command right after the pipeline exits with it or tests it before exiting (see
 /// `carries_status`), or saves it in a variable that a later command hands on so.
@@ -395,7 +411,7 @@ fn status_read_after(segs: &[Segment], depth: &[(usize, usize)], i: usize) -> bo
     let arrays = status_reads(stage);
     let mut saved: Vec<String> = Vec::new();
     let mut first = true;
-    for k in end + 1..segs.len() {
+    for k in end + 1..segs.len().min(end + 1 + STATUS_SEARCH_LIMIT) {
         #[cfg(test)]
         SCANNED.with(|n| n.set(n.get() + 1));
         let Some(command) = command_of(&segs[k]) else {
@@ -580,10 +596,24 @@ pub fn shows_error(text: &str) -> bool {
 }
 
 /// Whether a command discards its exit status at its end, as `|| true` does, unless
-/// what it masks is a failure `failure_expected` allows.
+/// it is one command whose failure `failure_expected` allows carrying its own mask,
+/// as `rm -f build.lock || true` is.
 #[must_use]
 pub fn masks_exit(cmd: &str) -> bool {
-    MASK.is_match(cmd) && !failure_expected(cmd, 2)
+    MASK.is_match(cmd) && !(split(cmd).len() == 2 && failure_expected(cmd, 2))
+}
+
+/// Whether `cmd` is one simple command running a search or comparison in `SEARCHES`,
+/// whose exit 1 reports a fact, not a failure.
+#[must_use]
+pub fn reports_a_fact(cmd: &str) -> bool {
+    let segs = split(cmd);
+    let [seg] = segs.as_slice() else {
+        return false;
+    };
+    command_words(&seg.words)
+        .first()
+        .is_some_and(|w| SEARCHES.contains(&program(w).as_str()))
 }
 
 /// Whether the simple command `from_end` places from the end of `cmd` (1 for the last)
