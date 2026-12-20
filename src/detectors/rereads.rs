@@ -138,6 +138,8 @@ impl Detector for Rereads {
             | Agent::CopilotCli
             | Agent::CopilotVscode
             | Agent::CopilotApp
+            | Agent::Hermes
+            | Agent::OpenClaw
             | Agent::Otlp => {
                 line.contains("\"compact_boundary\"")
                     || line.contains("\"tool_use\"")
@@ -243,31 +245,9 @@ impl Detector for Rereads {
             | Agent::CopilotCli
             | Agent::CopilotVscode
             | Agent::CopilotApp
-            | Agent::Otlp => {
-                self.health.on_assistant(s, r);
-                for b in tool_uses(r) {
-                    let id = b.get("id").and_then(Value::as_str);
-                    let fresh = self.claude.note(id);
-                    let mut reread = false;
-                    for (path, range) in claude_reads(b) {
-                        reread |= self.read(s, &path, &range, r.in_window);
-                    }
-                    self.wrote(s, b, r.in_window);
-                    if reread
-                        && fresh
-                        && let Some(id) = id
-                    {
-                        self.claude.wait(id, self.trigger.clone());
-                    }
-                }
-                for b in tool_results(r) {
-                    let id = b.get("tool_use_id").and_then(Value::as_str).unwrap_or("");
-                    if let Some(trigger) = self.claude.take(id) {
-                        let size = result_chars(b.get("content").unwrap_or(&Value::Null));
-                        self.returned(s, &trigger, size);
-                    }
-                }
-            }
+            | Agent::Hermes
+            | Agent::OpenClaw
+            | Agent::Otlp => self.claude_shaped(s, r),
             Agent::Codex => self.codex(s, r),
         }
     }
@@ -355,6 +335,33 @@ impl Rereads {
         };
         if clears {
             self.seen.clear();
+        }
+    }
+
+    /// Reads a Claude-shaped record's reads, or the output of a call that re-read.
+    fn claude_shaped(&mut self, s: &Session, r: &Record<'_>) {
+        self.health.on_assistant(s, r);
+        for b in tool_uses(r) {
+            let id = b.get("id").and_then(Value::as_str);
+            let fresh = self.claude.note(id);
+            let mut reread = false;
+            for (path, range) in claude_reads(b) {
+                reread |= self.read(s, &path, &range, r.in_window);
+            }
+            self.wrote(s, b, r.in_window);
+            if reread
+                && fresh
+                && let Some(id) = id
+            {
+                self.claude.wait(id, self.trigger.clone());
+            }
+        }
+        for b in tool_results(r) {
+            let id = b.get("tool_use_id").and_then(Value::as_str).unwrap_or("");
+            if let Some(trigger) = self.claude.take(id) {
+                let size = result_chars(b.get("content").unwrap_or(&Value::Null));
+                self.returned(s, &trigger, size);
+            }
         }
     }
 

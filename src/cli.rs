@@ -34,6 +34,8 @@ pub struct Cli {
             "copilot_cli_root",
             "copilot_vscode_root",
             "copilot_app_root",
+            "hermes_root",
+            "openclaw_root",
             "otlp_root",
         ]
     )]
@@ -93,6 +95,12 @@ pub struct Cli {
     /// Copilot App SQLite session folder, repeatable
     #[arg(long, global = true, value_name = "DIR")]
     pub copilot_app_root: Vec<PathBuf>,
+    /// Hermes Agent or Reformed Agent home holding state.db, sessions.db or profiles/*/state.db, repeatable [default: ~/.hermes; ~/AppData/Local/hermes on Windows]
+    #[arg(long, global = true, value_name = "DIR")]
+    pub hermes_root: Vec<PathBuf>,
+    /// OpenClaw state folder holding agents/*/agent/openclaw-agent.sqlite, repeatable [default: ~/.openclaw]
+    #[arg(long, global = true, value_name = "DIR")]
+    pub openclaw_root: Vec<PathBuf>,
     /// Folder of OTLP/JSON trace files holding GenAI spans (*.json, *.jsonl, *.jsonl.zst), repeatable; read only when given. A session also read from transcripts counts twice
     #[arg(long, global = true, value_name = "DIR")]
     pub otlp_root: Vec<PathBuf>,
@@ -294,6 +302,8 @@ pub enum AgentChoice {
     CopilotCli,
     CopilotVscode,
     CopilotApp,
+    Hermes,
+    Openclaw,
     Otlp,
     All,
 }
