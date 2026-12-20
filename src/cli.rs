@@ -6,9 +6,9 @@ use clap::{Parser, Subcommand, ValueEnum};
 
 /// Find where your coding agent's tokens go, from its own transcripts.
 ///
-/// Reads Claude Code, Codex, pi, OpenCode, Gemini CLI, Qwen Code, Antigravity and Cline
-/// transcripts, and OTLP/JSON trace files of GenAI spans, on this machine and prints names,
-/// counts and sizes. Never prints message text, tool inputs or tool outputs.
+/// Reads Claude Code, Codex, pi, OpenCode, Gemini CLI, Qwen Code, Antigravity, Cline, Cursor
+/// and GitHub Copilot transcripts, Hermes Agent, Reformed Agent and OpenClaw session stores,
+/// and OTLP/JSON trace files of GenAI spans, on this machine and prints names, counts and sizes. Never prints message text, tool inputs or tool outputs.
 #[derive(Parser, Debug)]
 #[command(name = "bigsister", version)]
 pub struct Cli {
@@ -89,10 +89,10 @@ pub struct Cli {
     /// Copilot CLI session folder, repeatable [default: ~/.copilot/session-state]
     #[arg(long, global = true, value_name = "DIR")]
     pub copilot_cli_root: Vec<PathBuf>,
-    /// Copilot VS Code workspaceStorage / chatSessions folder, repeatable
+    /// Copilot VS Code workspaceStorage / chatSessions folder, repeatable [default: ~/.config/Code/User/workspaceStorage]
     #[arg(long, global = true, value_name = "DIR")]
     pub copilot_vscode_root: Vec<PathBuf>,
-    /// Copilot App SQLite session folder, repeatable
+    /// Copilot App SQLite session folder, repeatable [default: ~/.copilot/app]
     #[arg(long, global = true, value_name = "DIR")]
     pub copilot_app_root: Vec<PathBuf>,
     /// Hermes Agent or Reformed Agent home holding state.db, sessions.db or profiles/*/state.db, repeatable [default: ~/.hermes; ~/AppData/Local/hermes on Windows]
@@ -117,7 +117,7 @@ pub struct Cli {
     #[arg(long, global = true, conflicts_with_all = ["json", "csv"])]
     pub markdown: bool,
 
-    /// Print the report as one self-contained HTML page holding the tables --markdown prints, with no script and nothing fetched, to save as a file
+    /// Print the report as one self-contained HTML page holding the tables --markdown prints and an SVG bar chart of the ranked section, with no script and nothing fetched, to save as a file
     #[arg(long, global = true, conflicts_with_all = ["json", "csv", "markdown"])]
     pub html: bool,
 
@@ -217,17 +217,17 @@ pub enum Command {
     Polls,
     /// Files read again after a context compaction, or with no change seen (Claude, Codex, pi, OpenCode, Qwen)
     Rereads,
-    /// Tool calls by tool: result sizes, errors, error cascades and retry churn (Claude, pi, OpenCode, Gemini, Qwen, Antigravity, Cline, OTLP)
+    /// Tool calls by tool: result sizes, errors, error cascades and retry churn (Claude, pi, OpenCode, Gemini, Qwen, Antigravity, Cline, Cursor, Copilot, OpenClaw, OTLP)
     Tools,
-    /// Cache writes by cause: new context, or rebuilds after an idle gap, a model switch or otherwise (Claude)
+    /// Cache writes by cause: new context, or rebuilds after an idle gap, a model switch or otherwise; sub-TTL cache busts, rebuild reasons and rebuilds abnormal against the session's prior cache reads (Claude)
     Cache,
-    /// Input-side cost by model, reasoning effort and subagent type, and subagents on their parent's top-priced model (Claude, OTLP)
+    /// Input-side cost by model, reasoning effort and subagent type, and subagents on their parent's top-priced model (Claude, Cursor, Copilot, Hermes, OpenClaw, OTLP)
     Models,
     /// Hook durations, cancellations and timeouts (Claude)
     Hooks,
     /// Permission decisions on tool calls, allowed and blocked, by cause and tool (Claude)
     Permissions,
-    /// Files written by 2 or more distinct sessions during overlapping wall-clock intervals
+    /// Files written by 2 or more distinct sessions during overlapping wall-clock intervals (Claude, Codex, pi, OpenCode, Gemini, Qwen, Antigravity, Cline, Cursor, Copilot, OpenClaw)
     Contested,
     /// Recent and active sessions: live, cut off or idle state, Claude process check and Codex usage limit (Claude, Codex, Antigravity)
     Live {
@@ -250,13 +250,13 @@ pub enum Command {
         #[arg(long, value_name = "DIR")]
         claude_sessions_root: Option<PathBuf>,
     },
-    /// Compare tokens, cache hit %, cost, turns, compactions and waste across 2 session sets, time windows or saved baseline files
+    /// Compare tokens, cache hit %, sub-TTL cache busts, cost, turns, compactions and waste across 2 session sets, time windows or saved baseline files
     Diff {
         /// Baseline session folder, saved baseline JSON file, or time window (START..END, e.g. 14d..7d)
         before: String,
         /// Comparison session folder, saved baseline JSON file, or time window (START..END, e.g. 7d..now)
         after: String,
-        /// Exit with 3 when a diff metric's percentage increase exceeds PCT; METRIC=PCT, repeatable (e.g. input_usd_est=10)
+        /// Exit with 3 when a diff metric rises by more than PCT percent, rises from 0, or cannot be evaluated (unpriced replies, or no transcript files on a side); METRIC is a row of the diff table; METRIC=PCT, repeatable (e.g. input_usd_est=10)
         #[arg(long, value_name = "METRIC=PCT", value_parser = parse_fail_on_delta)]
         fail_on_delta: Vec<(String, f64)>,
     },
