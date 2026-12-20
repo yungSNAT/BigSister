@@ -22,9 +22,31 @@ use crate::report::{Opts, Section};
 use crate::scan::{Agent, CompactId, Detector, OptLabel, Record, Session, SlimRecord};
 use crate::time::parse_ts;
 
+/// Write and read multipliers and the price usable for this reply. Only Claude
+/// has known cache rates. For other models a user price applies at face value.
+pub(super) fn cache_rates(
+    model: &str,
+    usage: &Usage,
+    price: Option<f64>,
+    from_file: bool,
+) -> (f64, f64, Option<f64>) {
+    let id = model.rsplit('/').next().unwrap_or_default();
+    let claude = id.starts_with("claude-")
+        || id.starts_with("anthropic.claude-")
+        || id.split_once('.').is_some_and(|(region, name)| {
+            matches!(region, "us" | "eu" | "apac" | "global")
+                && name.starts_with("anthropic.claude-")
+        });
+    if claude {
+        return (usage.multiplier, read_multiplier(model), price);
+    }
+    let cached = usage.write > 0 || usage.read > 0;
+    (1.0, 1.0, price.filter(|_| !cached || from_file))
+}
+
 /// Cache reads as a multiple of the uncached input price, by the exact model id, from
 /// <https://platform.claude.com/docs/en/about-claude/pricing> as read on 1 December 2026.
-pub(super) fn read_multiplier(model: &str) -> f64 {
+fn read_multiplier(model: &str) -> f64 {
     match model {
         "claude-fable-5-2" | "claude-mythos-5-2" | "claude-fable-5-1" | "claude-mythos-5-1" => {
             0.025

@@ -93,6 +93,7 @@ const WRITE_1H: f64 = 2.0;
 /// Cache writes by scope and cause.
 #[derive(Default)]
 pub struct Cache {
+    from_file: bool,
     previous: Option<Previous>,
     /// Whether a reply of the session so far wrote at the 1-hour lifetime.
     one_hour: bool,
@@ -522,11 +523,18 @@ fn notes(opts: &Opts) -> Vec<String> {
         "Each reply's cache writes (cache_creation_input_tokens) are measured. Rebuilt tokens are an estimate of what was cached again: of the tokens the previous reply in the session left cached (its cache reads and writes), those this reply did not read, up to what it wrote. They assume each reply extends the previous one's prompt, as Claude Code's replies in one file do; the rest of a reply's writes are new context, and a reply after a compaction, or after a reply none of whose records holds every field this section reads, writes new context only. Such replies count as skipped (replies skipped) and add to no total, so with any skipped the totals are a floor.".to_owned(),
         "A rebuild follows an idle gap when the time between the 2 replies exceeds the cache's lifetime: 1 hour once a reply of the session has written 1-hour cache, otherwise 5 minutes. Otherwise it follows a model switch when the model changed, and is rebuilt otherwise when neither holds, as after a rewind or a changed prefix.".to_owned(),
         cache_bust::BUST_NOTE.to_owned(),
-        format!("Dollars (write usd est) estimate what the writes cost, not what could have been saved: the tokens at the cache write price, 1.25 times the input price for 5-minute writes and 2 times for 1-hour writes, split as the reply records (1.25 times when its split is 0 at both lifetimes, or when it records no split at all, as replies without split do: their 1-hour writes, if any, are priced as 5-minute ones, so dollars stay a floor; nor do they set the 1-hour lifetime, so in a session of them a gap of 5 to 60 minutes counts as idle even if the cache lived an hour), where the input price is {price}. A warm cache would have read rebuilt tokens at a fraction of the input price: a tenth or less, by model. Unpriced tokens are those of a model without a price. An illustration, not a bill."),
+        format!("Dollars (write usd est) estimate what the writes cost, not what could have been saved: the tokens at the cache write price, 1.25 times the input price for 5-minute writes and 2 times for 1-hour writes, split as the reply records (1.25 times when its split is 0 at both lifetimes, or when it records no split at all, as replies without split do: their 1-hour writes, if any, are priced as 5-minute ones, so dollars stay a floor; nor do they set the 1-hour lifetime, so in a session of them a gap of 5 to 60 minutes counts as idle even if the cache lived an hour), where the input price is {price}. For Claude, a warm cache would have read rebuilt tokens at a tenth of the input price or less. The write premiums and lifetime estimates also apply only to Claude. Other models have no cache price unless --prices or --usd-per-mtok supplies one. That rate applies equally to reads and writes. An illustration, not a bill."),
     ]
 }
 
 impl Cache {
+    pub(crate) fn new(prices: &crate::prices::Prices) -> Self {
+        Self {
+            from_file: prices.basis() == "prices_file",
+            ..Self::default()
+        }
+    }
+
     /// Unrounded total sub-TTL cache-bust penalty USD, or `None` if non-finite.
     pub(crate) fn exact_sub_ttl_penalty_usd(&self, rate: Option<f64>) -> Option<f64> {
         self.busts.total_penalty_usd(rate)
@@ -615,6 +623,8 @@ impl Cache {
         self.mark_readable(reply_id);
         let (cause, rebuilt) = self.cause(reply);
         let u = &reply.usage;
+        let (write_mult, read_mult, price) =
+            super::models::cache_rates(reply.model, u, meta.price, self.from_file);
         self.busts.on_reply(ReplyCtx {
             scope: s.scope(),
             in_window: meta.in_window,
@@ -628,8 +638,9 @@ impl Cache {
             read: u.read,
             write: u.write,
             rebuilt,
-            write_mult: u.multiplier,
-            price: meta.price,
+            write_mult,
+            read_mult,
+            price,
             fresh: self.fresh,
             one_hour_session: self.one_hour,
             one_hour_write: u.one_hour,
@@ -643,10 +654,10 @@ impl Cache {
             self.without_split += u64::from(!u.split);
             let scope = s.scope();
             if cause == Cause::First {
-                self.add(scope, Cause::First, u.write, u, meta.price);
+                self.add(scope, Cause::First, u.write, write_mult, price);
             } else {
-                self.add(scope, Cause::New, u.write - rebuilt, u, meta.price);
-                self.add(scope, cause, rebuilt, u, meta.price);
+                self.add(scope, Cause::New, u.write - rebuilt, write_mult, price);
+                self.add(scope, cause, rebuilt, write_mult, price);
                 self.idle |= cause == Cause::Idle && rebuilt > 0;
             }
         }
@@ -721,7 +732,7 @@ impl Cache {
         scope: &'static str,
         cause: Cause,
         tokens: u64,
-        u: &Usage,
+        write_mult: f64,
         price: Option<f64>,
     ) {
         // A reply with no writes of this cause leaves no row behind.
@@ -731,7 +742,7 @@ impl Cache {
         self.writes
             .entry((scope, cause))
             .or_default()
-            .add(tokens, u.multiplier, price);
+            .add(tokens, write_mult, price);
     }
 }
 

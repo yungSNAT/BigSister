@@ -397,4 +397,17 @@ fn another_model_s_cache_use_is_priced_only_at_a_price_the_user_gives() {
         cost_of(Prices::bundled(), "claude-x", write, None),
         (4.5, 0),
     );
+    for model in [
+        "anthropic/claude-x",
+        "anthropic.claude-x",
+        "us.anthropic.claude-x",
+    ] {
+        close(cost_of(Prices::bundled(), model, write, None), (4.5, 0));
+    }
+    let other = Prices::from_file(r#"{"not-claude":{"input_cost_per_token":2e-06}}"#, "p")
+        .expect("custom model");
+    close(cost_of(other, "not-claude", write, None), (4.0, 0));
+    for model in ["other.anthropic.claude-test", "us.other.claude-test"] {
+        close(cost_of(Prices::bundled(), model, write, None), (0.0, 1));
+    }
 }

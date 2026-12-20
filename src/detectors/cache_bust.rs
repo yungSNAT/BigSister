@@ -8,7 +8,6 @@ use jiff::SignedDuration;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use super::models::read_multiplier;
 use super::{name_of, tool_uses};
 use crate::report::{Opts, Table, median, ratio};
 use crate::scan::{CompactId, Record};
@@ -117,6 +116,7 @@ pub(super) struct ReplyCtx<'a> {
     pub write: u64,
     pub rebuilt: u64,
     pub write_mult: f64,
+    pub read_mult: f64,
     pub price: Option<f64>,
     pub fresh: bool,
     pub one_hour_session: bool,
@@ -320,7 +320,7 @@ impl Tracker {
     }
 
     pub(super) fn on_reply(&mut self, ctx: ReplyCtx<'_>) {
-        let read_mult = read_multiplier(ctx.model);
+        let read_mult = ctx.read_mult;
         if ctx.in_window {
             self.add_total(&ctx, read_mult);
             self.add_ttl_roi(&ctx, read_mult);
@@ -654,7 +654,7 @@ impl Tracker {
     }
 
     fn add_ttl_roi(&mut self, ctx: &ReplyCtx<'_>, read_mult: f64) {
-        if ctx.one_hour_session || ctx.one_hour_write {
+        if ctx.one_hour_session || ctx.one_hour_write || read_mult >= 1.0 {
             return;
         }
         let in_ttl_band = ctx.gap.is_some_and(|g| {
@@ -818,6 +818,7 @@ mod tests {
             write,
             rebuilt,
             write_mult: if one_hour { 2.0 } else { 1.25 },
+            read_mult: 0.1,
             price: Some(3.0),
             fresh: false,
             one_hour_session: one_hour,

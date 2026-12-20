@@ -72,16 +72,8 @@ impl Models {
         price: Option<f64>,
     ) {
         let u = &reply.usage;
-        // Only Claude models have cache prices here. Another model's cache writes and
-        // reads count at its input price, and only at a price the user gave.
-        let claude = reply.model.contains("claude");
-        let (write_mult, read_mult) = if claude {
-            (u.multiplier, read_multiplier(reply.model))
-        } else {
-            (1.0, 1.0)
-        };
-        let cached = u.write > 0 || u.read > 0;
-        let price = price.filter(|_| claude || !cached || self.prices.basis() == "prices_file");
+        let (write_mult, read_mult, price) =
+            cache_rates(reply.model, u, price, self.prices.basis() == "prices_file");
         #[expect(
             clippy::cast_precision_loss,
             reason = "token counts stay far below 2^52"
