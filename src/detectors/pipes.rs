@@ -1,5 +1,5 @@
 //! Known test, build and lint runs whose exit status a pipe into a filter hides,
-//! commands whose exit status is discarded, and (Claude Code only) failed commands
+//! commands whose exit status is discarded, and (Claude Code and Codex only) failed commands
 //! neither run again nor mentioned (Claude and OpenCode Bash, Codex commands, pi bash and powershell calls, and Gemini
 //! CLI and Qwen Code `run_shell_command` calls).
 
@@ -85,7 +85,10 @@ pub struct Pipes {
     /// Codex `exec` calls with an unguarded test run or exit mask whose output has not
     /// been read, with what to judge in each command's result.
     codex: CodexCalls<Watch>,
-    /// Commands of this Claude session that failed with an error line, not yet run again
+    /// Every Codex call in the window whose output has not been read, with each
+    /// command's text and whether it already counts as a problem run.
+    codex_ran: CodexCalls<(String, bool)>,
+    /// Commands of this Claude or Codex session that failed with an error line, not yet run again
     /// or followed by a reply that mentions a failure, with whether already counted as a problem run.
     failed: HashMap<String, bool>,
     n: Counts,
@@ -93,7 +96,27 @@ pub struct Pipes {
 }
 
 fn pipes_prefilter(s: &Session, line: &str) -> bool {
-    super::tool_prefilter(s, line) || (s.agent != Agent::Codex && line.contains("\"assistant\""))
+    super::tool_prefilter(s, line)
+        || if s.agent == Agent::Codex {
+            super::codex_turn_line(line)
+        } else {
+            line.contains("\"assistant\"")
+        }
+}
+
+/// The text of a Codex reply, or "" for any other record.
+fn codex_reply(r: &Record<'_>) -> String {
+    let p = r.value.get("payload").unwrap_or(&Value::Null);
+    let kind = p.get("type").and_then(Value::as_str);
+    match (r.kind(), kind) {
+        ("event_msg", Some("agent_message")) => text_of(p.get("message").unwrap_or(&Value::Null)),
+        ("response_item", Some("message"))
+            if p.get("role").and_then(Value::as_str) == Some("assistant") =>
+        {
+            text_of(p.get("content").unwrap_or(&Value::Null))
+        }
+        _ => String::new(),
+    }
 }
 
 impl Detector for Pipes {
@@ -132,7 +155,12 @@ impl Detector for Pipes {
                     || self.claude.wants(line)
                     || (!self.failed.is_empty() && line.contains("\"assistant\""))
             }
-            Agent::Codex => codex_call_line(line) || self.codex.wants(line),
+            Agent::Codex => {
+                codex_call_line(line)
+                    || self.codex.wants(line)
+                    || self.codex_ran.wants(line)
+                    || (!self.failed.is_empty() && super::codex_turn_line(line))
+            }
         }
     }
 
@@ -178,6 +206,7 @@ impl Detector for Pipes {
 
     fn end(&mut self, s: &Session) {
         self.codex.end();
+        self.codex_ran.end();
         let n = self.failed.len() as u64;
         if n > 0 {
             let uncounted = self.failed.values().filter(|&&counted| !counted).count() as u64;
@@ -249,7 +278,7 @@ impl Detector for Pipes {
         table.truncate(opts.limit);
         Section {
             name: "pipes",
-            title: "known test, build and lint runners piped into a filter, and exit masks (Claude, OpenCode and Cline Bash, Codex commands, pi bash and powershell, Gemini and Qwen shell); failures showing an error neither rerun nor mentioned (Claude Code)",
+            title: "known test, build and lint runners piped into a filter, and exit masks (Claude, OpenCode and Cline Bash, Codex commands, pi bash and powershell, Gemini and Qwen shell); failures showing an error neither rerun nor mentioned (Claude Code and Codex)",
             summary: fields
                 .iter()
                 .map(|(k, v)| ((*k).to_owned(), json!(v)))
@@ -266,7 +295,7 @@ impl Detector for Pipes {
                     .to_owned(),
                 "An exit mask ends a command with || true, || :, ; true, ; :, || exit 0 or ; exit 0, so the command reports success whatever happened. A mask after a clean-up (rm, rmdir, kill, pkill, killall, taskkill, mkdir, or docker rm, rmi, stop or kill) or a search or comparison (grep, rg, diff, cmp or test) is not counted; a mask inside quotes or mid-command is not seen. Exit masked showed an error counts those whose output still showed a failure or an error line."
                     .to_owned(),
-                "Failed then neither rerun nor mentioned counts, for Claude Code transcripts only (the other agents' converted logs keep no reply text), the distinct commands in a session whose result was an error showing a failure or an error line, and that the session neither ran again exactly nor followed with a reply containing fail, error, could not, cannot, can't, unable, denied or broke. An error line holds the word error on a line not starting #, so ValueError and fatal: are not error lines. A command a hook denied never ran and is not counted, nor is grep, rg, diff, cmp or test exiting 1, which reports a fact."
+                "Failed then neither rerun nor mentioned counts, for Claude Code and Codex transcripts only (the other agents' converted logs keep no reply text), the distinct commands in a session whose result was an error showing a failure or an error line, and that the session neither ran again exactly nor followed with a reply containing fail, error, could not, cannot, can't, unable, denied or broke. An error line holds the word error on a line not starting #, so ValueError and fatal: are not error lines. A command a hook denied never ran and is not counted, nor is grep, rg, diff, cmp or test exiting 1, which reports a fact. A Codex command is judged only when its result is paired as below, so function_call commands, whose output is not read, and commands not paired are never counted."
                     .to_owned(),
                 "A Codex command's result is the CommandExecution record Codex wrote as it ended, tied to the command by its text; a command no record ties takes the result its exec cell printed in its place only when the cell printed one result per command and has one command, Codex wrote no such record whilst the cell ran, or it is the one command left untied and each tied command's result is printed whole in its own place. Codex outputs not paired counts the calls with an unguarded run or an exit mask whose results could not all be paired: a function_call, whose output is not read, or an exec cell that had no call id, whose call id another exec cell in the session had, whose output never came or with a command neither tied nor paired. Codex may run PowerShell, where pipefail does not apply; a failure shown whilst the exit code was 0 is hidden there too."
                     .to_owned(),
@@ -289,19 +318,24 @@ impl Pipes {
                 // A hook denied the command, so it never ran.
                 continue;
             }
-            // Only Claude Code's transcripts carry the replies that clear it.
-            if !success
-                && s.agent == Agent::Claude
-                && shows_error(&text)
-                && !(text.lines().next() == Some("Exit code 1") && failure_expected(&cmd, 1))
-            {
-                let counted = watch != Watch::Nothing;
-                self.failed
-                    .entry(cmd)
-                    .and_modify(|prev| *prev |= counted)
-                    .or_insert(counted);
+            // Only Claude Code's transcripts, of these, carry the replies that clear it.
+            if !success && s.agent == Agent::Claude {
+                let exit_1 = text.lines().next() == Some("Exit code 1");
+                self.note_failure(cmd, exit_1, &text, watch != Watch::Nothing);
             }
             self.judge(s.agent, watch, &text, success);
+        }
+    }
+
+    /// Notes a command that failed, exiting 1 or not, when its result shows an error
+    /// and is not a search or comparison reporting a fact; `counted` says whether it
+    /// already counts as a problem run.
+    fn note_failure(&mut self, cmd: String, exit_1: bool, text: &str, counted: bool) {
+        if shows_error(text) && !(exit_1 && failure_expected(&cmd, 1)) {
+            self.failed
+                .entry(cmd)
+                .and_modify(|prev| *prev |= counted)
+                .or_insert(counted);
         }
     }
 
@@ -348,26 +382,46 @@ impl Pipes {
         otherwise
     }
 
-    /// Reads a Codex call's commands, or the results of its unguarded test runs and
-    /// exit masks.
+    /// Reads a Codex call's commands, the results of its commands, or a reply.
     fn codex(&mut self, s: &Session, r: &Record<'_>) {
         if let Some(call) = codex_call(r) {
+            for c in call.commands() {
+                self.failed.remove(c.trim());
+            }
             let watches: Vec<Watch> = if r.in_window {
                 call.commands().map(|c| self.command(s.agent, c)).collect()
             } else {
                 Vec::new()
             };
+            let ran = r.in_window.then(|| {
+                call.commands()
+                    .zip(&watches)
+                    .map(|(c, w)| (c.trim().to_owned(), *w != Watch::Nothing))
+                    .collect()
+            });
             let runs = watches
                 .iter()
                 .any(|w| *w != Watch::Nothing)
                 .then_some(watches);
             self.codex.call(r, &call, runs);
-        } else if !self.codex.record(r)
-            && let Some(out) = codex_output(r)
-        {
+            self.codex_ran.call(r, &call, ran);
+            return;
+        }
+        // Both must read every record, so `|`, not `||`.
+        if self.codex.record(r) | self.codex_ran.record(r) {
+            return;
+        }
+        if let Some(out) = codex_output(r) {
             for (watch, res) in self.codex.pair(&out) {
                 self.judge(s.agent, watch, &res.output, res.exit_code == 0);
             }
+            for ((cmd, counted), res) in self.codex_ran.pair(&out) {
+                if res.exit_code != 0 {
+                    self.note_failure(cmd, res.exit_code == 1, &res.output, counted);
+                }
+            }
+        } else if MENTIONS_FAILURE.is_match(&codex_reply(r)) {
+            self.failed.clear();
         }
     }
 
@@ -404,3 +458,7 @@ impl Pipes {
 #[cfg(test)]
 #[path = "pipes_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "pipes_codex_tests.rs"]
+mod codex_failure_tests;
