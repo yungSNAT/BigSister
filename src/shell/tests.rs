@@ -383,6 +383,92 @@ fn pipe_checks_count_a_status_read_only_when_it_reaches_the_shell() {
     }
 }
 
+// In the comments of the next 2 tests, `bash -c '…'; echo $?` with `false | true` in
+// place of `cargo test | tail -5` (`true | false | true` for `echo y | cargo test |
+// tail -5`) printed the status given, on bash 5.3.
+
+#[test]
+fn pipe_checks_count_return_and_false_only_as_the_last_command() {
+    for guarded in [
+        // 1: the last command's status is the shell's.
+        "cargo test | tail -5; [ ${PIPESTATUS[0]} -eq 0 ] || false",
+        // 2: `return` outside a function fails, and as the last command so does the shell.
+        "cargo test | tail -5; return ${PIPESTATUS[0]}",
+        "cd x; cargo test | tail -5; [ ${PIPESTATUS[0]} -eq 0 ] || return 1",
+        // 1: `exit` ends the shell wherever it runs.
+        "cargo test | tail -5; [ ${PIPESTATUS[0]} -eq 0 ] || exit 1; echo done",
+        "cargo test | tail -5; exit ${PIPESTATUS[0]}; echo done",
+        "(true; cargo test | tail -5; [ ${PIPESTATUS[0]} -eq 0 ]) || exit 1; echo done",
+    ] {
+        assert!(pipe_check(guarded).guarded, "{guarded}");
+    }
+    for unguarded in [
+        // 0: `false` only sets the status, and the shell carries on past a failed `return`.
+        "cargo test | tail -5; [ ${PIPESTATUS[0]} -eq 0 ] || false; echo done",
+        "cargo test | tail -5; return ${PIPESTATUS[0]}; echo done",
+        "cargo test | tail -5; [ ${PIPESTATUS[0]} -eq 0 ] || return 1; echo done",
+        "cargo test | tail -5\nif [ ${PIPESTATUS[0]} -ne 0 ]; then return 1; fi; echo done",
+    ] {
+        let c = pipe_check(unguarded);
+        assert!(c.runner && c.piped && !c.guarded, "{unguarded}");
+    }
+}
+
+#[test]
+fn pipe_checks_count_only_the_runners_pipestatus() {
+    for guarded in [
+        // 1: bash reads `$PIPESTATUS` as `${PIPESTATUS[0]}`.
+        "cargo test | tail -5; exit $PIPESTATUS",
+        "cargo test | tail -5; exit ${PIPESTATUS}",
+        // 1: the runner is the second stage.
+        "echo y | cargo test | tail -5; exit ${PIPESTATUS[1]}",
+        "echo y | cargo test | tail -5; rc=${PIPESTATUS[1]}; exit $rc",
+        // 1 on zsh 5.9, which counts from 1.
+        "echo y | cargo test | tail -5; exit $pipestatus[2]",
+        "cargo test | tail -5; exit ${pipestatus[1]}",
+    ] {
+        assert!(pipe_check(guarded).guarded, "{guarded}");
+    }
+    for unguarded in [
+        // 0: index 1 is `tail`'s status.
+        "cargo test | tail -5; exit ${PIPESTATUS[1]}",
+        "cargo test | tail -5; rc=${PIPESTATUS[1]}; exit $rc",
+        "cargo test | tail -5; [ ${PIPESTATUS[1]} -eq 0 ] || exit 1",
+        // 0: index 0 is `echo`'s status.
+        "echo y | cargo test | tail -5; exit $PIPESTATUS",
+        "echo y | cargo test | tail -5; exit ${PIPESTATUS[0]}",
+        // 0 on zsh 5.9: `$pipestatus[1]` is `echo`'s status, and `exit` given every
+        // stage's status does not exit.
+        "echo y | cargo test | tail -5; exit $pipestatus[1]",
+        "cargo test | tail -5; exit $pipestatus; echo done",
+        // 1 or 2 whether the runner passed or not: given every stage's status, `exit`
+        // and `[` fail.
+        "cargo test | tail -5; exit ${PIPESTATUS[@]}",
+        r#"cargo test | tail -5; exit "${PIPESTATUS[*]}""#,
+        "cargo test | tail -5; [ ${PIPESTATUS[@]} -eq 0 ] || exit 1",
+        // 2 either way: bash reads `$PIPESTATUS[0]` as `${PIPESTATUS}[0]`, as `1[0]`.
+        "cargo test | tail -5; exit $PIPESTATUS[0]",
+    ] {
+        let c = pipe_check(unguarded);
+        assert!(c.runner && c.piped && !c.guarded, "{unguarded}");
+    }
+}
+
+#[test]
+fn a_status_read_search_stops_once_the_saved_status_is_replaced() {
+    // Each runner's search saves its status in `a` and stops 3 segments later, where
+    // the next runner's status replaces it; the last runner's search sees 1 segment.
+    // Searching on to the end would look at about 1.5 million segments.
+    let runs = 1000;
+    let cmd = "cargo test | tail; a=${PIPESTATUS[0]}; ".repeat(runs);
+    pipes::SCANNED.with(|n| n.set(0));
+    assert!(!pipe_check(&cmd).guarded);
+    assert_eq!(
+        pipes::SCANNED.with(std::cell::Cell::get),
+        4 * (runs - 1) + 1
+    );
+}
+
 #[test]
 fn split_keeps_raw_words_and_marks_background_commands() {
     let segs = split(r#"echo "a b" 'c'; sleep 1 & make && make test &> log"#);

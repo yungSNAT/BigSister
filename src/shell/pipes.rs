@@ -63,8 +63,8 @@ pub struct PipeCheck {
     /// The piped runner runs over `ssh`, where the remote shell's settings are unknown.
     pub remote: bool,
     /// Each runner piped into a filter runs with `pipefail` on in its shell, or the
-    /// command right after its pipeline hands its `PIPESTATUS` (zsh: `pipestatus`)
-    /// on, as `exit "${PIPESTATUS[0]}"` does (see `status_read_after`).
+    /// command right after its pipeline hands the runner's own `PIPESTATUS` (zsh:
+    /// `pipestatus`) on, as `exit "${PIPESTATUS[0]}"` does (see `status_read_after`).
     pub guarded: bool,
 }
 
@@ -122,9 +122,33 @@ fn pipefail_setting(words: &[&str]) -> Option<bool> {
     }
 }
 
-/// The arrays holding a pipeline's exit statuses: bash's `PIPESTATUS` and zsh's
-/// `pipestatus`.
-const STATUS_ARRAYS: [&str; 2] = ["PIPESTATUS", "pipestatus"];
+/// The references that read variable `name`: `$name` and `${name`.
+fn reads_of(name: &str) -> Vec<String> {
+    vec![format!("${name}"), format!("${{{name}")]
+}
+
+/// The references that read the exit status of a pipeline's stage `stage`, counted
+/// from 0: bash's `${PIPESTATUS[stage]}`, or for the first stage `$PIPESTATUS`, which
+/// bash reads as `${PIPESTATUS[0]}`, and zsh's `$pipestatus[stage + 1]`. Every
+/// stage's status, as `${PIPESTATUS[@]}` gives, does not count: bash's `exit` and
+/// `[` given it fail whatever the stage did.
+fn status_reads(stage: usize) -> Vec<String> {
+    let mut reads = vec![
+        format!("${{PIPESTATUS[{stage}]"),
+        format!("$pipestatus[{}]", stage + 1),
+        format!("${{pipestatus[{}]", stage + 1),
+    ];
+    if stage == 0 {
+        reads.extend(reads_of("PIPESTATUS"));
+    }
+    reads
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The segments `status_read_after` has looked at, so tests can bound its work.
+    pub(super) static SCANNED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 /// Builtins that may lead an assignment, as in `local rc=${PIPESTATUS[0]}`.
 const DECLARERS: [&str; 6] = [
@@ -170,18 +194,16 @@ fn unquoted(raw: &str) -> Vec<u8> {
         .collect()
 }
 
-/// Whether a word expands one of the variables `names`, as `$rc`, `${rc}`,
-/// `"${PIPESTATUS[0]}"` or zsh's `$pipestatus[1]` do; single-quoted text, as in
+/// Whether a word expands one of `reads` (see `reads_of` and `status_reads`) with
+/// no more of a name or an index after it, as `$rc`, `${rc}`, `"${PIPESTATUS[0]}"`
+/// or zsh's `$pipestatus[1]` do; single-quoted text, as in
 /// `echo '${PIPESTATUS[0]}'`, and bare text such as `echo PIPESTATUS` do not.
-fn expands(raw: &str, names: &[String]) -> bool {
+fn expands(raw: &str, reads: &[String]) -> bool {
     let text = expanded(raw);
-    names.iter().any(|name| {
-        ["$", "${"].iter().any(|sigil| {
-            let pattern = format!("{sigil}{name}");
-            text.match_indices(&pattern).any(|(at, _)| {
-                !text[at + pattern.len()..]
-                    .starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
-            })
+    reads.iter().any(|read| {
+        text.match_indices(read.as_str()).any(|(at, _)| {
+            !text[at + read.len()..]
+                .starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_' || c == '[')
         })
     })
 }
@@ -283,24 +305,26 @@ fn command_of(seg: &Segment) -> Option<Command<'_>> {
     Some((name, &seg.raw[at + 1..], seg.raw[at].starts_with('(')))
 }
 
-/// Whether a segment fails the shell or function: `exit` or `return` with no status
-/// or one other than `0`, or `false`.
-fn fails(seg: &Segment) -> bool {
+/// Whether a segment fails the shell: `exit` with no status or one other than `0`,
+/// or, if it is the `last` command, `return` so or `false`. Elsewhere `false` only
+/// sets the status, and `return` outside a function fails and the shell carries on.
+fn fails(seg: &Segment, last: bool) -> bool {
     match command_of(seg) {
-        Some((cmd, args, false)) if cmd == "exit" || cmd == "return" => args
+        Some((cmd, args, false)) if cmd == "exit" || (last && cmd == "return") => args
             .first()
             .is_none_or(|a| expanded(a).trim_end_matches(')') != "0"),
-        Some((cmd, _, false)) => cmd == "false",
+        Some((cmd, _, false)) => last && cmd == "false",
         _ => false,
     }
 }
 
-/// Whether segment `k` hands on a status held in `names`: `exit` or `return` with
-/// it, or a test of it, such as `[ "$rc" -eq 0 ]`, followed by a command that fails
-/// the shell, as `|| exit 1` or `then exit 1` is. As the last command, a test of it
-/// or a subshell's `(exit "$rc")` hands it on too, as the command's own status. An
-/// `exit` inside a subshell, as in `(…; exit "$rc"); echo done` or `([ "$rc" -eq 0 ]
-/// || exit 1); echo done`, hands it on only if nothing runs after that subshell.
+/// Whether segment `k` hands on a status `names` read: `exit` with it, or a test of
+/// it, such as `[ "$rc" -eq 0 ]`, followed by a command that fails the shell, as
+/// `|| exit 1` or `then exit 1` is. As the last command, a test of it, `return`
+/// with it or a subshell's `(exit "$rc")` hands it on too, as the command's own
+/// status. An `exit` inside a subshell, as in `(…; exit "$rc"); echo done` or
+/// `([ "$rc" -eq 0 ] || exit 1); echo done`, hands it on only if nothing runs after
+/// that subshell.
 ///
 /// shortcut: a test's direction is not read, so `[ "$rc" -eq 0 ] && exit 1`
 /// counts as well.
@@ -316,10 +340,15 @@ fn carries_status(
     let ends = |n: usize| depth[n + 1..].iter().all(|d| d.0 >= depth[n].0);
     let reads = args.iter().any(|a| expands(a, names));
     match cmd.as_str() {
-        "exit" | "return" if subshell => reads && last,
-        "exit" | "return" => reads && ends(k),
+        "exit" if !subshell => reads && ends(k),
+        "exit" | "return" => reads && last,
         "[" | "[[" | "test" => {
-            reads && (last || (segs.get(k + 1).is_some_and(fails) && ends(k + 1)))
+            reads
+                && (last
+                    || (segs
+                        .get(k + 1)
+                        .is_some_and(|s| fails(s, k + 2 == segs.len()))
+                        && ends(k + 1)))
         }
         _ => false,
     }
@@ -345,12 +374,13 @@ fn assignments(seg: &Segment, names: &[String]) -> Vec<(String, bool)> {
     set
 }
 
-/// Whether the exit statuses of the pipeline that segment `i` starts are handed on:
-/// the command right after it exits or returns with one or tests one before
-/// exiting, or saves one in a variable that a later command hands on so. Printing a
-/// status, as `echo ${PIPESTATUS[0]}` does, or saving it without checking it hands
-/// nothing on, any other command replaces the statuses with its own, and a later
-/// assignment, as `rc=0` is, replaces a saved one. A pipeline whose subshell closes
+/// Whether the exit status of segment `i`, a stage of a pipeline, is handed on: the
+/// command right after the pipeline exits with it or tests it before exiting (see
+/// `carries_status`), or saves it in a variable that a later command hands on so.
+/// Another stage's status hands nothing on. Printing the status, as
+/// `echo ${PIPESTATUS[0]}` does, or saving it without checking it hands nothing on,
+/// any other command replaces the statuses with its own, and a later assignment, as
+/// `rc=0` is, replaces a saved one, which ends the search. A pipeline whose subshell closes
 /// before the read, as in `(cargo test | tail); exit ${PIPESTATUS[0]}`, leaves only
 /// the subshell's status to read; one sent to the background with `&`, or followed
 /// by `||`, hands nothing on to the command after it.
@@ -361,10 +391,13 @@ fn status_read_after(segs: &[Segment], depth: &[(usize, usize)], i: usize) -> bo
     if depth[end].1 < depth[i].0 || segs[end].background || segs[end].or {
         return false;
     }
-    let arrays: Vec<String> = STATUS_ARRAYS.map(str::to_owned).to_vec();
+    let stage = segs[..i].iter().rev().take_while(|s| s.piped).count();
+    let arrays = status_reads(stage);
     let mut saved: Vec<String> = Vec::new();
     let mut first = true;
     for k in end + 1..segs.len() {
+        #[cfg(test)]
+        SCANNED.with(|n| n.set(n.get() + 1));
         let Some(command) = command_of(&segs[k]) else {
             continue;
         };
@@ -377,11 +410,11 @@ fn status_read_after(segs: &[Segment], depth: &[(usize, usize)], i: usize) -> bo
             return false;
         }
         first = false;
-        saved.retain(|name| set.iter().all(|s| s.0 != *name));
-        saved.extend(
-            set.into_iter()
-                .filter_map(|(name, read)| read.then_some(name)),
-        );
+        saved.retain(|read| set.iter().all(|s| !reads_of(&s.0).contains(read)));
+        saved.extend(set.into_iter().filter(|s| s.1).flat_map(|s| reads_of(&s.0)));
+        if saved.is_empty() {
+            return false;
+        }
     }
     false
 }
