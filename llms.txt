@@ -7,7 +7,7 @@
 > It prints names, paths, counts, sizes and times, never message text, tool inputs or
 > tool outputs, and makes no network call unless you pass `--prices-update`.
 
-[BigSister v0.8.0](https://github.com/yungSNAT/BigSister/releases/tag/v0.8.0) is licensed under Apache-2.0.
+[BigSister v0.9.0](https://github.com/yungSNAT/BigSister/releases/tag/v0.9.0) is licensed under Apache-2.0.
 The release includes 6 executables for Linux, macOS and Windows on x86_64 and aarch64,
 plus `SHA256SUMS`, SPDX SBOMs and signed build provenance. To build instead, use Rust 1.99 or later. Start with
 `bigsister all`.
