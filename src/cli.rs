@@ -1,8 +1,10 @@
 //! Command-line interface.
 
 use std::path::PathBuf;
+use std::ffi::OsString;
 
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::parser::ValueSource;
+use clap::{ArgMatches, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
 
 /// Find where your coding agent's tokens go, from its own transcripts.
 ///
@@ -178,6 +180,48 @@ pub struct Cli {
         value_parser = clap::value_parser!(u64).range(1..=3600)
     )]
     pub on_write_interval: Option<u64>,
+}
+
+/// Parses `args`, then refuses a declared conflict that clap missed because the 2 global
+/// options stood on opposite sides of the subcommand. Every parse of the command line
+/// goes through here, so conflicts are enforced in one place.
+///
+/// # Errors
+///
+/// Returns clap's usage error, whose `exit` code is 2.
+pub fn parse_from<I, T>(args: I) -> Result<Cli, clap::Error>
+where
+    I: IntoIterator<Item = T>,
+    T: Into<OsString> + Clone,
+{
+    let matches = Cli::command().try_get_matches_from(args)?;
+    let cli = Cli::from_arg_matches(&matches)?;
+    match opposite_side_conflict(&matches) {
+        Some(e) => Err(Cli::command().error(clap::error::ErrorKind::ArgumentConflict, e)),
+        None => Ok(cli),
+    }
+}
+
+/// The first pair of global options, given on the command line, that one declares as
+/// conflicting with the other.
+fn opposite_side_conflict(matches: &ArgMatches) -> Option<String> {
+    let command = Cli::command();
+    let given = |id: &str| matches.value_source(id) == Some(ValueSource::CommandLine);
+    command
+        .get_arguments()
+        .filter(|arg| arg.is_global_set() && given(arg.get_id().as_str()))
+        .find_map(|arg| {
+            let other = command
+                .get_arg_conflicts_with(arg)
+                .into_iter()
+                .find(|other| given(other.get_id().as_str()))?;
+            let flag = |a: &clap::Arg| a.get_long().unwrap_or_default().to_owned();
+            Some(format!(
+                "the argument '--{}' cannot be used with '--{}'",
+                flag(arg),
+                flag(other)
+            ))
+        })
 }
 
 /// A price per million tokens: a finite number above 0 and at most 1000.

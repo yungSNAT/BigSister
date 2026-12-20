@@ -1,8 +1,6 @@
 use std::io::{ErrorKind, Write};
 use std::process::ExitCode;
 
-use clap::{CommandFactory, Parser};
-
 fn main() -> ExitCode {
     let mut args = std::env::args_os();
     if let (Some(_), Some(flag), None) = (args.next(), args.next(), args.next())
@@ -13,9 +11,12 @@ fn main() -> ExitCode {
             .write_all(concat!("bigsister ", env!("CARGO_PKG_VERSION"), "\n").as_bytes());
         return ExitCode::SUCCESS;
     }
-    let cli = bigsister::cli::Cli::parse();
+    let cli = match bigsister::cli::parse_from(std::env::args_os()) {
+        Ok(cli) => cli,
+        Err(e) => e.exit(),
+    };
     if let Some(e) = bigsister::watch::refusal(&cli) {
-        bigsister::cli::Cli::command()
+        <bigsister::cli::Cli as clap::CommandFactory>::command()
             .error(clap::error::ErrorKind::ArgumentConflict, e)
             .exit();
     }
