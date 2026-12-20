@@ -507,9 +507,9 @@ mod tests {
         let names: Vec<&str> = gated().iter().map(|(m, _)| *m).collect();
         assert_eq!(rows, names);
 
-        let Err(err) = eval_metric_delta(&zero, &zero, "turn") else {
-            panic!("a misspelt metric must be rejected");
-        };
+        let err = eval_metric_delta(&zero, &zero, "turn")
+            .err()
+            .expect("a misspelt metric must be rejected");
         assert!(err.contains("unknown metric 'turn'"), "{err}");
         let listed = err.split_once("choose from ").unwrap().1;
         assert_eq!(listed.split(", ").collect::<Vec<_>>(), names);
@@ -523,6 +523,7 @@ mod tests {
         assert_eq!(pct(&eval_u64(4, 4)), Some(0.0));
         assert_eq!(pct(&eval_u64(0, 0)), Some(0.0));
         assert!(matches!(eval_u64(0, 7), DeltaEval::FromZero(s) if s == "7"));
+        assert_eq!(pct(&eval_u64(0, 7)), None);
         assert!(matches!(eval_f64(0.0, 0.25), DeltaEval::FromZero(s) if s == "0.2500"));
     }
 
