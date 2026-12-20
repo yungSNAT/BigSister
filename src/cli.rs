@@ -165,6 +165,25 @@ pub struct Cli {
     /// Fetch current prices with curl, check them and keep them in the cache folder, where later runs use them until the next fetch. It makes an anonymous HTTPS GET of https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json (following at most 2 HTTPS redirects) with the User-Agent bigsister/<version>, and sends nothing about your transcripts. Nothing is fetched without this flag
     #[arg(long, global = true, conflicts_with_all = ["prices", "usd_per_mtok"])]
     pub prices_update: bool,
+
+    /// Print the report, then print it again each time a transcript file, session store or --prices file it reads is written, added, truncated or removed, until stopped with Ctrl-C; not with --sample, --prices-update, --csv, --html, --fail-on or --min-files, or with live, stranded, diff, baseline or completions
+    #[arg(
+        long,
+        global = true,
+        conflicts_with_all = ["sample", "prices_update", "csv", "html", "fail_on", "min_files"]
+    )]
+    pub on_write: bool,
+
+    /// Seconds between --on-write's checks for writes, from 1 to 3600; after a write it waits for a check that finds none, or for 5 checks in a row that find one
+    #[arg(
+        long,
+        global = true,
+        default_value_t = 2,
+        value_name = "SECONDS",
+        value_parser = clap::value_parser!(u64).range(1..=3600),
+        requires = "on_write"
+    )]
+    pub on_write_interval: u64,
 }
 
 /// A price per million tokens: a finite number above 0 and at most 1000.

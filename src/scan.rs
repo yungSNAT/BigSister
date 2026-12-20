@@ -419,7 +419,12 @@ fn prepare_root_files(
     files
 }
 
-fn root_files(agent: Agent, root: &Path, cutoff: SystemTime, st: &mut RootStats) -> Vec<PathBuf> {
+pub(crate) fn root_files(
+    agent: Agent,
+    root: &Path,
+    cutoff: SystemTime,
+    st: &mut RootStats,
+) -> Vec<PathBuf> {
     match agent {
         Agent::Antigravity | Agent::AntigravityCli => antigravity_logs(root, cutoff, st),
         Agent::Cline => cline_logs(root, cutoff, st),

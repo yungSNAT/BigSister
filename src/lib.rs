@@ -25,6 +25,7 @@ pub mod scan;
 pub mod shell;
 pub(crate) mod sqlite_snapshot;
 pub mod time;
+pub mod watch;
 
 use std::path::PathBuf;
 

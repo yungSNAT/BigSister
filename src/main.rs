@@ -14,6 +14,16 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     let cli = bigsister::cli::Cli::parse();
+    if cli.on_write {
+        let (mut out, mut err) = (std::io::stdout().lock(), std::io::stderr());
+        return match bigsister::watch::run(&cli, &mut out, &mut err) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("bigsister: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     let (out, code, failures) = match bigsister::run(&cli) {
         Ok(done) => done,
         Err(e) => {
