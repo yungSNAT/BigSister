@@ -209,6 +209,7 @@ fn codex_failures_outside_the_window_or_whose_result_is_unread_are_not_judged() 
 #[test]
 fn a_failure_awaiting_a_reply_reads_codex_replies() {
     // The scan's prefilter and `wants` both let a reply through.
+    assert!(!pipes_prefilter(&CODEX, r#"{"type":"session_meta"}"#));
     assert!(pipes_prefilter(&CODEX, &say("x")));
     assert!(pipes_prefilter(&CODEX, &say_item("x")));
     let mut d = Pipes::default();
@@ -216,4 +217,33 @@ fn a_failure_awaiting_a_reply_reads_codex_replies() {
     d.failed.insert("make".to_owned(), false);
     assert!(d.wants(&CODEX, &say("x")));
     assert!(d.wants(&CODEX, &say_item("x")));
+}
+
+#[test]
+fn a_user_reporting_an_error_is_not_an_assistant_acknowledgement() {
+    let value = json!({"type": "response_item", "payload": {"type": "message", "role": "user",
+        "content": [{"type": "input_text", "text": "The build failed."}]}});
+    assert!(
+        codex_reply(&Record {
+            value: &value,
+            in_window: true
+        })
+        .is_empty()
+    );
+}
+
+#[test]
+fn an_ordinary_command_needs_its_execution_item_for_pairing() {
+    let mut d = Pipes::default();
+    let item = r#"{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution"}}}"#;
+    assert!(!d.wants(&CODEX, item));
+    let value = serde_json::from_str(&exec("a", &commands(&["make"]))).expect("call");
+    d.record(
+        &CODEX,
+        &Record {
+            value: &value,
+            in_window: true,
+        },
+    );
+    assert!(d.wants(&CODEX, item));
 }
