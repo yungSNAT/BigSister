@@ -1,3 +1,18 @@
+# v0.9.0
+
+BigSister v0.9.0 adds a bar chart to the `ranked` section of the HTML report and makes `pipes` count a pipe as guarded only when `pipefail` is on before it or the runner's status is handed on after it, so `--fail-on pipes=N` can now fail where it passed.
+
+## New since v0.8.0
+
+- Ranked-section bar chart (`#190`, `#218`): `--html` draws each `ranked` row's estimated waste in US dollars as an inline SVG bar chart below the table, in the table's order and within `--limit`, without JavaScript and under the report's existing strict content security policy.
+
+## Fixes and maintenance since v0.8.0
+
+- Pipe guards (`#183`): `pipes` reads each command in order and judges each piped runner on its own. A runner piped into a filter counts as guarded only when `pipefail` is turned on before the pipe in the same shell, or when the command after the pipeline hands the runner's `PIPESTATUS` on by `exit`, by `return` as the last command or by a test followed by `exit`. These were guarded and are now flagged: `pipefail` turned off (`set +o pipefail`, `shopt -uo pipefail`, `unsetopt pipefail`, `setopt no_pipefail`); `pipefail` turned on only after the pipe, or only in a subshell, a command substitution, a pipeline or the background; `shopt -s pipefail` without `-o`; the word `pipefail` merely appearing, as in `echo pipefail` or `--features pipefail`; and `PIPESTATUS` printed, saved but not handed on, read before the pipe or read after another command has replaced it. `setopt PIPE_FAIL` in any case or spelling and `$pipestatus` now count as guards. `--fail-on pipes=N` can fail on transcripts where v0.8.0 passed.
+- Help and skill (`#185`): `bigsister --help` and `skills/bigsister/SKILL.md` describe the current sources, `--agent` values, folder options, saved baselines, `diff`, output formats and CI gates, and a test fails if the skill drifts from `--help`.
+- Tests (`#189`): add 9 tests of the `--fail-on-delta` gate's metric reading, percentage arithmetic and limit boundaries.
+- README (`#217`): add a directory listing badge.
+
 # v0.8.0
 
 BigSister v0.8.0 adds the `live` and `stranded` subcommands, Hermes Agent and OpenClaw session adapters, and cache rebuild reasons with prior cache-read baselines.
