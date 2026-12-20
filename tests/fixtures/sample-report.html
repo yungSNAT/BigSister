@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'sha256-zv2twOUZz0iRknngazrHUwGneDJhkJ1dPXOpuPFuI2Q='">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'sha256-6Qe+LZkp42fINip+BMj9KuXjB3M1NqFrg00W6upq7C8='">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>bigsister VERSION: records since 2026-11-01 00:00 +00:00</title>
 <style>:root { color-scheme: light dark; --fg: #000; --bg: #e5e4e2; --accent: #23297a; --head: #23297a; --rule: #66023c; }
@@ -17,6 +17,11 @@ th { color: #e5e4e2; background: var(--head); }
 .num { text-align: right; font-variant-numeric: tabular-nums; }
 .sub { margin-left: 1.5rem; list-style: circle; }
 .warn { padding-left: 0.5rem; border-left: 4px solid var(--rule); font-weight: bold; }
+.chart { display: block; width: 100%; max-width: 48rem; height: auto; margin-bottom: 1rem; font: 14px system-ui, sans-serif; }
+.chart text { fill: var(--fg); }
+.chart .bar { fill: var(--accent); }
+.chart .axis { stroke: var(--rule); stroke-width: 1; }
+.chart .val { font-weight: bold; font-variant-numeric: tabular-nums; }
 </style>
 </head>
 <body>
@@ -43,6 +48,27 @@ th { color: #e5e4e2; background: var(--head); }
 <tr><td>schemas</td><td>tool schemas loaded in sessions that never called them</td><td class="num">27</td><td class="num">0.00</td><td class="num">7</td></tr>
 </tbody>
 </table>
+<svg class="chart" viewBox="0 0 720 144" width="720" height="144" role="img" aria-label="Estimated waste in USD by finding, most dollars first">
+<title>Estimated waste in USD by finding, most dollars first</title>
+<g>
+<title>polls: output of commands run again with no edit since: $0.01</title>
+<text x="8" y="21.0">polls: output of commands run again with no edit since</text>
+<rect class="bar" x="1" y="28.0" width="620.0" height="16"/>
+<text class="val" x="628.0" y="41.0">$0.01</text>
+</g>
+<g>
+<title>rereads: files read again after a compaction: $0.01</title>
+<text x="8" y="65.0">rereads: files read again after a compaction</text>
+<rect class="bar" x="1" y="72.0" width="620.0" height="16"/>
+<text class="val" x="628.0" y="85.0">$0.01</text>
+</g>
+<g>
+<title>schemas: tool schemas loaded in sessions that never called them: $0.00</title>
+<text x="8" y="109.0">schemas: tool schemas loaded in sessions that never called them</text>
+<text class="val" x="8.0" y="129.0">$0.00</text>
+</g>
+<line class="axis" x1="0.5" y1="6" x2="0.5" y2="138.0"/>
+</svg>
 <p>Note: Each figure sums one section&#39;s table before --limit cuts it, row by row as the table shows it: its token estimates (the characters a model read, divided by 4 and rounded up in each row) and its dollars (each at that model&#39;s input price, or at the --usd-per-mtok rate, rounded to cents in each row), so a figure can differ from an unrounded total by up to a token and half a cent a row. The figures share that basis, so they rank against each other, but they can overlap (a command&#39;s output can be both a poll and a re-read), so do not add them up. Unpriced tokens est are unpriced as each section&#39;s note defines them. A figure with no tokens, as when --agent leaves out its section&#39;s agents, is left out, so fewer than 4 rows can show. Cache rebuilds (cache) and model choice (models) are priced on other bases and are left out. Figures cover the report window, not a month. An illustration, not a bill.</p>
 </section>
 <section>
