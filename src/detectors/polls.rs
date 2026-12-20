@@ -93,8 +93,8 @@ enum Latest {
 /// Exact repeats of a command, split by whether a file edit came between.
 #[derive(Default)]
 pub struct Polls {
-    /// By command, the edits seen before its last run and that run's `timeout` limit.
-    last_seen: HashMap<String, (u64, Option<f64>)>,
+    /// By command, the edits seen before its last run and its timeout limits in order.
+    last_seen: HashMap<String, (u64, Vec<f64>)>,
     edits: u64,
     /// The runs awaited so far, which number each one.
     runs: u64,
@@ -359,18 +359,17 @@ impl Polls {
         s: &Session,
         key: &str,
         verb: &str,
-        previous: Option<(u64, Option<f64>)>,
-        limit: Option<f64>,
+        previous: Option<u64>,
+        raised: bool,
     ) -> bool {
         self.results
             .entry((s.agent, verb.to_owned()))
             .or_default()
             .commands += 1;
-        let Some((prev_edits, prev_limit)) = previous else {
+        let Some(prev_edits) = previous else {
             return false;
         };
         let failed = self.latest.get(key) == Some(&Latest::Failed);
-        let raised = matches!((prev_limit, limit), (Some(a), Some(b)) if b > a);
         if prev_edits == self.edits && failed && raised {
             return false;
         }
@@ -458,15 +457,20 @@ impl Polls {
         if key.is_empty() {
             return None;
         }
-        let limit = waits::timeout_limit(cmd);
-        let previous = self.last_seen.insert(key.to_owned(), (self.edits, limit));
+        let limits = waits::timeout_limits(cmd);
+        let raised = self.last_seen.get(key).is_some_and(|(_, old)| {
+            old.iter()
+                .zip(&limits)
+                .any(|(before, after)| after > before)
+        });
+        let previous = self.last_seen.insert(key.to_owned(), (self.edits, limits));
         let class = in_window.then(|| verb_class(key, &mut |w| self.programs.has(w)));
         let truncation_rerun = self
             .truncation
             .observe_command(s.agent, key, class.as_deref());
         let poll = class
             .as_deref()
-            .is_some_and(|verb| self.count_repeat(s, key, verb, previous, limit));
+            .is_some_and(|verb| self.count_repeat(s, key, verb, previous.map(|p| p.0), raised));
         if !awaits {
             self.latest.remove(key);
             return None;

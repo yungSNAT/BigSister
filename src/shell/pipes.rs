@@ -178,7 +178,7 @@ fn expanded(raw: &str) -> String {
 
 /// A word as bytes, with each quote and each byte between quotes as `_`, so quoted
 /// parentheses are not read as subshells.
-fn unquoted(raw: &str) -> Vec<u8> {
+pub(crate) fn unquoted(raw: &str) -> Vec<u8> {
     let mut quote = None;
     raw.bytes()
         .map(|b| match (quote, b) {

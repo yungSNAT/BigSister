@@ -188,6 +188,28 @@ fn a_raised_timeout_after_a_failure_retries_with_a_new_limit() {
 }
 
 #[test]
+fn disabling_a_timeout_raises_the_limit() {
+    for (first, second, polls) in [("60", "0", 0), ("0", "60", 1)] {
+        let c = claude_totals(&[
+            bash("toolu_a", &format!("timeout {first} ./job")),
+            ran("toolu_a", true),
+            bash("toolu_b", &format!("timeout {second} ./job")),
+        ]);
+        assert_eq!(c.polls, polls, "{first} to {second}");
+    }
+}
+
+#[test]
+fn raising_a_shorter_timeout_also_retries_the_command() {
+    let c = claude_totals(&[
+        bash("toolu_a", "timeout 10 a && timeout 120 b"),
+        ran("toolu_a", true),
+        bash("toolu_b", "timeout 30 a && timeout 120 b"),
+    ]);
+    assert_eq!((c.polls, c.polls_after_failure), (0, 0));
+}
+
+#[test]
 fn start_sleep_compares_as_sleep() {
     let c = claude_totals(&[
         bash("toolu_a", "Start-Sleep -Seconds 10; ./check"),
@@ -218,6 +240,13 @@ fn waits_written_as_n() {
         ("Start-Sleep", "Start-Sleep"),
         ("Start-Sleep -Seconds", "Start-Sleep -Seconds"),
         ("Restart-Sleep 5", "Restart-Sleep 5"),
+        ("Write-Output Start-Sleep 5", "Write-Output Start-Sleep 5"),
+        ("echo 'a; Start-Sleep 1'", "echo 'a; Start-Sleep 1'"),
+        (
+            r#"echo "a; Start-Sleep 1"; Start-Sleep 2"#,
+            r#"echo "a; Start-Sleep 1"; sleep N"#,
+        ),
+        ("  Start-Sleep 5; Start-Sleep 6", "  sleep N; sleep N"),
         ("Start-Sleep -Duration 5", "Start-Sleep -Duration 5"),
         ("", ""),
     ] {
@@ -228,14 +257,16 @@ fn waits_written_as_n() {
 #[test]
 fn a_timeout_limit_is_read_in_seconds() {
     for (cmd, limit) in [
-        ("timeout 60 ./job", Some(60.0)),
-        ("timeout 1.5m ./job", Some(90.0)),
-        ("timeout 2h ./job; timeout 1d ./b", Some(86_400.0)),
-        ("timeout 10s ./job", Some(10.0)),
-        ("pytest --timeout 30", None),
-        ("timeout -k 5 ./job", None),
-        ("", None),
+        ("timeout 60 ./job", vec![60.0]),
+        ("timeout 1.5m ./job", vec![90.0]),
+        ("timeout 2h ./job; timeout 1d ./b", vec![7200.0, 86_400.0]),
+        ("timeout 10s ./job", vec![10.0]),
+        ("pytest --timeout 30", vec![]),
+        ("echo timeout 30", vec![]),
+        ("echo 'a; timeout 30'; timeout 2 cmd", vec![2.0]),
+        ("timeout -k 5 ./job", vec![]),
+        ("", vec![]),
     ] {
-        assert_eq!(waits::timeout_limit(cmd), limit, "{cmd}");
+        assert_eq!(waits::timeout_limits(cmd), limit, "{cmd}");
     }
 }
