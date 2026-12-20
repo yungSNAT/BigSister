@@ -135,3 +135,107 @@ fn sleep_and_timeout_durations_do_not_split_a_polling_loop() {
     ]);
     assert_eq!(c.polls, 0);
 }
+
+/// A Claude `Bash` call running `cmd` with id `id`.
+fn bash(id: &str, cmd: &str) -> String {
+    crate::detectors::claude_tool_use(id, "Bash", &json!({"command": cmd}))
+}
+
+/// A Claude `tool_result` for id `id`, marked as an error when `failed`.
+fn ran(id: &str, failed: bool) -> String {
+    json!({"type": "user", "message": {"content": [
+        {"type": "tool_result", "tool_use_id": id, "is_error": failed, "content": "out"}
+    ]}})
+    .to_string()
+}
+
+#[test]
+fn a_raised_timeout_after_a_failure_retries_with_a_new_limit() {
+    let c = claude_totals(&[
+        bash("toolu_a", "timeout 60 ./job"),
+        ran("toolu_a", true),
+        bash("toolu_b", "timeout 600 ./job"),
+    ]);
+    assert_eq!((c.polls, c.polls_after_failure), (0, 0));
+    // The same limit, a lower one, or a raised one after a success, is a poll.
+    for (second, failed) in [
+        ("timeout 60 ./job", true),
+        ("timeout 30 ./job", true),
+        ("timeout 600 ./job", false),
+    ] {
+        let c = claude_totals(&[
+            bash("toolu_a", "timeout 60 ./job"),
+            ran("toolu_a", failed),
+            bash("toolu_b", second),
+        ]);
+        assert_eq!(c.polls, 1, "{second} {failed}");
+    }
+    // A result not yet read leaves the failure unknown, so the repeat is a poll.
+    let c = claude_totals(&[
+        bash("toolu_a", "timeout 60 ./job"),
+        bash("toolu_b", "timeout 600 ./job"),
+    ]);
+    assert_eq!(c.polls, 1);
+    // After an edit it is a rerun, as before.
+    let edit = crate::detectors::claude_tool_use("toolu_e", "Edit", &json!({}));
+    let c = claude_totals(&[
+        bash("toolu_a", "timeout 60 ./job"),
+        ran("toolu_a", true),
+        edit,
+        bash("toolu_b", "timeout 600 ./job"),
+    ]);
+    assert_eq!((c.polls, c.reruns_after_edit), (0, 1));
+}
+
+#[test]
+fn start_sleep_compares_as_sleep() {
+    let c = claude_totals(&[
+        bash("toolu_a", "Start-Sleep -Seconds 10; ./check"),
+        bash("toolu_b", "sleep 10; ./check"),
+        bash("toolu_c", "start-sleep 10; ./check"),
+        bash("toolu_d", "START-SLEEP -s 15; ./check"),
+        bash("toolu_e", "Start-Sleep -Milliseconds 500; ./check"),
+        bash("toolu_f", "Start-Sleep -m 250; ./check"),
+    ]);
+    assert_eq!(c.polls, 5);
+    // A true poll still counts.
+    let c = claude_totals(&[
+        bash("toolu_a", "sleep 10; ./check"),
+        bash("toolu_b", "sleep 10; ./check"),
+    ]);
+    assert_eq!(c.polls, 1);
+}
+
+#[test]
+fn waits_written_as_n() {
+    for (cmd, key) in [
+        ("Start-Sleep -Seconds 10; ./check", "sleep N; ./check"),
+        (
+            "while(1){Start-Sleep 2.5; gh run view}",
+            "while(1){sleep N; gh run view}",
+        ),
+        ("start-sleep 10", "sleep N"),
+        ("Start-Sleep", "Start-Sleep"),
+        ("Start-Sleep -Seconds", "Start-Sleep -Seconds"),
+        ("Restart-Sleep 5", "Restart-Sleep 5"),
+        ("Start-Sleep -Duration 5", "Start-Sleep -Duration 5"),
+        ("", ""),
+    ] {
+        assert_eq!(waits::key(cmd), key, "{cmd}");
+    }
+}
+
+#[test]
+fn a_timeout_limit_is_read_in_seconds() {
+    for (cmd, limit) in [
+        ("timeout 60 ./job", Some(60.0)),
+        ("timeout 1.5m ./job", Some(90.0)),
+        ("timeout 2h ./job; timeout 1d ./b", Some(86_400.0)),
+        ("timeout 10s ./job", Some(10.0)),
+        ("pytest --timeout 30", None),
+        ("timeout -k 5 ./job", None),
+        ("", None),
+    ] {
+        assert_eq!(waits::timeout_limit(cmd), limit, "{cmd}");
+    }
+}
