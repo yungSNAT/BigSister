@@ -232,9 +232,10 @@ fn a5_reformed_agent_otlp_interop_composite_dedup_and_unpriced() {
         ),
         (&json!(2), &json!(2_000), &json!(1_000))
     );
+    // Its cache reads have no bundled cache price, so both replies are unpriced.
     assert_eq!(
         (&g4["output_tokens"], &g4["unpriced_replies"]),
-        (&json!(400), &json!(0))
+        (&json!(400), &json!(2))
     );
     let unpriced = rows
         .iter()

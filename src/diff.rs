@@ -333,7 +333,7 @@ fn measure(
     opts: &Opts,
 ) -> Result<Measured, String> {
     let mut models_det = models::Models::new(Rc::clone(prices));
-    let mut cache_det = cache::Cache::default();
+    let mut cache_det = cache::Cache::new(prices);
     let mut rereads_det = rereads::Rereads::default();
     let mut polls_det = polls::Polls::new(Rc::clone(programs));
     let mut schemas_det = schemas::Schemas::default();
