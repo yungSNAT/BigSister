@@ -26,6 +26,7 @@ This reads the last 7 days of the agents' default transcript folders and prints 
 - `--since 24h` (or `30d`, a date, or an RFC 3339 time) sets the window; `--agent claude` (or `codex`, `pi`, `opencode`, `gemini`, `qwen`, `antigravity`, `antigravity-desktop`, `antigravity-cli`, `cline`, `cursor`, `copilot-cli`, `copilot-vscode`, `copilot-app`, `hermes` (Hermes Agent or Reformed Agent), `openclaw`, `otlp`) limits it to one source; `--limit N` sets the rows per table.
 - `--sample` runs on synthetic transcripts built into `bigsister`, to show the user a report before reading theirs.
 - `--markdown`, `--html` and `--csv` print the same report for a pull request, a saved page or a spreadsheet instead of `--json`.
+- `--share` emits an allowlisted PII-free summary (counts, percentages, totals and fixed built-in categories only; omits root paths, file paths, session ids, Git branches, tool/MCP/skill/hook names, command verbs and model ids); `bigsister handoff` exports a compact redacted Markdown session handoff summary through the same allowlist (refusing `--paths`, `--by-branch` and `--by-folder`).
 - `--on-write` prints the report again each time a session writes to a file it reads, until Ctrl-C stops it, so use it only when the user wants to watch a session as it runs: it does not end on its own, and a closed output ends it only at the next report. A SQLite session store is refused whilst its write-ahead log holds records, so such a session cannot be watched whilst its agent runs. `--on-write-interval SECONDS` sets the time between checks (2 by default, 1 at least). It does not go with `--sample`, `--prices-update`, `--csv`, `--html`, `--fail-on`, `--min-files`, `live`, `stranded`, `diff`, `baseline` or `completions`.
 - For CI: `--fail-on SECTION=COUNT` exits 3 when a section has more findings than COUNT, and `--min-files N` exits 4 when fewer than N transcript files hold a record in the window (it outranks `--fail-on`); `diff --fail-on-delta METRIC=PCT` exits 3 when a diff metric rises by more than PCT percent, rises from 0 or cannot be evaluated.
 
@@ -54,6 +55,7 @@ The JSON holds `roots` (what was scanned, with lines skipped), `since` and `dete
 | How did 2 windows, folders or baselines compare? | `diff <before> <after>` | Side-by-side deltas for tokens, cache hit %, sub-TTL cache busts, cost, turns, compactions and waste |
 | Which agent sessions are live, cut off or rate-limited? | `live` | `summary.live`, `cut_off`, `limit_stops`, `codex_limit_used_percent` and per-session state without prompt or reply text |
 | Which dirty, unpushed or push-status-unknown Git work trees have no live session? | `stranded --root DIR` | `summary.unattended_trees`, `attended_trees`, `push_status_unknown_trees` and (with `--paths`) unattended work trees newest change first |
+| How do I export a PII-free summary or redacted session handoff? | `handoff` or `--share` | Allowlisted counts, percentages, totals and fixed built-in categories only (zero paths, roots, session ids, branches or tool/MCP/skill/hook/model names) |
 
 Most sections cover Claude Code only; `bigsister --help` lists the agents each one reads.
 

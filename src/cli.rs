@@ -123,6 +123,14 @@ pub struct Cli {
     #[arg(long, global = true, conflicts_with_all = ["json", "csv", "markdown"])]
     pub html: bool,
 
+    /// Emit an allowlisted PII-free summary (counts, percentages and totals only; omits paths, roots, branches, folders, session ids, tool, MCP, skill and hook names, model ids and notes)
+    #[arg(
+        long,
+        global = true,
+        conflicts_with_all = ["paths", "by_branch", "by_folder"]
+    )]
+    pub share: bool,
+
     /// Exit with 3 when a report section has more than COUNT findings (`pipes` counts unguarded, exit-masked and unmentioned problem runs; `contested` counts contested files; `stranded` counts unattended dirty, unpushed or push-status-unknown work trees; other sections count their table rows, whether or not --limit prints them); SECTION=COUNT, repeatable
     #[arg(long, global = true, value_name = "SECTION=COUNT", value_parser = parse_fail_on)]
     pub fail_on: Vec<(String, usize)>,
@@ -262,6 +270,8 @@ fn parse_positive_days(s: &str) -> Result<f64, String> {
 pub enum Command {
     /// Every detector, in one pass
     All,
+    /// Export an allowlisted PII-free redacted session handoff summary as Markdown (counts, percentages and totals only)
+    Handoff,
     /// What loads before the first non-synthetic reply of each main session (Claude)
     Startup,
     /// What each request's input held, by part and MCP server, rebuilt from Claude Code's request log (Claude)

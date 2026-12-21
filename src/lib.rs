@@ -44,6 +44,12 @@ pub fn run(cli: &Cli) -> Result<(String, u8, Vec<String>), String> {
     if let Some(done) = run_non_detector(cli)? {
         return Ok(done);
     }
+    if cli.command == cli::Command::Handoff && (cli.paths || cli.by_branch || cli.by_folder) {
+        return Err(
+            "handoff omits paths, branches and folders; drop --paths, --by-branch and --by-folder"
+                .to_owned(),
+        );
+    }
     let since = window_start(cli)?;
     let home = std::env::home_dir().map(|h| report::display_path(&h.display().to_string(), None));
     let prices = std::rc::Rc::new(read_prices(cli, home.as_deref())?);
@@ -64,7 +70,7 @@ pub fn run(cli: &Cli) -> Result<(String, u8, Vec<String>), String> {
         prices_source: prices.source(),
     };
     let (mut sections, gate) = build_sections(cli, &prices, &dets, &stats, &opts);
-    if cli.command == cli::Command::All {
+    if matches!(cli.command, cli::Command::All | cli::Command::Handoff) {
         sections.insert(0, ranked_section(cli, &prices, &dets, &opts));
     }
     let meta = Meta {
@@ -248,6 +254,24 @@ fn ranked_section(
 }
 
 pub(crate) fn render_report(cli: &Cli, meta: &Meta<'_>, sections: &[report::Section]) -> String {
+    if cli.share || cli.command == cli::Command::Handoff {
+        let (roots, safe_sections) = report::share::sanitise(meta, sections);
+        let safe_meta = Meta {
+            since: meta.since,
+            roots: &roots,
+            skipped_roots: &[],
+            home: None,
+            records_scanned: meta.records_scanned,
+        };
+        if cli.command == cli::Command::Handoff && !cli.json && !cli.csv && !cli.html {
+            return report::share::handoff_markdown(&safe_meta, &safe_sections);
+        }
+        return render_format(cli, &safe_meta, &safe_sections);
+    }
+    render_format(cli, meta, sections)
+}
+
+fn render_format(cli: &Cli, meta: &Meta<'_>, sections: &[report::Section]) -> String {
     if cli.json {
         report::json(meta, sections)
     } else if cli.csv {

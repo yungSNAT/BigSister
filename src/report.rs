@@ -10,6 +10,7 @@ use crate::scan::RootStats;
 
 mod html;
 mod markdown;
+pub mod share;
 pub use html::html;
 pub use markdown::markdown;
 
