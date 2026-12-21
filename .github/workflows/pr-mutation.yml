@@ -1,0 +1,111 @@
+name: Pull request mutation
+
+# Mutation tests the lines a pull request changes in src/. A missed or timed-out
+# mutant fails the run, as does a failing baseline, a tool error or a run cut
+# off before every mutant was tested. Unviable mutants (ones that do not build)
+# pass. Plain pull_request with read-only contents and no secrets, so pull
+# requests from forks are safe.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - '**/*.rs'
+      - Cargo.toml
+      - Cargo.lock
+      - .github/workflows/pr-mutation.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-mutation-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  mutants:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_TERM_COLOR: never
+    steps:
+      # The head commit, so the tree matches the new side of the diff.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      # From the merge base with the base branch tip, so commits that landed on
+      # the base, or that the branch merged in from it, are not counted.
+      - name: Collect the Rust diff
+        id: diff
+        env:
+          BASE_REF: origin/${{ github.event.pull_request.base.ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          base=$(git merge-base "$BASE_REF" "$HEAD_SHA")
+          git diff "$base" "$HEAD_SHA" -- 'src/*.rs' > "$RUNNER_TEMP/pr.diff"
+          if [ -s "$RUNNER_TEMP/pr.diff" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "No Rust change under src/ since ${base:0:12}, so there is nothing to mutate." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      # rustup installs the toolchain pinned in rust-toolchain.toml.
+      - name: Install the Rust toolchain
+        if: steps.diff.outputs.run == 'true'
+        run: rustup toolchain install
+      # Never saves, so pull requests cannot evict main's caches. It restores
+      # nothing either: CI's check-ubuntu cache builds tests with debug info,
+      # and CARGO_PROFILE_TEST_DEBUG=0 here would rebuild every dependency.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: steps.diff.outputs.run == 'true'
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        if: steps.diff.outputs.run == 'true'
+        with:
+          tool: cargo-mutants@27.1.0
+          fallback: none
+      # --in-place reuses one target directory for every mutant in this
+      # disposable checkout. Exit codes: 0 every viable mutant caught, 2 missed,
+      # 3 timeout, 4 failing baseline, 124 stopped at the soft limit.
+      - name: Mutate the changed lines
+        if: steps.diff.outputs.run == 'true'
+        run: |
+          set -euo pipefail
+          [[ $(cargo mutants --version) == "cargo-mutants 27.1.0" ]] || exit 1
+          code=0
+          timeout -k 30s 38m cargo mutants --no-config --no-shuffle --in-place \
+            --in-diff "$RUNNER_TEMP/pr.diff" --cargo-arg=--locked --timeout 90 || code=$?
+          {
+            echo "## Mutation testing of changed lines"
+            echo
+            echo "cargo-mutants exit code: $code"
+            echo
+            for kind in caught missed timeout unviable; do
+              n=$(grep -cs . "mutants.out/$kind.txt" || true)
+              echo "- $kind: ${n:-0}"
+            done
+            for kind in missed timeout; do
+              if [ -s "mutants.out/$kind.txt" ]; then
+                printf '\n### %s mutants\n\n```\n' "${kind^}"
+                cat "mutants.out/$kind.txt"
+                echo '```'
+              fi
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$code"
+      - name: Keep the mutants output
+        if: always() && steps.diff.outputs.run == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mutants-out-${{ github.event.pull_request.number }}-${{ github.run_attempt }}
+          path: mutants.out
+          if-no-files-found: ignore
+          retention-days: 7
