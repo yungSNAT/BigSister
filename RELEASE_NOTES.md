@@ -1,3 +1,19 @@
+# v0.10.0
+
+BigSister v0.10.0 adds `--on-write`, which prints the report again each time a file it reads changes. It also changes how `polls`, `pipes` and the `models` and `cache` dollar figures count, so a report or a `--fail-on` gate can differ from v0.9.0 on the same transcripts.
+
+## New since v0.9.0
+
+- Watch mode (`#220`): `--on-write` prints the report, then checks the files it reads every `--on-write-interval` seconds (2 by default, from 1 to 3600) and prints it again after one is written, added, truncated or removed, until Ctrl-C. It reads only what the plain command reads, makes no network call and adds no dependency. It works with `--agent`, `--since`, the folder options, `--json`, `--markdown` and the price options, and is refused with `--sample`, `--prices-update`, `--csv`, `--html`, `--fail-on`, `--min-files`, `live`, `stranded`, `diff`, `baseline` and `completions`.
+
+## Changed behaviour
+
+- Polls and retries (`#223`): PowerShell `Start-Sleep` is now read like `sleep`, so `Start-Sleep -Seconds 10; ./check` and `Start-Sleep -Seconds 30; ./check` are one repeated command and count as a poll. A command run again with a longer `timeout` limit after a result read as an error is now a retry, counted as neither a poll nor a rerun. `polls` counts can rise for PowerShell loops and fall where a timeout was raised.
+- More pipe failures counted (`#221`): a failed command that ends in a search, comparison or clean-up, such as `npm test && rm -rf coverage/tmp`, now counts as failed, and `|| true` after such a chain, such as `cargo build && rm -f build.lock || true`, now counts as an exit mask. automake's `# FAIL:  2` and xunit's `[FAIL]` lines now read as failures. `if [ "${PIPESTATUS[0]}" -ne 0 ]; then false; fi` now counts as handing the status on, so that pipe is no longer flagged. `pipes` counts and `--fail-on pipes=N` can rise.
+- Codex failures judged (`#224`): failures neither rerun nor mentioned were counted for Claude Code only; Codex commands with paired results are now judged by the same rule. `pipes` counts and `--fail-on pipes=N` can rise on Codex transcripts.
+- Cache prices (`#225`): Claude's cache read and write prices are no longer applied to other models. A non-Claude reply that used the cache is left unpriced in `models` and `cache` unless `--prices` or `--usd-per-mtok` gives its price, which then prices reads and writes at that input price with no discount or premium. Dollar figures for such models can fall and their unpriced tokens rise. A Claude model named with a provider or regional prefix, such as `anthropic/claude-fable-5-2`, now gets Claude's cache rates.
+- Option conflicts (`#222`): conflicting options given on opposite sides of the subcommand, such as `bigsister --json all --csv`, were accepted and are now refused with exit code 2, as they already were on the same side.
+
 # v0.9.0
 
 BigSister v0.9.0 adds a bar chart to the `ranked` section of the HTML report and makes `pipes` count a pipe as guarded only when `pipefail` is on before it or the runner's status is handed on after it, so `--fail-on pipes=N` can now fail where it passed.
