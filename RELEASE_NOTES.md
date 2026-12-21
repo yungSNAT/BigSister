@@ -1,10 +1,11 @@
 # v0.10.0
 
-BigSister v0.10.0 adds `--on-write`, which prints the report again each time a file it reads changes. It also changes how `polls`, `pipes` and the `models` and `cache` dollar figures count, so a report or a `--fail-on` gate can differ from v0.9.0 on the same transcripts.
+BigSister v0.10.0 adds `--on-write` to refresh reports as files change. It also changes the counts in `polls` and `pipes` and the costs in `models` and `cache`. A report or a `--fail-on` result can differ from v0.9.0 on the same transcripts.
 
 ## New since v0.9.0
 
-- Watch mode (`#220`): `--on-write` prints the report, then checks the files it reads every `--on-write-interval` seconds (2 by default, from 1 to 3600) and prints it again after one is written, added, truncated or removed, until Ctrl-C. It reads only what the plain command reads, makes no network call and adds no dependency. It works with `--agent`, `--since`, the folder options, `--json`, `--markdown` and the price options, and is refused with `--sample`, `--prices-update`, `--csv`, `--html`, `--fail-on`, `--min-files`, `live`, `stranded`, `diff`, `baseline` and `completions`.
+- `--on-write` prints the report, then checks for changes every 2 seconds. Set `--on-write-interval` to any whole number of seconds from 1 to 3600. After detecting a change, BigSister waits for a check with no further changes or 5 consecutive checks with changes, then prints one report. Press Ctrl-C to stop (#220).
+- Watch mode makes no network call and adds no dependency. It works with `--agent`, `--since`, the folder options, `--json`, `--markdown` and the price options. It rejects `--sample`, `--prices-update`, `--csv`, `--html`, `--fail-on`, `--min-files`, `live`, `stranded`, `diff`, `baseline` and `completions`.
 
 ## Changed behaviour
 
