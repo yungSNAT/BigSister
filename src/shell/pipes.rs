@@ -192,27 +192,44 @@ fn parse_setopt_options(set: bool, rest: &[&str]) -> OptionChanges {
     out
 }
 
-/// The references that read variable `name`: `$name` and `${name` (a prefix of
-/// `${name}`, `${name:-0}`, and so on).
+/// Dollar-expanded (`$rc`, `${PIPESTATUS[0]`) and bare arithmetic (`rc`,
+/// `PIPESTATUS[0]`) references that read a target exit status.
+struct StatusNames {
+    dollar: Vec<String>,
+    bare: Vec<String>,
+}
+
+/// The references that read variable `name`: `$name`, `${name`, and bare `name`
+/// inside arithmetic `(( ... ))`.
 fn reads_of(name: &str) -> Vec<String> {
     vec![format!("${name}"), format!("${{{name}")]
 }
 
 /// The references that read the exit status of a pipeline's stage `stage`, counted
 /// from 0: bash's `${PIPESTATUS[stage]}`, or for the first stage `$PIPESTATUS`, which
-/// bash reads as `${PIPESTATUS[0]}`, and zsh's `$pipestatus[stage + 1]`. Every stage's
-/// status, as `${PIPESTATUS[@]}` gives, does not count: bash's `exit` and `[` given it
-/// fail whatever the stage did.
-fn status_reads(stage: usize) -> Vec<String> {
-    let mut reads = vec![
+/// bash reads as `${PIPESTATUS[0]}`, and zsh's `$pipestatus[stage + 1]`. When
+/// `pipefail` is on, `$?` also carries the runner's status. Every stage's status, as
+/// `${PIPESTATUS[@]}` gives, does not count: bash's `exit` and `[` given it fail
+/// whatever the stage did.
+fn status_reads(stage: usize, include_last_status: bool) -> StatusNames {
+    let mut dollar = vec![
         format!("${{PIPESTATUS[{stage}]"),
         format!("$pipestatus[{}]", stage + 1),
         format!("${{pipestatus[{}]", stage + 1),
     ];
+    let mut bare = vec![
+        format!("PIPESTATUS[{stage}]"),
+        format!("pipestatus[{}]", stage + 1),
+    ];
     if stage == 0 {
-        reads.extend(reads_of("PIPESTATUS"));
+        dollar.extend(reads_of("PIPESTATUS"));
+        bare.push("PIPESTATUS".to_owned());
     }
-    reads
+    if include_last_status {
+        dollar.push("$?".to_owned());
+        dollar.push("${?".to_owned());
+    }
+    StatusNames { dollar, bare }
 }
 
 #[cfg(test)]
@@ -228,6 +245,9 @@ const DECLARERS: [&str; 6] = [
 
 /// Keywords that may come before a command, as `then` or `else` does in `else exit 1`.
 const LEADING_KEYWORDS: [&str; 6] = ["if", "elif", "then", "else", "do", "{"];
+
+/// Keywords introducing a condition whose failure does not trigger `errexit`.
+const CONDITION_KEYWORDS: [&str; 5] = ["if", "elif", "while", "until", "!"];
 
 /// A word's text outside single quotes, with the quotes dropped: what the shell
 /// expands, since `$` expands inside double quotes but not inside single ones.
@@ -279,6 +299,23 @@ fn expands(raw: &str, reads: &[String]) -> bool {
     })
 }
 
+/// Whether an arithmetic word inside `(( ... ))` reads one of `names`, either with `$`
+/// or bare as in `(( PIPESTATUS[0] == 0 ))` or `(( rc == 0 ))`.
+fn expands_arith(raw: &str, names: &StatusNames) -> bool {
+    if expands(raw, &names.dollar) {
+        return true;
+    }
+    let text = expanded(raw);
+    names.bare.iter().any(|name| {
+        text.match_indices(name.as_str()).any(|(at, _)| {
+            let before_ok = !text[..at].ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_');
+            let after_ok = !text[at + name.len()..]
+                .starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_' || c == '[');
+            before_ok && after_ok
+        })
+    })
+}
+
 /// The subshells a segment enters and leaves: `lead` subshells opened by `(` at the
 /// start of its first word, before its command runs, then in order the `$(`
 /// substitutions and other word-initial `(` it opens (`true`) and the `)` that close
@@ -300,16 +337,29 @@ enum Open {
     Array,
 }
 
+/// Index of the command word in `raw` after leading keywords and any function header,
+/// where a leading `(` opens a subshell before the segment's command runs.
+fn command_start(raw: &[String]) -> usize {
+    let trimmed: Vec<&str> = raw.iter().map(String::as_str).collect();
+    let i = trimmed
+        .iter()
+        .take_while(|w| LEADING_KEYWORDS.contains(w))
+        .count();
+    i + fn_header_len(&trimmed[i..]).unwrap_or(0)
+}
+
 /// A segment's `Scopes`, given what the segments before it left `open`.
 fn scopes(raw: &[String], open: &mut Vec<Open>) -> Scopes {
     let mut scopes = Scopes::default();
+    let lead_word = command_start(raw);
     for (n, word) in raw.iter().enumerate() {
-        let b = unquoted(word);
+        let raw_b = unquoted(word);
+        let b = raw_b.strip_suffix(b"()").unwrap_or(&raw_b);
         let mut j = 0;
         if b.starts_with(b"((") {
             open.push(Open::Arithmetic);
             j = 2;
-        } else if n == 0 {
+        } else if n == lead_word {
             while b.get(j) == Some(&b'(') {
                 open.push(Open::Subshell);
                 scopes.lead += 1;
@@ -372,8 +422,12 @@ fn command_of(seg: &Segment) -> Option<Command<'_>> {
         .raw
         .iter()
         .position(|w| !LEADING_KEYWORDS.contains(&w.as_str()))?;
+    let first = &seg.raw[at];
+    if first.starts_with("((") {
+        return Some(("((".to_owned(), &seg.raw[at..], false));
+    }
     let name = program(seg.words[at].trim_matches(['(', ')']));
-    Some((name, &seg.raw[at + 1..], seg.raw[at].starts_with('(')))
+    Some((name, &seg.raw[at + 1..], first.starts_with('(')))
 }
 
 /// Whether a segment fails the shell: `exit` with no status or one other than `0`,
@@ -389,11 +443,46 @@ fn fails(seg: &Segment, last: bool) -> bool {
     }
 }
 
-/// Whether only `fi`s are left in `rest`, so a command before them is the last to run
-/// in its branch of a final `if`, and the `if` ends with its status.
-fn only_fi(rest: &[Segment]) -> bool {
-    rest.iter()
-        .all(|s| s.raw.len() == 1 && matches!(s.raw[0].trim_end_matches(')'), "fi" | "}"))
+/// Whether a segment opens a nested `if`, either directly or right after `then`/`else`.
+fn opens_nested_if(seg: &Segment) -> bool {
+    let first = seg.raw.first().map(|s| s.trim_start_matches('('));
+    first == Some("if")
+        || (matches!(first, Some("then" | "else"))
+            && seg
+                .raw
+                .get(1)
+                .is_some_and(|s| s.trim_start_matches('(') == "if"))
+}
+
+/// Whether nothing runs after `segs[start..]` except closing `fi`/`}` delimiters
+/// (and sibling `elif`/`else` branches of an enclosing `if`). `done` is not allowed
+/// because a later loop iteration can overwrite a failing exit status.
+fn only_after_if_or_group(segs: &[Segment], start: usize) -> bool {
+    let mut iter = segs[start..].iter();
+    while let Some(seg) = iter.next() {
+        let first = seg.raw.first().map(|w| w.trim_start_matches('('));
+        if matches!(first, Some("elif" | "else")) {
+            let mut nested = usize::from(opens_nested_if(seg));
+            let mut closed = false;
+            for inner in iter.by_ref() {
+                if opens_nested_if(inner) {
+                    nested += 1;
+                } else if inner.raw.first().map(|s| s.trim_start_matches('(')) == Some("fi") {
+                    if nested == 0 {
+                        closed = true;
+                        break;
+                    }
+                    nested -= 1;
+                }
+            }
+            if !closed {
+                return false;
+            }
+        } else if !(seg.raw.len() == 1 && matches!(seg.raw[0].trim_end_matches(')'), "fi" | "}")) {
+            return false;
+        }
+    }
+    true
 }
 
 /// Whether nothing after segment `n` runs outside the shell `n` runs in.
@@ -401,38 +490,122 @@ fn ends_shell(depth: &[(usize, usize)], n: usize) -> bool {
     depth[n..].iter().all(|d| d.0 >= depth[n].0)
 }
 
-/// Whether the `||` handler right after `or_idx` fails the outer shell.
-fn or_exit_guards(segs: &[Segment], depth: &[(usize, usize)], or_idx: usize) -> bool {
-    segs.get(or_idx + 1)
-        .is_some_and(|s| fails(s, only_fi(&segs[or_idx + 2..])) && ends_shell(depth, or_idx + 1))
+/// Whether an unconditional command inside `segs[start..end]` fails the shell.
+fn branch_slice_fails(
+    segs: &[Segment],
+    depth: &[(usize, usize)],
+    start: usize,
+    end: usize,
+    at_end: bool,
+) -> bool {
+    let last_exec = (start..end).rev().find(|&m| command_of(&segs[m]).is_some());
+    let mut prev_cond = false;
+    for (m, seg) in segs.iter().enumerate().take(end).skip(start) {
+        if !prev_cond && fails(seg, at_end && Some(m) == last_exec) && ends_shell(depth, m) {
+            return true;
+        }
+        prev_cond = seg.and || seg.or;
+    }
+    false
+}
+
+/// Whether the handler starting at `start` (a single command or `{ ... }` group)
+/// fails the shell.
+fn fails_branch(segs: &[Segment], depth: &[(usize, usize)], start: usize) -> bool {
+    let Some(first_seg) = segs.get(start) else {
+        return false;
+    };
+    if first_seg.raw.first().is_some_and(|w| w == "{") {
+        let mut nested = 0usize;
+        for (idx, seg) in segs.iter().enumerate().skip(start) {
+            nested += seg.raw.iter().take_while(|w| *w == "{").count();
+            let closes = seg
+                .raw
+                .iter()
+                .filter(|w| w.trim_end_matches(')') == "}")
+                .count();
+            nested = nested.saturating_sub(closes);
+            if nested == 0 {
+                let at_end = only_after_if_or_group(segs, idx);
+                return branch_slice_fails(segs, depth, start, idx, at_end);
+            }
+        }
+        return false;
+    }
+    fails(first_seg, only_after_if_or_group(segs, start + 1)) && ends_shell(depth, start)
+}
+
+/// Whether any `then`/`else` branch of the `if`/`elif` block starting at `cond_idx`
+/// fails the shell.
+fn if_branches_fail(segs: &[Segment], depth: &[(usize, usize)], cond_idx: usize) -> bool {
+    let (mut nested, mut fi_at, mut branch_start, mut branches) = (0usize, None, None, Vec::new());
+    for (idx, seg) in segs.iter().enumerate().skip(cond_idx + 1) {
+        let first = seg.raw.first().map(|w| w.trim_start_matches('('));
+        if nested > 0 || first == Some("if") {
+            if opens_nested_if(seg) {
+                nested += 1;
+            } else if first == Some("fi") {
+                nested -= 1;
+            }
+            continue;
+        }
+        match first {
+            Some("then") => {
+                branch_start = Some(idx);
+                nested = usize::from(opens_nested_if(seg));
+            }
+            Some("elif" | "else" | "fi") => {
+                if let Some(start) = branch_start.take() {
+                    branches.push((start, idx));
+                }
+                if first == Some("else") {
+                    branch_start = Some(idx);
+                    nested = usize::from(opens_nested_if(seg));
+                } else if first == Some("fi") {
+                    fi_at = Some(idx);
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let at_end = only_after_if_or_group(segs, fi_at.unwrap_or(segs.len()));
+    branches
+        .into_iter()
+        .any(|(s, e)| branch_slice_fails(segs, depth, s, e, at_end))
 }
 
 /// Whether a non-zero exit status from segment `k` reaches the shell's exit via
 /// `|| exit 1`, `&& ... || exit 1`, `&& ...` at the end, or being the last command.
 fn chain_or_exit_guards(segs: &[Segment], depth: &[(usize, usize)], k: usize) -> bool {
     if segs[k].or {
-        return or_exit_guards(segs, depth, k);
+        return fails_branch(segs, depth, k + 1);
     }
     if segs[k].and {
         let Some(c) = (k..segs.len()).find(|&m| !(segs[m].and || segs[m].piped)) else {
             return false;
         };
         return if segs[c].or {
-            or_exit_guards(segs, depth, c)
+            fails_branch(segs, depth, c + 1)
         } else {
-            only_fi(&segs[c + 1..])
+            only_after_if_or_group(segs, c + 1)
         };
     }
-    only_fi(&segs[k + 1..])
+    only_after_if_or_group(segs, k + 1)
+}
+
+/// Whether segment `k` starts with `if` or `elif`.
+fn starts_if(seg: &Segment) -> bool {
+    seg.raw
+        .first()
+        .is_some_and(|w| matches!(w.trim_start_matches('('), "if" | "elif"))
 }
 
 /// Whether segment `k` hands on a status `names` read: `exit` with it, or a test of
-/// it, such as `[ "$rc" -eq 0 ]`, followed by a command that fails the shell, as
-/// `|| exit 1` or `then exit 1` is. As the last command, a test of it, `return`
-/// with it or a subshell's `(exit "$rc")` hands it on too, as the command's own
-/// status. An `exit` inside a subshell, as in `(…; exit "$rc"); echo done` or
-/// `([ "$rc" -eq 0 ] || exit 1); echo done`, hands it on only if nothing runs after
-/// that subshell.
+/// it (`[`, `[[`, `test`, or arithmetic `(( ... ))`) whose failure ends the shell
+/// via `|| exit 1`, `&& echo ok || exit 1`, `then`/`else exit 1`, or as the last
+/// command. An `exit` inside a subshell hands it on only if nothing runs after that
+/// subshell.
 ///
 /// shortcut: a test's direction is not read, so `[ "$rc" -eq 0 ] && exit 1`
 /// counts as well.
@@ -440,23 +613,27 @@ fn carries_status(
     segs: &[Segment],
     depth: &[(usize, usize)],
     k: usize,
-    (cmd, args, subshell): Command<'_>,
-    names: &[String],
+    (cmd, args, _): Command<'_>,
+    names: &StatusNames,
 ) -> bool {
     let last = k + 1 == segs.len();
-    // Whether nothing after segment `n` runs outside the shell `n` runs in.
-    let ends = |n: usize| depth[n + 1..].iter().all(|d| d.0 >= depth[n].0);
-    let reads = args.iter().any(|a| expands(a, names));
     match cmd.as_str() {
-        "exit" if !subshell => reads && ends(k),
-        "exit" | "return" => reads && last,
-        "[" | "[[" | "test" => {
-            reads
-                && (last
-                    || (segs
-                        .get(k + 1)
-                        .is_some_and(|s| fails(s, only_fi(&segs[k + 2..])))
-                        && ends(k + 1)))
+        "exit" => args.iter().any(|a| expands(a, &names.dollar)) && ends_shell(depth, k),
+        "return" => args.iter().any(|a| expands(a, &names.dollar)) && last,
+        "[" | "[[" | "test" | "((" => {
+            let reads = if cmd == "((" {
+                args.iter().any(|a| expands_arith(a, names))
+            } else {
+                args.iter().any(|a| expands(a, &names.dollar))
+            };
+            if !reads {
+                return false;
+            }
+            if starts_if(&segs[k]) {
+                return if_branches_fail(segs, depth, k);
+            }
+            (segs[k].and && fails_branch(segs, depth, k + 1))
+                || chain_or_exit_guards(segs, depth, k)
         }
         _ => false,
     }
@@ -500,7 +677,12 @@ pub(super) const STATUS_SEARCH_LIMIT: usize = 64;
 /// before the read, as in `(cargo test | tail); exit ${PIPESTATUS[0]}`, leaves only
 /// the subshell's status to read; one sent to the background with `&`, or followed
 /// by `||`, hands nothing on to the command after it.
-fn status_read_after(segs: &[Segment], depth: &[(usize, usize)], i: usize) -> bool {
+fn status_read_after(
+    segs: &[Segment],
+    depth: &[(usize, usize)],
+    i: usize,
+    include_last_status: bool,
+) -> bool {
     let Some(end) = (i..segs.len()).find(|&k| !segs[k].piped) else {
         return false;
     };
@@ -508,8 +690,11 @@ fn status_read_after(segs: &[Segment], depth: &[(usize, usize)], i: usize) -> bo
         return false;
     }
     let stage = segs[..i].iter().rev().take_while(|s| s.piped).count();
-    let arrays = status_reads(stage);
-    let mut saved: Vec<String> = Vec::new();
+    let arrays = status_reads(stage, include_last_status);
+    let mut saved = StatusNames {
+        dollar: Vec::new(),
+        bare: Vec::new(),
+    };
     let mut first = true;
     for k in end + 1..segs.len().min(end + 1 + STATUS_SEARCH_LIMIT) {
         #[cfg(test)]
@@ -521,18 +706,104 @@ fn status_read_after(segs: &[Segment], depth: &[(usize, usize)], i: usize) -> bo
         if carries_status(segs, depth, k, command, names) {
             return true;
         }
-        let set = assignments(&segs[k], names);
+        let set = assignments(&segs[k], &names.dollar);
         if first && !set.iter().any(|s| s.1) {
             return false;
         }
         first = false;
-        saved.retain(|read| set.iter().all(|s| !reads_of(&s.0).contains(read)));
-        saved.extend(set.into_iter().filter(|s| s.1).flat_map(|s| reads_of(&s.0)));
-        if saved.is_empty() {
+        saved
+            .dollar
+            .retain(|read| set.iter().all(|s| !reads_of(&s.0).contains(read)));
+        saved.bare.retain(|bare| set.iter().all(|s| s.0 != *bare));
+        for (var, reads) in set {
+            if reads {
+                saved.dollar.extend(reads_of(&var));
+                saved.bare.push(var);
+            }
+        }
+        if saved.dollar.is_empty() {
             return false;
         }
     }
     false
+}
+
+/// Number of words in a shell function header (`f()`, `f ()`, `function f`,
+/// `function f()`, `function f ()`), if `words` starts with one.
+fn fn_header_len(words: &[&str]) -> Option<usize> {
+    let first = *words.first()?;
+    if first == "function" && words.len() >= 2 {
+        return Some(if words.get(2) == Some(&"()") { 3 } else { 2 });
+    }
+    if first.ends_with("()") {
+        return Some(1);
+    }
+    if words.get(1) == Some(&"()") {
+        return Some(2);
+    }
+    None
+}
+
+/// Enters any function body or `{` brace group at the start of `raw`, returning how
+/// many leading header/brace tokens to skip before reading the segment's command.
+fn enter_braces(
+    raw: &[String],
+    braces: &mut Vec<Option<ShellOpts>>,
+    pending_fn: &mut bool,
+    opts: ShellOpts,
+) -> usize {
+    let trimmed: Vec<&str> = raw
+        .iter()
+        .enumerate()
+        .map(|(idx, w)| {
+            if idx == 0 {
+                w.trim_start_matches('(')
+            } else {
+                w.as_str()
+            }
+        })
+        .collect();
+    let mut skip = trimmed
+        .iter()
+        .take_while(|w| {
+            matches!(
+                **w,
+                "if" | "elif" | "then" | "else" | "do" | "while" | "until" | "!"
+            )
+        })
+        .count();
+    if let Some(len) = fn_header_len(&trimmed[skip..]) {
+        skip += len;
+        *pending_fn = true;
+    }
+    let open_braces = trimmed[skip..].iter().take_while(|w| **w == "{").count();
+    for _ in 0..open_braces {
+        let saved = std::mem::take(pending_fn).then_some(opts);
+        braces.push(saved);
+    }
+    skip += open_braces;
+    if skip < trimmed.len() {
+        *pending_fn = false;
+    }
+    skip
+}
+
+/// Closes any `}` brace groups in `raw`, restoring outer shell options when leaving a
+/// function body.
+fn exit_braces(
+    raw: &[String],
+    braces: &mut Vec<Option<ShellOpts>>,
+    opts: &mut ShellOpts,
+    chain: &mut ShellOpts,
+) {
+    for w in raw {
+        if w.trim_end_matches(')') == "}"
+            && let Some(Some(saved)) = braces.pop()
+        {
+            *opts = saved;
+            *chain = ShellOpts::default();
+        }
+    }
 }
 
 /// Applies `changes` to `opts` (unconditional) or `chain` (after `&&` only). Turning
@@ -576,15 +847,23 @@ fn errexit_reaches_exit(
         })
 }
 
-/// Whether active `pipefail` keeps pipeline `end`'s failure in the command's exit.
+/// Whether active `pipefail` keeps pipeline `i..=end`'s failure in the command's exit.
 fn pipefail_guards(
     segs: &[Segment],
     depth: &[(usize, usize)],
     outer: &[ShellOpts],
     effective: ShellOpts,
+    i: usize,
     end: usize,
 ) -> bool {
     if segs[end].background {
+        return false;
+    }
+    if starts_if(&segs[i]) {
+        return if_branches_fail(segs, depth, end);
+    }
+    let first_kw = segs[i].raw.first().map(|w| w.trim_start_matches('('));
+    if first_kw.is_some_and(|w| CONDITION_KEYWORDS.contains(&w)) {
         return false;
     }
     if effective.errexit
@@ -619,10 +898,10 @@ fn classify_runner(words: &[&str], locally_filtered: bool, check: &mut PipeCheck
 /// Judges each segment of a command: a runner whose segment pipes into a filter, or an
 /// `ssh` segment whose remote command does.
 ///
-/// `pipefail` and `errexit` are followed per shell: a subshell, `(…)` or `$(…)`, starts
-/// with the setting of the shell around it and loses its own changes when it closes; a
-/// command in a pipeline or sent to the background with `&` runs in a subshell, and an
-/// enable after `&&` lasts only through that `&&` chain.
+/// `pipefail` and `errexit` are followed per shell: a subshell, `(…)` or `$(…)`, or a
+/// function body `{ … }` starts with the setting of the shell around it and loses its
+/// own changes when it closes; a command in a pipeline or sent to the background with
+/// `&` runs in a subshell, and an enable after `&&` lasts only through that `&&` chain.
 #[must_use]
 pub fn pipe_check(cmd: &str) -> PipeCheck {
     let segs = split(cmd);
@@ -631,8 +910,8 @@ pub fn pipe_check(cmd: &str) -> PipeCheck {
     let depth = depths(&all);
     let mut check = PipeCheck::default();
     let (mut opts, mut chain) = (ShellOpts::default(), ShellOpts::default());
-    let mut outer = Vec::new();
-    let (mut local_pipe, mut all_guarded) = (false, true);
+    let (mut outer, mut braces) = (Vec::new(), Vec::new());
+    let (mut pending_fn, mut local_pipe, mut all_guarded) = (false, false, true);
     for (i, seg) in segs.iter().enumerate() {
         outer.extend(std::iter::repeat_n(opts, all[i].lead));
         let (prev_and, prev_or) = i
@@ -641,7 +920,8 @@ pub fn pipe_check(cmd: &str) -> PipeCheck {
         if !prev_and {
             chain = ShellOpts::default();
         }
-        let words = command_words(&seg.words);
+        let skip = enter_braces(&seg.raw, &mut braces, &mut pending_fn, opts);
+        let words = command_words(&seg.words[skip..]);
         let in_pipeline = seg.piped || i.checked_sub(1).is_some_and(|p| segs[p].piped);
         if !(in_pipeline || seg.background) {
             let changes = option_changes(&words);
@@ -659,9 +939,10 @@ pub fn pipe_check(cmd: &str) -> PipeCheck {
                 (check.piped | into_tail, check.filtered | into_filter, true);
             let end = (i..segs.len()).find(|&k| !segs[k].piped);
             all_guarded &= (effective.pipefail
-                && end.is_some_and(|e| pipefail_guards(&segs, &depth, &outer, effective, e)))
-                || status_read_after(&segs, &depth, i);
+                && end.is_some_and(|e| pipefail_guards(&segs, &depth, &outer, effective, i, e)))
+                || status_read_after(&segs, &depth, i, effective.pipefail);
         }
+        exit_braces(&seg.raw, &mut braces, &mut opts, &mut chain);
         opts = after_scopes(&mut outer, opts, &all[i].events);
     }
     check.guarded = local_pipe && all_guarded;
