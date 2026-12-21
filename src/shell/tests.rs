@@ -240,7 +240,8 @@ fn pipe_checks_guard_only_when_pipefail_is_on_or_the_status_is_read() {
         "cargo test | tail -5; exit ${PIPESTATUS[0]}",
         "cargo test | tail -5; exit $pipestatus[1]",
         "cargo test 2>&1 | tail -5 && exit ${PIPESTATUS[0]}",
-        "set -o pipefail; cargo build | tail; cargo test | tail",
+        "set -eo pipefail; cargo build | tail; cargo test | tail",
+        "set -o pipefail; cargo build | tail && cargo test | tail",
         "(set -o pipefail; cargo test | tail -5)",
         "{ set -o pipefail; cargo test | tail -5; }",
         "set -o pipefail; ssh build-box cargo test | tail",
@@ -269,6 +270,7 @@ fn pipe_checks_guard_only_when_pipefail_is_on_or_the_status_is_read() {
         // Words after `--` are positional parameters, and `--foo` is no flag cluster.
         "set -- -o pipefail; cargo test | tail",
         "set --foo pipefail; cargo test | tail",
+        "set -o pipefail; cargo build | tail; cargo test | tail",
     ] {
         assert!(!pipe_check(unguarded).guarded, "{unguarded}");
     }
@@ -278,11 +280,12 @@ fn pipe_checks_guard_only_when_pipefail_is_on_or_the_status_is_read() {
 fn pipe_checks_follow_pipefail_per_shell() {
     for guarded in [
         "set -o pipefail; (true; cargo test | tail -5)",
-        "(set -o pipefail; cargo build | tail -5); set -o pipefail; cargo test | tail",
+        "set -e; (set -o pipefail; cargo build | tail -5); set -o pipefail; cargo test | tail",
+        "(set -o pipefail; cargo build | tail -5) && set -o pipefail && cargo test | tail",
         "set -o pipefail; echo \"$(date)\"; cargo test | tail",
         "set -o pipefail; cargo test | tail -n $(echo 5)",
         "set -o pipefail; cargo test | tail -n $((2+3))",
-        "set -o pipefail; for ((i=0; i<2; i++)); do cargo test | tail; done",
+        "set -eo pipefail; for ((i=0; i<2; i++)); do cargo test | tail; done",
     ] {
         assert!(pipe_check(guarded).guarded, "{guarded}");
     }
@@ -299,6 +302,9 @@ fn pipe_checks_follow_pipefail_per_shell() {
         "(for ((i=0; i<2; i++)); do :; done; set -o pipefail; true); cargo test | tail",
         "(a=(x y); set -o pipefail; true); cargo test | tail",
         "(echo $((1+2)); set -o pipefail); cargo test | tail",
+        // Without `-e`, a later command or loop iteration discards an earlier failure.
+        "(set -o pipefail; cargo build | tail -5); set -o pipefail; cargo test | tail",
+        "set -o pipefail; for ((i=0; i<2; i++)); do cargo test | tail; done",
     ] {
         let c = pipe_check(unguarded);
         assert!(c.runner && c.piped && !c.guarded, "{unguarded}");
@@ -481,6 +487,91 @@ fn split_keeps_raw_words_and_marks_background_commands() {
         .map(|s| s.or)
         .collect();
     assert_eq!(or, [true, false, false]);
+    let and: Vec<bool> = split("make && make test; echo done")
+        .iter()
+        .map(|s| s.and)
+        .collect();
+    assert_eq!(and, [true, false, false]);
+}
+
+#[test]
+fn pipe_checks_track_errexit_options_with_pipefail() {
+    // Verified with `bash -c '<cmd>'; echo $?` (bash 5.3) substituting `false | true`
+    // for `cargo test | tail`: every `guarded` exits 1 and every `unguarded` exits 0.
+    for guarded in [
+        "set -eo pipefail; cargo test | tail; echo done",
+        "set -oe pipefail; cargo test | tail; echo done",
+        "set -o pipefail -e; cargo test | tail; echo done",
+        "set -e; set -o pipefail; cargo test | tail; echo done",
+        "set -o errexit -o pipefail; cargo test | tail; echo done",
+        "set -oo errexit pipefail; cargo test | tail; echo done",
+        "shopt -so errexit pipefail; cargo test | tail; echo done",
+        "setopt pipefail errexit; cargo test | tail; echo done",
+        "setopt pipefail err_exit; cargo test | tail; echo done",
+        "unsetopt no_pipefail; cargo test | tail",
+        "set -oe pipefail; cargo test | tail -5",
+        "set -eo pipefail; true && cargo test | tail; echo done",
+        "(set -eo pipefail; cargo test | tail; echo inner)",
+        "(set -eo pipefail; cargo test | tail) || exit 1; echo done",
+        "set -e; (set -o pipefail; cargo test | tail); echo done",
+        "set -e; (set -o pipefail; cargo test | tail; echo inner); echo outer",
+    ] {
+        assert!(pipe_check(guarded).guarded, "{guarded}");
+    }
+    for unguarded in [
+        "set -o pipefail; cargo test | tail; echo done",
+        "set -eo pipefail; set +e; cargo test | tail; echo done",
+        "set -eo pipefail; set +o errexit; cargo test | tail; echo done",
+        "shopt -so errexit pipefail; shopt -uo errexit; cargo test | tail; echo done",
+        "setopt pipefail err_exit; setopt no_err_exit; cargo test | tail; echo done",
+        "setopt pipefail; setopt no_pipefail; cargo test | tail",
+        "set - -o pipefail; cargo test | tail",
+        "set -o; cargo test | tail",
+        "set -o nounset; cargo test | tail",
+        "shopt -so nounset; cargo test | tail",
+        "set +oe pipefail; cargo test | tail",
+        "(set -eo pipefail; cargo test | tail); echo done",
+    ] {
+        let c = pipe_check(unguarded);
+        assert!(c.runner && c.piped && !c.guarded, "{unguarded}");
+    }
+}
+
+#[test]
+fn pipe_checks_require_errexit_or_exit_propagation_with_pipefail() {
+    for guarded in [
+        "set -o pipefail; cargo test | tail && echo ok",
+        "set -o pipefail; cargo test | tail || exit 1; echo done",
+        "set -o pipefail; cargo test | tail || false",
+        "set -o pipefail; cargo test | tail && echo ok || exit 1; echo done",
+        "set -o pipefail; cargo test | tail && echo ok || false",
+        "set -o pipefail; if true; then cargo test | tail; fi",
+        "set -o pipefail; (cargo test | tail) && echo ok",
+        "cd dir && set -o pipefail && cargo test | tail",
+        "true && set -eo pipefail && cargo test | tail; echo done",
+    ] {
+        assert!(pipe_check(guarded).guarded, "{guarded}");
+    }
+    for unguarded in [
+        "set -o pipefail; cargo test | tail && echo ok; echo done",
+        "set -eo pipefail; cargo test | tail && echo ok; echo done",
+        "set -eo pipefail; cargo test | tail || echo failed",
+        "set -o pipefail; cargo test | tail || false; echo done",
+        "set -o pipefail; (cargo test | tail || exit 1); echo done",
+        "set -o pipefail; cargo test | tail && echo ok || false; echo done",
+        "set -o pipefail; (cargo test | tail && echo ok || exit 1); echo done",
+        "set -o pipefail; (cargo test | tail); echo done",
+        "set -o pipefail; if true; then cargo test | tail; fi; echo done",
+        "set -o pipefail; cargo test | tail &",
+        "set -o pipefail; cargo test | tail &&",
+        "false && set -o pipefail; cargo test | tail",
+        "true || set -o pipefail && cargo test | tail",
+        "true || set -o pipefail; cargo test | tail",
+        "set -o pipefail; false && set +o pipefail; cargo test | tail",
+    ] {
+        let c = pipe_check(unguarded);
+        assert!(c.runner && c.piped && !c.guarded, "{unguarded}");
+    }
 }
 
 #[test]
@@ -498,7 +589,13 @@ fn pipe_checks_over_ssh() {
     let local = pipe_check("ssh build-box 'cargo test' | tail -3");
     assert!(local.runner && local.piped && !local.remote);
     let unpiped = pipe_check("ssh -p 22 build-box cargo test");
-    assert!(unpiped.runner && !unpiped.piped);
+    assert!(unpiped.runner && !unpiped.piped && !unpiped.remote);
+    let both = pipe_check("ssh build-box 'cargo test | tail' | tail");
+    assert!(both.piped && !both.remote);
+    let both_f = pipe_check("ssh build-box 'cargo test | grep x' | grep y");
+    assert!(both_f.filtered && !both_f.remote);
+    assert!(pipe_check("cargo build | grep x && cargo test | grep y").filtered);
+    assert!(!pipe_check("ssh build-box ls").runner);
 }
 
 #[test]

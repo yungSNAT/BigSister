@@ -64,76 +64,145 @@ pub struct PipeCheck {
     pub filtered: bool,
     /// The piped runner runs over `ssh`, where the remote shell's settings are unknown.
     pub remote: bool,
-    /// Each runner piped into a filter runs with `pipefail` on in its shell, or the
-    /// command right after its pipeline hands the runner's own `PIPESTATUS` (zsh:
-    /// `pipestatus`) on, as `exit "${PIPESTATUS[0]}"` does (see `status_read_after`).
+    /// Each runner piped into a filter keeps its failure in the command's exit status:
+    /// `pipefail` is on together with `errexit` (`-e`), the pipeline's status is the
+    /// command's exit, or the command right after the pipeline hands the runner's
+    /// status on (see `status_read_after`).
     pub guarded: bool,
 }
 
-/// Whether a simple command turns `pipefail` on (`Some(true)`) or off
-/// (`Some(false)`): `set -o`/`+o pipefail` (or a flag cluster such as `-euo`),
-/// `shopt -so`/`-uo pipefail`, or zsh's `setopt`/`unsetopt pipefail`, whose option
-/// names ignore case and underscores and take a `no` prefix. A subshell or group,
-/// as in `(set -o pipefail; …)`, sets it for the commands inside, and a leading
-/// keyword, as in `then set -o pipefail`, is passed over. `set` reads no option after
-/// `--`.
-fn pipefail_setting(words: &[&str]) -> Option<bool> {
+/// Shell options that govern whether a piped failure ends the command.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct ShellOpts {
+    pipefail: bool,
+    errexit: bool,
+}
+
+/// Option changes a single command makes, if any.
+#[derive(Debug, Clone, Copy, Default)]
+struct OptionChanges {
+    pipefail: Option<bool>,
+    errexit: Option<bool>,
+}
+
+/// Whether a simple command turns `pipefail` or `errexit` on (`Some(true)`) or off
+/// (`Some(false)`): `set -o`/`+o` (including combined flag clusters such as `-euo`,
+/// `-oe` or `-e`), `shopt -so`/`-uo`, or zsh's `setopt`/`unsetopt`. A subshell or
+/// group, as in `(set -o pipefail; …)`, sets it for the commands inside, and a
+/// leading keyword, as in `then set -o pipefail`, is passed over. `set` reads no
+/// option after `--` or `-`.
+fn option_changes(words: &[&str]) -> OptionChanges {
     let words: Vec<&str> = words
         .iter()
         .map(|w| w.trim_start_matches(['(', '{']).trim_end_matches(')'))
         .filter(|w| !w.is_empty())
         .skip_while(|w| LEADING_KEYWORDS.contains(w))
         .collect();
-    let (first, rest) = words.split_first()?;
+    let Some((first, rest)) = words.split_first() else {
+        return OptionChanges::default();
+    };
     match program(first).as_str() {
-        "set" => rest
-            .split(|w| *w == "--")
-            .next()?
-            .windows(2)
-            .rev()
-            .find_map(|p| {
-                let flags = p[0].strip_suffix('o').filter(|_| p[1] == "pipefail")?;
-                let (sign, letters) = flags.split_at_checked(1)?;
-                let on = [("-", true), ("+", false)].iter().find(|s| s.0 == sign)?.1;
-                letters
-                    .chars()
-                    .all(|c| c.is_ascii_alphabetic())
-                    .then_some(on)
-            }),
-        "shopt" if rest.contains(&"pipefail") => {
-            let flags: String = rest.iter().filter_map(|w| w.strip_prefix('-')).collect();
-            match (
-                flags.contains('o'),
-                flags.contains('s'),
-                flags.contains('u'),
-            ) {
-                (true, true, false) => Some(true),
-                (true, false, true) => Some(false),
-                _ => None,
-            }
-        }
-        cmd @ ("setopt" | "unsetopt") => rest.iter().rev().find_map(|w| {
-            let on = cmd == "setopt";
-            match w.to_ascii_lowercase().replace('_', "").as_str() {
-                "pipefail" => Some(on),
-                "nopipefail" => Some(!on),
-                _ => None,
-            }
-        }),
-        _ => None,
+        "set" => parse_set_options(rest),
+        "shopt" => parse_shopt_options(rest),
+        cmd @ ("setopt" | "unsetopt") => parse_setopt_options(cmd == "setopt", rest),
+        _ => OptionChanges::default(),
     }
 }
 
-/// The references that read variable `name`: `$name` and `${name`.
+/// Parses `set` option clusters such as `-euo pipefail`, `-oe pipefail` or `+e`.
+fn parse_set_options(args: &[&str]) -> OptionChanges {
+    let mut out = OptionChanges::default();
+    let mut iter = args.iter().copied();
+    while let Some(w) = iter.next() {
+        if w == "--" || w == "-" {
+            break;
+        }
+        let mut chars = w.chars();
+        let on = match chars.next() {
+            Some('-') => true,
+            Some('+') => false,
+            _ => continue,
+        };
+        let letters = chars.as_str();
+        if !letters.chars().all(|c| c.is_ascii_alphabetic()) {
+            continue;
+        }
+        for c in letters.chars() {
+            match c {
+                'e' => out.errexit = Some(on),
+                'o' => {
+                    if let Some(opt) = iter.next() {
+                        match opt {
+                            "pipefail" => out.pipefail = Some(on),
+                            "errexit" => out.errexit = Some(on),
+                            _ => {}
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+/// Parses `shopt -so`/`-uo` option changes for `pipefail` and `errexit`.
+fn parse_shopt_options(rest: &[&str]) -> OptionChanges {
+    let mut flags = String::new();
+    let mut names = Vec::new();
+    for &w in rest {
+        if let Some(f) = w.strip_prefix('-') {
+            flags.push_str(f);
+        } else {
+            names.push(w);
+        }
+    }
+    let on = match (
+        flags.contains('o'),
+        flags.contains('s'),
+        flags.contains('u'),
+    ) {
+        (true, true, false) => true,
+        (true, false, true) => false,
+        _ => return OptionChanges::default(),
+    };
+    let mut out = OptionChanges::default();
+    for name in names {
+        match name {
+            "pipefail" => out.pipefail = Some(on),
+            "errexit" => out.errexit = Some(on),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Parses zsh `setopt`/`unsetopt` option names, ignoring case and underscores.
+fn parse_setopt_options(set: bool, rest: &[&str]) -> OptionChanges {
+    let mut out = OptionChanges::default();
+    for &w in rest {
+        match w.to_ascii_lowercase().replace('_', "").as_str() {
+            "pipefail" => out.pipefail = Some(set),
+            "nopipefail" => out.pipefail = Some(!set),
+            "errexit" => out.errexit = Some(set),
+            "noerrexit" => out.errexit = Some(!set),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The references that read variable `name`: `$name` and `${name` (a prefix of
+/// `${name}`, `${name:-0}`, and so on).
 fn reads_of(name: &str) -> Vec<String> {
     vec![format!("${name}"), format!("${{{name}")]
 }
 
 /// The references that read the exit status of a pipeline's stage `stage`, counted
 /// from 0: bash's `${PIPESTATUS[stage]}`, or for the first stage `$PIPESTATUS`, which
-/// bash reads as `${PIPESTATUS[0]}`, and zsh's `$pipestatus[stage + 1]`. Every
-/// stage's status, as `${PIPESTATUS[@]}` gives, does not count: bash's `exit` and
-/// `[` given it fail whatever the stage did.
+/// bash reads as `${PIPESTATUS[0]}`, and zsh's `$pipestatus[stage + 1]`. Every stage's
+/// status, as `${PIPESTATUS[@]}` gives, does not count: bash's `exit` and `[` given it
+/// fail whatever the stage did.
 fn status_reads(stage: usize) -> Vec<String> {
     let mut reads = vec![
         format!("${{PIPESTATUS[{stage}]"),
@@ -157,8 +226,8 @@ const DECLARERS: [&str; 6] = [
     "local", "declare", "typeset", "readonly", "export", "integer",
 ];
 
-/// Keywords that may come before a command, as `then` does in `then exit 1`.
-const LEADING_KEYWORDS: [&str; 5] = ["if", "elif", "then", "do", "{"];
+/// Keywords that may come before a command, as `then` or `else` does in `else exit 1`.
+const LEADING_KEYWORDS: [&str; 6] = ["if", "elif", "then", "else", "do", "{"];
 
 /// A word's text outside single quotes, with the quotes dropped: what the shell
 /// expands, since `$` expands inside double quotes but not inside single ones.
@@ -323,7 +392,38 @@ fn fails(seg: &Segment, last: bool) -> bool {
 /// Whether only `fi`s are left in `rest`, so a command before them is the last to run
 /// in its branch of a final `if`, and the `if` ends with its status.
 fn only_fi(rest: &[Segment]) -> bool {
-    rest.iter().all(|s| s.words == ["fi"])
+    rest.iter()
+        .all(|s| s.raw.len() == 1 && matches!(s.raw[0].trim_end_matches(')'), "fi" | "}"))
+}
+
+/// Whether nothing after segment `n` runs outside the shell `n` runs in.
+fn ends_shell(depth: &[(usize, usize)], n: usize) -> bool {
+    depth[n..].iter().all(|d| d.0 >= depth[n].0)
+}
+
+/// Whether the `||` handler right after `or_idx` fails the outer shell.
+fn or_exit_guards(segs: &[Segment], depth: &[(usize, usize)], or_idx: usize) -> bool {
+    segs.get(or_idx + 1)
+        .is_some_and(|s| fails(s, only_fi(&segs[or_idx + 2..])) && ends_shell(depth, or_idx + 1))
+}
+
+/// Whether a non-zero exit status from segment `k` reaches the shell's exit via
+/// `|| exit 1`, `&& ... || exit 1`, `&& ...` at the end, or being the last command.
+fn chain_or_exit_guards(segs: &[Segment], depth: &[(usize, usize)], k: usize) -> bool {
+    if segs[k].or {
+        return or_exit_guards(segs, depth, k);
+    }
+    if segs[k].and {
+        let Some(c) = (k..segs.len()).find(|&m| !(segs[m].and || segs[m].piped)) else {
+            return false;
+        };
+        return if segs[c].or {
+            or_exit_guards(segs, depth, c)
+        } else {
+            only_fi(&segs[c + 1..])
+        };
+    }
+    only_fi(&segs[k + 1..])
 }
 
 /// Whether segment `k` hands on a status `names` read: `exit` with it, or a test of
@@ -435,13 +535,94 @@ fn status_read_after(segs: &[Segment], depth: &[(usize, usize)], i: usize) -> bo
     false
 }
 
+/// Applies `changes` to `opts` (unconditional) or `chain` (after `&&` only). Turning
+/// an option off always applies conservatively so conditional disables are not missed.
+fn apply_options(
+    opts: &mut ShellOpts,
+    chain: &mut ShellOpts,
+    changes: OptionChanges,
+    prev_and: bool,
+    prev_or: bool,
+) {
+    let apply = |opt: &mut bool, ch: &mut bool, val: Option<bool>| match val {
+        Some(false) => {
+            *opt = false;
+            *ch = false;
+        }
+        Some(true) if !prev_and && !prev_or => *opt = true,
+        Some(true) if !prev_or => *ch = true,
+        _ => {}
+    };
+    apply(&mut opts.pipefail, &mut chain.pipefail, changes.pipefail);
+    apply(&mut opts.errexit, &mut chain.errexit, changes.errexit);
+}
+
+/// Whether `errexit` at pipeline `end` propagates out of any enclosing subshells.
+fn errexit_reaches_exit(
+    segs: &[Segment],
+    depth: &[(usize, usize)],
+    outer: &[ShellOpts],
+    end: usize,
+) -> bool {
+    if ends_shell(depth, end) {
+        return true;
+    }
+    (end..segs.len())
+        .find(|&k| depth[k].1 < depth[end].0)
+        .is_none_or(|close| {
+            let parent_e = outer.get(depth[close].1).is_some_and(|o| o.errexit);
+            (parent_e && !segs[close].and && !segs[close].or)
+                || chain_or_exit_guards(segs, depth, close)
+        })
+}
+
+/// Whether active `pipefail` keeps pipeline `end`'s failure in the command's exit.
+fn pipefail_guards(
+    segs: &[Segment],
+    depth: &[(usize, usize)],
+    outer: &[ShellOpts],
+    effective: ShellOpts,
+    end: usize,
+) -> bool {
+    if segs[end].background {
+        return false;
+    }
+    if effective.errexit
+        && !segs[end].and
+        && !segs[end].or
+        && errexit_reaches_exit(segs, depth, outer, end)
+    {
+        return true;
+    }
+    chain_or_exit_guards(segs, depth, end)
+}
+
+/// Classifies whether `words` runs a local or remote `ssh` test runner, recording
+/// any remote pipe into `check` when the local command is not itself piped to a filter.
+fn classify_runner(words: &[&str], locally_filtered: bool, check: &mut PipeCheck) -> bool {
+    match words.first() {
+        Some(w) if program(w) == "ssh" => match ssh_remote(&words[1..]).map(|r| pipe_check(&r)) {
+            Some(inner) if inner.runner => {
+                if !locally_filtered && (inner.piped || inner.filtered) {
+                    check.piped |= inner.piped;
+                    check.filtered |= inner.filtered;
+                    check.remote = true;
+                }
+                true
+            }
+            _ => false,
+        },
+        _ => runs_tests(words),
+    }
+}
+
 /// Judges each segment of a command: a runner whose segment pipes into a filter, or an
 /// `ssh` segment whose remote command does.
 ///
-/// `pipefail` is followed per shell: a subshell, `(…)` or `$(…)`, starts with the
-/// setting of the shell around it and loses its own changes when it closes, and a
-/// command in a pipeline or sent to the background with `&` runs in a subshell, so
-/// its `set -o pipefail` changes nothing after it.
+/// `pipefail` and `errexit` are followed per shell: a subshell, `(…)` or `$(…)`, starts
+/// with the setting of the shell around it and loses its own changes when it closes; a
+/// command in a pipeline or sent to the background with `&` runs in a subshell, and an
+/// enable after `&&` lasts only through that `&&` chain.
 #[must_use]
 pub fn pipe_check(cmd: &str) -> PipeCheck {
     let segs = split(cmd);
@@ -449,60 +630,55 @@ pub fn pipe_check(cmd: &str) -> PipeCheck {
     let all: Vec<Scopes> = segs.iter().map(|s| scopes(&s.raw, &mut open)).collect();
     let depth = depths(&all);
     let mut check = PipeCheck::default();
-    let mut pipefail = false;
-    let mut outer: Vec<bool> = Vec::new();
-    let mut local_pipe = false;
-    let mut all_guarded = true;
+    let (mut opts, mut chain) = (ShellOpts::default(), ShellOpts::default());
+    let mut outer = Vec::new();
+    let (mut local_pipe, mut all_guarded) = (false, true);
     for (i, seg) in segs.iter().enumerate() {
-        outer.extend(std::iter::repeat_n(pipefail, all[i].lead));
+        outer.extend(std::iter::repeat_n(opts, all[i].lead));
+        let (prev_and, prev_or) = i
+            .checked_sub(1)
+            .map_or((false, false), |p| (segs[p].and, segs[p].or));
+        if !prev_and {
+            chain = ShellOpts::default();
+        }
         let words = command_words(&seg.words);
         let in_pipeline = seg.piped || i.checked_sub(1).is_some_and(|p| segs[p].piped);
-        if !(in_pipeline || seg.background)
-            && let Some(on) = pipefail_setting(&words)
-        {
-            pipefail = on;
+        if !(in_pipeline || seg.background) {
+            let changes = option_changes(&words);
+            apply_options(&mut opts, &mut chain, changes, prev_and, prev_or);
         }
+        let effective = ShellOpts {
+            pipefail: opts.pipefail || chain.pipefail,
+            errexit: opts.errexit || chain.errexit,
+        };
         let (into_tail, into_filter) = piped_into(&segs, i);
-        let remote = match words.first() {
-            Some(w) if program(w) == "ssh" => ssh_remote(&words[1..]).map(|r| pipe_check(&r)),
-            _ => None,
-        };
-        let runner = match remote {
-            Some(inner) if inner.runner => {
-                if !(into_tail || into_filter) && (inner.piped || inner.filtered) {
-                    check.piped |= inner.piped;
-                    check.filtered |= inner.filtered;
-                    check.remote = true;
-                }
-                true
-            }
-            Some(_) => false,
-            None => runs_tests(&words),
-        };
+        let runner = classify_runner(&words, into_tail || into_filter, &mut check);
         check.runner |= runner;
         if runner && (into_tail || into_filter) {
-            check.piped |= into_tail;
-            check.filtered |= into_filter;
-            local_pipe = true;
-            all_guarded &= pipefail || status_read_after(&segs, &depth, i);
+            (check.piped, check.filtered, local_pipe) =
+                (check.piped | into_tail, check.filtered | into_filter, true);
+            let end = (i..segs.len()).find(|&k| !segs[k].piped);
+            all_guarded &= (effective.pipefail
+                && end.is_some_and(|e| pipefail_guards(&segs, &depth, &outer, effective, e)))
+                || status_read_after(&segs, &depth, i);
         }
-        pipefail = after_scopes(&mut outer, pipefail, &all[i].events);
+        opts = after_scopes(&mut outer, opts, &all[i].events);
     }
     check.guarded = local_pipe && all_guarded;
     check
 }
 
-/// The `pipefail` setting after a segment's subshells open and close: each one
-/// opened saves the setting in `outer`, and each one closed restores it.
-fn after_scopes(outer: &mut Vec<bool>, mut pipefail: bool, events: &[bool]) -> bool {
+/// The shell options after a segment's subshells open and close: each one opened
+/// saves the setting in `outer`, and each one closed restores it.
+fn after_scopes(outer: &mut Vec<ShellOpts>, mut opts: ShellOpts, events: &[bool]) -> ShellOpts {
     for &open in events {
         if open {
-            outer.push(pipefail);
+            outer.push(opts);
         } else if let Some(was) = outer.pop() {
-            pipefail = was;
+            opts = was;
         }
     }
-    pipefail
+    opts
 }
 
 /// Whether segment `i` pipes into `tail` or `head`, and whether into another filter.
@@ -541,7 +717,7 @@ fn runs_tests(words: &[&str]) -> bool {
             return true;
         }
         let w = words[j];
-        let p = program(w);
+        let p = program(w.trim_start_matches('('));
         if p == "rtk"
             && words
                 .get(j + 1)
@@ -569,7 +745,10 @@ fn is_duration(w: &str) -> bool {
 
 /// Words joined by spaces, with the first as a bare program name.
 fn command_line(words: &[&str]) -> String {
-    let mut line = words.first().map(|w| program(w)).unwrap_or_default();
+    let mut line = words
+        .first()
+        .map(|w| program(w.trim_start_matches('(')))
+        .unwrap_or_default();
     for w in words.iter().skip(1) {
         line.push(' ');
         line.push_str(w);
