@@ -246,9 +246,6 @@ const DECLARERS: [&str; 6] = [
 /// Keywords that may come before a command, as `then` or `else` does in `else exit 1`.
 const LEADING_KEYWORDS: [&str; 6] = ["if", "elif", "then", "else", "do", "{"];
 
-/// Keywords introducing a condition whose failure does not trigger `errexit`.
-const CONDITION_KEYWORDS: [&str; 5] = ["if", "elif", "while", "until", "!"];
-
 /// A word's text outside single quotes, with the quotes dropped: what the shell
 /// expands, since `$` expands inside double quotes but not inside single ones.
 fn expanded(raw: &str) -> String {
@@ -443,46 +440,11 @@ fn fails(seg: &Segment, last: bool) -> bool {
     }
 }
 
-/// Whether a segment opens a nested `if`, either directly or right after `then`/`else`.
-fn opens_nested_if(seg: &Segment) -> bool {
-    let first = seg.raw.first().map(|s| s.trim_start_matches('('));
-    first == Some("if")
-        || (matches!(first, Some("then" | "else"))
-            && seg
-                .raw
-                .get(1)
-                .is_some_and(|s| s.trim_start_matches('(') == "if"))
-}
-
-/// Whether nothing runs after `segs[start..]` except closing `fi`/`}` delimiters
-/// (and sibling `elif`/`else` branches of an enclosing `if`). `done` is not allowed
-/// because a later loop iteration can overwrite a failing exit status.
-fn only_after_if_or_group(segs: &[Segment], start: usize) -> bool {
-    let mut iter = segs[start..].iter();
-    while let Some(seg) = iter.next() {
-        let first = seg.raw.first().map(|w| w.trim_start_matches('('));
-        if matches!(first, Some("elif" | "else")) {
-            let mut nested = usize::from(opens_nested_if(seg));
-            let mut closed = false;
-            for inner in iter.by_ref() {
-                if opens_nested_if(inner) {
-                    nested += 1;
-                } else if inner.raw.first().map(|s| s.trim_start_matches('(')) == Some("fi") {
-                    if nested == 0 {
-                        closed = true;
-                        break;
-                    }
-                    nested -= 1;
-                }
-            }
-            if !closed {
-                return false;
-            }
-        } else if !(seg.raw.len() == 1 && matches!(seg.raw[0].trim_end_matches(')'), "fi" | "}")) {
-            return false;
-        }
-    }
-    true
+/// Whether only `fi`s are left in `rest`, so a command before them is the last to run
+/// in its branch of a final `if`, and the `if` ends with its status.
+fn only_fi(rest: &[Segment]) -> bool {
+    rest.iter()
+        .all(|s| s.raw.len() == 1 && matches!(s.raw[0].trim_end_matches(')'), "fi" | "}"))
 }
 
 /// Whether nothing after segment `n` runs outside the shell `n` runs in.
@@ -490,121 +452,36 @@ fn ends_shell(depth: &[(usize, usize)], n: usize) -> bool {
     depth[n..].iter().all(|d| d.0 >= depth[n].0)
 }
 
-/// Whether an unconditional command inside `segs[start..end]` fails the shell.
-fn branch_slice_fails(
-    segs: &[Segment],
-    depth: &[(usize, usize)],
-    start: usize,
-    end: usize,
-    at_end: bool,
-) -> bool {
-    let last_exec = (start..end).rev().find(|&m| command_of(&segs[m]).is_some());
-    let mut prev_cond = false;
-    for (m, seg) in segs.iter().enumerate().take(end).skip(start) {
-        if !prev_cond && fails(seg, at_end && Some(m) == last_exec) && ends_shell(depth, m) {
-            return true;
-        }
-        prev_cond = seg.and || seg.or;
-    }
-    false
-}
-
-/// Whether the handler starting at `start` (a single command or `{ ... }` group)
-/// fails the shell.
-fn fails_branch(segs: &[Segment], depth: &[(usize, usize)], start: usize) -> bool {
-    let Some(first_seg) = segs.get(start) else {
-        return false;
-    };
-    if first_seg.raw.first().is_some_and(|w| w == "{") {
-        let mut nested = 0usize;
-        for (idx, seg) in segs.iter().enumerate().skip(start) {
-            nested += seg.raw.iter().take_while(|w| *w == "{").count();
-            let closes = seg
-                .raw
-                .iter()
-                .filter(|w| w.trim_end_matches(')') == "}")
-                .count();
-            nested = nested.saturating_sub(closes);
-            if nested == 0 {
-                let at_end = only_after_if_or_group(segs, idx);
-                return branch_slice_fails(segs, depth, start, idx, at_end);
-            }
-        }
-        return false;
-    }
-    fails(first_seg, only_after_if_or_group(segs, start + 1)) && ends_shell(depth, start)
-}
-
-/// Whether any `then`/`else` branch of the `if`/`elif` block starting at `cond_idx`
-/// fails the shell.
-fn if_branches_fail(segs: &[Segment], depth: &[(usize, usize)], cond_idx: usize) -> bool {
-    let (mut nested, mut fi_at, mut branch_start, mut branches) = (0usize, None, None, Vec::new());
-    for (idx, seg) in segs.iter().enumerate().skip(cond_idx + 1) {
-        let first = seg.raw.first().map(|w| w.trim_start_matches('('));
-        if nested > 0 || first == Some("if") {
-            if opens_nested_if(seg) {
-                nested += 1;
-            } else if first == Some("fi") {
-                nested -= 1;
-            }
-            continue;
-        }
-        match first {
-            Some("then") => {
-                branch_start = Some(idx);
-                nested = usize::from(opens_nested_if(seg));
-            }
-            Some("elif" | "else" | "fi") => {
-                if let Some(start) = branch_start.take() {
-                    branches.push((start, idx));
-                }
-                if first == Some("else") {
-                    branch_start = Some(idx);
-                    nested = usize::from(opens_nested_if(seg));
-                } else if first == Some("fi") {
-                    fi_at = Some(idx);
-                    break;
-                }
-            }
-            _ => {}
-        }
-    }
-    let at_end = only_after_if_or_group(segs, fi_at.unwrap_or(segs.len()));
-    branches
-        .into_iter()
-        .any(|(s, e)| branch_slice_fails(segs, depth, s, e, at_end))
+/// Whether the `||` handler right after `or_idx` fails the outer shell.
+fn or_exit_guards(segs: &[Segment], depth: &[(usize, usize)], or_idx: usize) -> bool {
+    segs.get(or_idx + 1)
+        .is_some_and(|s| fails(s, only_fi(&segs[or_idx + 2..])) && ends_shell(depth, or_idx + 1))
 }
 
 /// Whether a non-zero exit status from segment `k` reaches the shell's exit via
 /// `|| exit 1`, `&& ... || exit 1`, `&& ...` at the end, or being the last command.
 fn chain_or_exit_guards(segs: &[Segment], depth: &[(usize, usize)], k: usize) -> bool {
     if segs[k].or {
-        return fails_branch(segs, depth, k + 1);
+        return or_exit_guards(segs, depth, k);
     }
     if segs[k].and {
         let Some(c) = (k..segs.len()).find(|&m| !(segs[m].and || segs[m].piped)) else {
             return false;
         };
         return if segs[c].or {
-            fails_branch(segs, depth, c + 1)
+            or_exit_guards(segs, depth, c)
         } else {
-            only_after_if_or_group(segs, c + 1)
+            only_fi(&segs[c + 1..])
         };
     }
-    only_after_if_or_group(segs, k + 1)
-}
-
-/// Whether segment `k` starts with `if` or `elif`.
-fn starts_if(seg: &Segment) -> bool {
-    seg.raw
-        .first()
-        .is_some_and(|w| matches!(w.trim_start_matches('('), "if" | "elif"))
+    only_fi(&segs[k + 1..])
 }
 
 /// Whether segment `k` hands on a status `names` read: `exit` with it, or a test of
-/// it (`[`, `[[`, `test`, or arithmetic `(( ... ))`) whose failure ends the shell
-/// via `|| exit 1`, `&& echo ok || exit 1`, `then`/`else exit 1`, or as the last
-/// command. An `exit` inside a subshell hands it on only if nothing runs after that
+/// it (`[`, `[[`, `test`, or arithmetic `(( ... ))`), followed by a command that fails
+/// the shell, as `|| exit 1` or `then exit 1` is. As the last command, a test of it,
+/// `return` with it or a subshell's `(exit "$rc")` hands it on too, as the command's
+/// own status. An `exit` inside a subshell hands it on only if nothing runs after that
 /// subshell.
 ///
 /// shortcut: a test's direction is not read, so `[ "$rc" -eq 0 ] && exit 1`
@@ -626,14 +503,12 @@ fn carries_status(
             } else {
                 args.iter().any(|a| expands(a, &names.dollar))
             };
-            if !reads {
-                return false;
-            }
-            if starts_if(&segs[k]) {
-                return if_branches_fail(segs, depth, k);
-            }
-            (segs[k].and && fails_branch(segs, depth, k + 1))
-                || chain_or_exit_guards(segs, depth, k)
+            reads
+                && (last
+                    || (segs
+                        .get(k + 1)
+                        .is_some_and(|s| fails(s, only_fi(&segs[k + 2..])))
+                        && ends_shell(depth, k + 1)))
         }
         _ => false,
     }
@@ -847,23 +722,15 @@ fn errexit_reaches_exit(
         })
 }
 
-/// Whether active `pipefail` keeps pipeline `i..=end`'s failure in the command's exit.
+/// Whether active `pipefail` keeps pipeline `end`'s failure in the command's exit.
 fn pipefail_guards(
     segs: &[Segment],
     depth: &[(usize, usize)],
     outer: &[ShellOpts],
     effective: ShellOpts,
-    i: usize,
     end: usize,
 ) -> bool {
     if segs[end].background {
-        return false;
-    }
-    if starts_if(&segs[i]) {
-        return if_branches_fail(segs, depth, end);
-    }
-    let first_kw = segs[i].raw.first().map(|w| w.trim_start_matches('('));
-    if first_kw.is_some_and(|w| CONDITION_KEYWORDS.contains(&w)) {
         return false;
     }
     if effective.errexit
@@ -939,7 +806,7 @@ pub fn pipe_check(cmd: &str) -> PipeCheck {
                 (check.piped | into_tail, check.filtered | into_filter, true);
             let end = (i..segs.len()).find(|&k| !segs[k].piped);
             all_guarded &= (effective.pipefail
-                && end.is_some_and(|e| pipefail_guards(&segs, &depth, &outer, effective, i, e)))
+                && end.is_some_and(|e| pipefail_guards(&segs, &depth, &outer, effective, e)))
                 || status_read_after(&segs, &depth, i, effective.pipefail);
         }
         exit_braces(&seg.raw, &mut braces, &mut opts, &mut chain);
