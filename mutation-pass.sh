@@ -32,7 +32,7 @@ for pr in "$@"; do
   mkdir -p "$out"
   s=$SECONDS
   code=0
-  cargo mutants --no-config --no-shuffle --in-place --jobs 1 --in-diff "$work/$pr.diff" \
+  cargo mutants --no-config --no-shuffle --in-place --in-diff "$work/$pr.diff" \
     --cargo-arg=--locked --timeout 90 --output "$out" > "$out/log.txt" 2>&1 || code=$?
   git checkout -q -- . || true
   echo "exit $code in $((SECONDS - s)) s"
