@@ -1,3 +1,20 @@
+# v0.11.0
+
+BigSister v0.11.0 adds allowlisted PII-free `--share` output and the `bigsister handoff` subcommand, tightens `pipes` `pipefail` scoping and compound status-guard recognition, and adds worked synthetic usage diff examples. `pipes` counts and `--fail-on pipes=N` can differ from v0.10.0 on the same transcripts.
+
+## New since v0.10.0
+
+- Allowlisted PII-free `--share` mode and `bigsister handoff` (`#232`): `--share` filters metadata and every detector section through a positive allowlist across text, `--markdown`, `--json`, `--csv` and `--html`. It replaces scanned roots with `(redacted)`, drops `skipped_roots`, `home`, `unreadable_reasons`, `antigravity_hierarchy` and notes (replacing them with a single static notice), retains only numeric, boolean, null and fixed `usd_basis` enum values (`bundled`, `usd_per_mtok`, `prices_file`, `prices_update`) in section summaries, and drops any table whose string cells lie outside BigSister's 11 built-in category columns. `bigsister handoff` runs `all` (including `ranked`) through the same allowlist and exports a compact redacted Markdown session handoff by default (or sanitised `--json`, `--csv` or `--html`). Both refuse `--paths`, `--by-branch` and `--by-folder`.
+
+## Changed behaviour
+
+- Tighter `pipes` `pipefail` exit tracking (`#229`): `set -o pipefail` (and equivalent `shopt`/`setopt` forms) now counts as a guard only when `-e`/`errexit` is also active or when the pipeline's exit status reaches the shell's exit (`|| exit 1`, `&& ... || exit 1`, final command in the same shell). Option changes in subshells and `&&` chains stay scoped to those blocks.
+- Function-body scoping and compound status guards (`#231`, `#233`): option changes inside shell function bodies (`f() { ... }`, `function f { ... }`, `f() ( ... )`) no longer leak to outer commands; arithmetic status guards (`(( PIPESTATUS[0] == 0 ))`, `(( rc == 0 ))`), `$?` reads under `pipefail`, multi-statement `if`/`elif`/`else` failure branches, `{ ... }` brace-group handlers and `&& ... || exit` chains are now recognised; shell condition prefixes (`if`, `elif`, `while`, `until`, `!`) no longer trigger `errexit` under `pipefail` unless a branch itself fails the shell.
+
+## Documentation
+
+- Worked synthetic usage diffs (`#230`): adds [docs/usage-diff-example.md](docs/usage-diff-example.md) showing 2 reproducible synthetic `bigsister diff` runs (instruction-only change vs mixed instruction and workload change) with non-causal framing and a detector-to-agent source matrix.
+
 # v0.10.0
 
 BigSister v0.10.0 adds `--on-write` to refresh reports as files change. It also changes the counts in `polls` and `pipes` and the costs in `models` and `cache`. A report or a `--fail-on` result can differ from v0.9.0 on the same transcripts.
