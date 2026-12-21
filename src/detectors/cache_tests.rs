@@ -207,12 +207,15 @@ const USAGE_SPLIT: &[&str] = &["message", "usage", "cache_creation"];
 #[test]
 fn a_reply_without_a_split_reads_at_the_5_minute_price() {
     let write = json!({"cache_creation_input_tokens": 100});
-    let a = reply("a", "2026-11-08T01:00:00Z", &write);
-    let b = with(
+    let mut a = reply("a", "2026-11-08T01:00:00Z", &write);
+    let mut b = with(
         &reply("b", "2026-11-08T01:00:30Z", &write),
         USAGE_SPLIT,
         None,
     );
+    for v in [&mut a, &mut b] {
+        v["message"]["model"] = json!("claude-sonnet-4-6");
+    }
     let c = run(&[a.clone(), b.clone()]);
     assert_eq!((c.skipped, c.without_split), (0, 1));
     let rebuilt = c.writes[&("main", Cause::Other)];
@@ -224,6 +227,72 @@ fn a_reply_without_a_split_reads_at_the_5_minute_price() {
     );
     // Outside the window it is not counted.
     assert_eq!(run_with(&[(&a, true), (&b, false)]).without_split, 0);
+}
+
+fn gemini_rebuild(prices: &crate::prices::Prices) -> Cache {
+    let s = Session {
+        agent: Agent::Claude,
+        subagent: false,
+    };
+    let mut cache = Cache::new(prices);
+    cache.begin(&s);
+    for (id, at) in [("a", "2026-11-08T01:00:00Z"), ("b", "2026-11-08T01:00:30Z")] {
+        let mut value = reply(
+            id,
+            at,
+            &json!({
+                "cache_creation_input_tokens": 1_000_000,
+                "cache_read_input_tokens": 1_000_000
+            }),
+        );
+        value["message"]["model"] = json!("gemini-3.1-pro-preview");
+        cache.read_by(&s, Some(2.0), true);
+        cache.record(
+            &s,
+            &Record {
+                value: &value,
+                in_window: true,
+            },
+        );
+    }
+    cache.end(&s);
+    cache
+}
+
+#[test]
+fn non_claude_cache_has_no_implicit_price_or_ttl_premium() {
+    use crate::prices::Prices;
+    let file = Prices::from_file(
+        r#"{"gemini-3.1-pro-preview":{"input_cost_per_token":2e-06}}"#,
+        "p",
+    )
+    .expect("prices");
+    for (prices, rate, usd, missing) in [
+        (Prices::bundled(), None, 0.0, 1_000_000),
+        (Prices::bundled(), Some(3.0), 3.0, 0),
+        (file, None, 2.0, 0),
+    ] {
+        let cache = gemini_rebuild(&prices);
+        let opts = Opts {
+            limit: 10,
+            usd_per_mtok: rate,
+            ..Opts::default()
+        };
+        let table = cache.table(&opts);
+        assert_eq!(table.rows.len(), 2);
+        for row in table.rows {
+            assert_eq!((&row[4], &row[5]), (&json!(usd), &json!(missing)));
+        }
+        let summary: BTreeMap<_, _> = cache.busts.summary(&opts).into_iter().collect();
+        assert_eq!(summary["sub_ttl_bust_penalty_usd_est"], json!(0.0));
+        assert_eq!(summary["ttl_1h_extra_write_usd_est"], json!(0.0));
+        let share = if missing == 0 {
+            json!(0.25)
+        } else {
+            Value::Null
+        };
+        assert_eq!(summary["sub_ttl_bust_usd_share"], share);
+    }
 }
 
 #[test]

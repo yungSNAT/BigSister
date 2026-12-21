@@ -342,3 +342,88 @@ fn a_skipped_reply_alone_in_a_main_file_still_marks_the_sessions_it_names() {
         .collect();
     assert_eq!(unknown, [true, true]);
 }
+
+/// The input usd est (at US$2 per million, or `rate`) and unpriced replies of one reply
+/// on `model` with 1,000,000 uncached input tokens and `cache` of each cache kind's.
+fn cost_of(prices: Prices, model: &str, cache: [u64; 2], rate: Option<f64>) -> (f64, u64) {
+    let mut v = reply("r", &json!(1_000_000));
+    v["message"]["model"] = json!(model);
+    let usage = &mut v["message"]["usage"];
+    usage["cache_creation_input_tokens"] = json!(cache[0]);
+    usage["cache_creation"]["ephemeral_5m_input_tokens"] = json!(cache[0]);
+    usage["cache_read_input_tokens"] = json!(cache[1]);
+    let mut m = Models::new(Rc::new(prices));
+    file(&mut m, false, &[(v, Some(2.0), true)]);
+    let t = m.diff_totals(rate);
+    (t.input_usd, t.unpriced_replies)
+}
+
+#[test]
+fn provider_prefixes_preserve_claude_cache_read_discounts() {
+    for (model, expected) in [
+        ("anthropic/claude-fable-5-2", 2.05),
+        ("anthropic.claude-mythos-5-1", 2.05),
+        ("us.anthropic.claude-sonnet-5-5", 2.1),
+        ("eu.anthropic.claude-opus-5-5", 2.1),
+        ("apac.anthropic.claude-fable-5-1", 2.05),
+        ("global.anthropic.claude-mythos-5-2", 2.05),
+    ] {
+        let (usd, unpriced) = cost_of(Prices::bundled(), model, [0, 1_000_000], None);
+        assert_eq!(unpriced, 0, "{model}");
+        assert!((usd - expected).abs() < 1e-9, "{model}: {usd}");
+    }
+}
+
+#[test]
+fn another_model_s_cache_use_is_priced_only_at_a_price_the_user_gives() {
+    const GEMINI: &str = "gemini-3.1-pro-preview";
+    let price_file = || {
+        Prices::from_file(
+            r#"{"gemini-3.1-pro-preview": {"input_cost_per_token": 2e-06}}"#,
+            "p",
+        )
+        .expect("prices")
+    };
+    let close = |(usd, unpriced): (f64, u64), want: (f64, u64)| {
+        assert!(
+            (usd - want.0).abs() < 1e-9 && unpriced == want.1,
+            "{usd} {unpriced}"
+        );
+    };
+    let (read, write) = ([0, 1_000_000], [1_000_000, 0]);
+    // The bundled prices give no cache price for Gemini: unpriced, not at Claude's.
+    close(cost_of(Prices::bundled(), GEMINI, read, None), (0.0, 1));
+    close(cost_of(Prices::bundled(), GEMINI, write, None), (0.0, 1));
+    // A price file naming the model prices its cache use at its input price.
+    close(cost_of(price_file(), GEMINI, read, None), (4.0, 0));
+    close(cost_of(price_file(), GEMINI, write, None), (4.0, 0));
+    // So does a rate, which prices every reply.
+    close(
+        cost_of(Prices::bundled(), GEMINI, read, Some(3.0)),
+        (6.0, 0),
+    );
+    // A reply with no cache use keeps its bundled price.
+    close(cost_of(Prices::bundled(), GEMINI, [0, 0], None), (2.0, 0));
+    // A Claude model's cache prices are unchanged.
+    close(
+        cost_of(Prices::bundled(), "claude-opus-5-5", read, None),
+        (2.1, 0),
+    );
+    close(
+        cost_of(Prices::bundled(), "claude-x", write, None),
+        (4.5, 0),
+    );
+    for model in [
+        "anthropic/claude-x",
+        "anthropic.claude-x",
+        "us.anthropic.claude-x",
+    ] {
+        close(cost_of(Prices::bundled(), model, write, None), (4.5, 0));
+    }
+    let other = Prices::from_file(r#"{"not-claude":{"input_cost_per_token":2e-06}}"#, "p")
+        .expect("custom model");
+    close(cost_of(other, "not-claude", write, None), (4.0, 0));
+    for model in ["other.anthropic.claude-test", "us.other.claude-test"] {
+        close(cost_of(Prices::bundled(), model, write, None), (0.0, 1));
+    }
+}
