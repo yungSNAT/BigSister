@@ -515,6 +515,7 @@ fn pipe_checks_track_errexit_options_with_pipefail() {
         "(set -eo pipefail; cargo test | tail) || exit 1; echo done",
         "set -e; (set -o pipefail; cargo test | tail); echo done",
         "set -e; (set -o pipefail; cargo test | tail; echo inner); echo outer",
+        "set -eo pipefail; { cargo test | tail; }; echo done",
     ] {
         assert!(pipe_check(guarded).guarded, "{guarded}");
     }
@@ -545,10 +546,10 @@ fn pipe_checks_require_errexit_or_exit_propagation_with_pipefail() {
         "set -o pipefail; cargo test | tail || false",
         "set -o pipefail; cargo test | tail && echo ok || exit 1; echo done",
         "set -o pipefail; cargo test | tail && echo ok || false",
+        "set -o pipefail; cargo test | tail; exit $?",
+        "set -o pipefail; cargo test | tail; rc=$?; echo hi; exit $rc",
         "set -o pipefail; if true; then cargo test | tail; fi",
         "set -o pipefail; (cargo test | tail) && echo ok",
-        "cd dir && set -o pipefail && cargo test | tail",
-        "true && set -eo pipefail && cargo test | tail; echo done",
     ] {
         assert!(pipe_check(guarded).guarded, "{guarded}");
     }
@@ -562,12 +563,78 @@ fn pipe_checks_require_errexit_or_exit_propagation_with_pipefail() {
         "set -o pipefail; (cargo test | tail && echo ok || exit 1); echo done",
         "set -o pipefail; (cargo test | tail); echo done",
         "set -o pipefail; if true; then cargo test | tail; fi; echo done",
+        "set -o pipefail; { cargo test | tail; }; echo done",
         "set -o pipefail; cargo test | tail &",
         "set -o pipefail; cargo test | tail &&",
+    ] {
+        let c = pipe_check(unguarded);
+        assert!(c.runner && c.piped && !c.guarded, "{unguarded}");
+    }
+}
+
+#[test]
+fn pipe_checks_scope_pipefail_out_of_functions_and_conditionals() {
+    for guarded in [
+        "{ set -o pipefail; }; cargo test | tail",
+        "(set -o pipefail; f() { :; }; cargo test | tail)",
+        "set -o pipefail; f() { set +o pipefail; }; cargo test | tail",
+        "f() { set -o pipefail; cargo test | tail; }",
+        "f() ( : ); { set -o pipefail; }; cargo test | tail",
+        "cd dir && set -o pipefail && cargo test | tail",
+        "true && set -eo pipefail && cargo test | tail; echo done",
+    ] {
+        assert!(pipe_check(guarded).guarded, "{guarded}");
+    }
+    for unguarded in [
+        "f() { set -o pipefail; }; cargo test | tail",
+        "f() {\n  set -o pipefail\n}\ncargo test | tail",
+        "f () { set -o pipefail; }; cargo test | tail",
+        "function f { set -o pipefail; }; cargo test | tail",
+        "function f {\n  set -o pipefail\n}\ncargo test | tail",
+        "function f\n{\n  set -o pipefail\n}\ncargo test | tail",
+        "function f() { set -o pipefail; }; cargo test | tail",
+        "function f () { set -o pipefail; }; cargo test | tail",
+        "f()\n{\n  set -o pipefail\n}\ncargo test | tail",
+        "f() { { set -o pipefail; }; }; cargo test | tail",
+        "(f() { set -o pipefail; }; cargo test | tail)",
+        "f() ( set -o pipefail ); { echo hi; }; cargo test | tail",
+        "f () ( set -o pipefail ); cargo test | tail",
+        "if true; then (set -o pipefail); fi; cargo test | tail",
+        "if true; then f() ( set -o pipefail ); fi; cargo test | tail",
         "false && set -o pipefail; cargo test | tail",
         "true || set -o pipefail && cargo test | tail",
         "true || set -o pipefail; cargo test | tail",
         "set -o pipefail; false && set +o pipefail; cargo test | tail",
+        "f() { set -o pipefail; cargo test | tail; echo done; }",
+    ] {
+        let c = pipe_check(unguarded);
+        assert!(c.runner && c.piped && !c.guarded, "{unguarded}");
+    }
+}
+
+#[test]
+fn pipe_checks_recognise_arithmetic_status_guards() {
+    for guarded in [
+        "cargo test | tail; (( PIPESTATUS[0] == 0 )) || exit 1",
+        "cargo test | tail; (( PIPESTATUS[0] == 0 )) || exit 1; echo done",
+        "cargo test | tail; ((PIPESTATUS[0]==0)) || exit 1; echo done",
+        "cargo test | tail; (( ${PIPESTATUS[0]} == 0 )) || exit 1; echo done",
+        "cargo test | tail; (( PIPESTATUS == 0 )) || exit 1",
+        "cargo test | tail; (( pipestatus[1] == 0 )) || exit 1",
+        "cargo test | tail; rc=${PIPESTATUS[0]}; (( rc == 0 )) || exit 1; echo done",
+        "cargo test | tail; rc=${PIPESTATUS[0]}; other=1; (( rc == 0 )) || exit 1; echo done",
+        "cargo test | tail; if (( PIPESTATUS[0] != 0 )); then exit 1; fi; echo done",
+        "cargo test | tail; (( PIPESTATUS[0] == 0 ))",
+    ] {
+        assert!(pipe_check(guarded).guarded, "{guarded}");
+    }
+    for unguarded in [
+        "cargo test | tail; (( PIPESTATUS[1] == 0 )) || exit 1",
+        "cargo test | tail; (( PIPESTATUS_SAVED == 0 )) || exit 1",
+        "cargo test | tail; (( PIPESTATUS[0] == 0 )); echo done",
+        "cargo test | tail; (( PIPESTATUS[0] == 0 )) || exit 0",
+        "cargo test | tail; rc=${PIPESTATUS[0]}; (( src == 0 )) || exit 1",
+        "cargo test | tail; rc=${PIPESTATUS[0]}; rc=0; (( rc == 0 )) || exit 1",
     ] {
         let c = pipe_check(unguarded);
         assert!(c.runner && c.piped && !c.guarded, "{unguarded}");
