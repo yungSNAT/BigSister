@@ -69,7 +69,7 @@ pub fn build(cmd: Command, programs: &Rc<Programs>, prices: &Rc<Prices>) -> Vec<
         v.push(Box::<tools::Tools>::default());
     }
     if all || cmd == Command::Cache {
-        v.push(Box::<cache::Cache>::default());
+        v.push(Box::new(cache::Cache::new(prices)));
     }
     if all || cmd == Command::Models {
         v.push(Box::new(models::Models::new(Rc::clone(prices))));
