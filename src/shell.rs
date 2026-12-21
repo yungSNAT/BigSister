@@ -28,6 +28,8 @@ pub struct Segment {
     pub background: bool,
     /// Ends with `||`, so the next command runs only if this one fails.
     pub or: bool,
+    /// Ends with `&&`, so the next command runs only if this one succeeds.
+    pub and: bool,
 }
 
 /// Splits a command at unquoted `|`, `|&`, `||`, `;`, `&`, `&&` and newlines, and
@@ -72,9 +74,9 @@ pub fn split(cmd: &str) -> Vec<Segment> {
                 }
             }
             (None, '&') => {
-                let background = chars.next_if_eq(&'&').is_none() && chars.peek() != Some(&'>');
+                let and = chars.next_if_eq(&'&').is_some();
                 if let Some(s) = t.end_segment(false) {
-                    s.background = background;
+                    (s.and, s.background) = (and, !and && chars.peek() != Some(&'>'));
                 }
             }
             (None, ';') => _ = t.end_segment(false),
