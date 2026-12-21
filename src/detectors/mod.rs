@@ -45,7 +45,7 @@ pub use codex_calls::{CodexCalls, Paired};
 /// prices with, which `models` also ranks models by.
 #[must_use]
 pub fn build(cmd: Command, programs: &Rc<Programs>, prices: &Rc<Prices>) -> Vec<Box<dyn Detector>> {
-    let all = cmd == Command::All;
+    let all = matches!(cmd, Command::All | Command::Handoff);
     let mut v: Vec<Box<dyn Detector>> = Vec::new();
     if all || cmd == Command::Startup {
         v.push(Box::new(startup::Startup::new(Rc::clone(programs))));

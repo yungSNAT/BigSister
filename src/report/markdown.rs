@@ -7,7 +7,7 @@ use super::{Meta, NOTHING_SCANNED, Section, Table, cell, local, run_lines, text_
 /// Backslash-escapes every ASCII punctuation character, which CommonMark reads as the
 /// character itself, so a name or command prints as the text report prints it; a line
 /// break (`\n`, `\r\n` or `\r`) becomes `<br>`.
-fn md_escape(s: &str) -> String {
+pub(super) fn md_escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.replace("\r\n", "\n").replace('\r', "\n").chars() {
         match c {
