@@ -11,7 +11,7 @@ use super::{Segment, command_words, is_assignment, program, split, ssh_remote};
 /// runner.
 static RUNNER: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"^(?:(?:npx|bunx|uv run|poetry run|python3? -m|py -m) )?(?:cargo (?:nextest run|test|build|check|clippy)|pytest|vitest|jest|node --test|npm (?:run )?test|go (?:test|vet)|dotnet test|tsc|make)\b",
+        r"^(?:(?:npx|bunx|uv run|poetry run|python3? -m|py -m) )?(?:cargo (?:nextest run|test|build|check|clippy)|pytest|vitest|jest|node --test|npm (?:run (?:test|build)|test)|go (?:test|vet)|dotnet test|tsc|make|eslint|ruff|mypy|gradle)(?: |$)",
     )
     .expect("valid regex")
 });
@@ -23,10 +23,15 @@ static FAIL: LazyLock<Regex> = LazyLock::new(|| {
     )
     .expect("valid regex")
 });
-/// An error line, such as `error[E0308]:`, `error TS2322` or `ERROR: relation`, on a
-/// line not starting `#`, as a summary such as automake's `# ERROR: 0` does.
+/// An error line, such as `error[E0308]:`, `error TS2322`, `ERROR: relation`,
+/// `ValueError:`, `Traceback (most recent call last):`, `fatal:`, `command not found`
+/// or `npm ERR!`, on a line not starting `#`, as a summary such as automake's
+/// `# ERROR: 0` does.
 static ERROR: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?im)^(?:[^#\n].*?)?\berror(?:\[\w+\])?[: ]").expect("valid regex")
+    Regex::new(
+        r"(?im)^(?:[^#\n].*?)?(?:\berror(?:\[\w+\])?[: ]|\bfatal:|\bcommand not found\b|\bnpm err!|(?-i:\bTraceback \(most recent call last\):|\b[A-Z][A-Za-z0-9]*(?:Error|Exception):))",
+    )
+    .expect("valid regex")
 });
 /// A command that ends by discarding its exit status: `|| true`, `|| :`, `; true` or
 /// `|| exit 0`.
@@ -34,7 +39,7 @@ static MASK: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?:\|\||;)\s*(?:true|:|exit 0)\s*$").expect("valid regex"));
 /// A `sleep` or `timeout` duration, not an option's value such as `--timeout 30`.
 static WAIT: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(^|[\s;&|(])(sleep|timeout)\s+\d+(?:\.\d+)?[smhd]?\b").expect("valid regex")
+    Regex::new(r##"(^|[\s;&|('"`])(sleep|timeout)\s+\d+(?:\.\d+)?[smhd]?\b"##).expect("valid regex")
 });
 /// Programs whose failure is expected or reports a fact: clean-ups, which fail when
 /// there is nothing to clean, and searches and comparisons, which exit 1 when nothing
@@ -47,8 +52,21 @@ const EXPECTED_FAILURES: [&str; 12] = [
 const SEARCHES: [&str; 5] = ["grep", "rg", "diff", "cmp", "test"];
 /// Programs that filter what they read, as `tail` and `head` do, hiding the exit status
 /// of the command piped into them.
-const FILTERS: [&str; 10] = [
-    "grep", "rg", "sed", "awk", "cut", "sort", "uniq", "tr", "tee", "wc",
+const FILTERS: [&str; 14] = [
+    "grep",
+    "rg",
+    "sed",
+    "awk",
+    "cut",
+    "sort",
+    "uniq",
+    "tr",
+    "tee",
+    "wc",
+    "select-string",
+    "findstr",
+    "less",
+    "jq",
 ];
 static PASS: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)test result: ok|passed|# pass|\bok\b").expect("valid regex"));

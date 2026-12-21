@@ -984,12 +984,34 @@ fn build_and_lint_runs_and_other_filters() {
         "go vet ./... | tail",
         "npx tsc --noEmit | head -20",
         "make check | tail",
+        "npm run build | tail",
+        "eslint src | head",
+        "npx eslint . | tail",
+        "ruff check . | tail",
+        "uv run mypy src | head",
+        "gradle test | tail",
     ] {
         assert!(pipe_check(run).piped, "{run}");
+    }
+    for non_runner in [
+        "./make-release.sh | tail",
+        "tsc-watch | head",
+        "make-docs | tail",
+    ] {
+        assert!(!pipe_check(non_runner).runner, "{non_runner}");
     }
     let filtered = pipe_check("go test ./... 2>&1 | grep -v '^ok'");
     assert!(filtered.runner && filtered.filtered && !filtered.piped);
     assert!(pipe_check("cargo test | sort | tail").filtered);
+    for filter_cmd in [
+        "cargo test | Select-String FAIL",
+        "cargo test | findstr error",
+        "cargo test | less",
+        "cargo test --message-format=json | jq .",
+    ] {
+        let c = pipe_check(filter_cmd);
+        assert!(c.runner && c.filtered && !c.piped, "{filter_cmd}");
+    }
     assert!(!pipe_check("git log | grep fix").runner);
     let remote = pipe_check("ssh build-box 'cargo build | grep error'");
     assert!(remote.filtered && remote.remote && !remote.piped);
@@ -1018,10 +1040,20 @@ fn exit_masks_and_error_lines() {
         "src/index.ts(4,7): error TS2322: bad",
         "ERROR: relation \"ledger\" does not exist",
         "--- FAIL: TestPost (0.00s)",
+        "Traceback (most recent call last):",
+        "ValueError: invalid literal",
+        "ModuleNotFoundError: No module named 'foo'",
+        "RuntimeException: boom",
+        "fatal: not a git repository",
+        "bash: foo: command not found",
+        "npm ERR! code ELIFECYCLE",
     ] {
         assert!(shows_error(text), "{text}");
     }
     assert!(!shows_error("test parse_error_messages ... ok\n0 errors"));
+    assert!(!shows_error(
+        "# ERROR: 0\nno_error: 0\nhas_exception: false"
+    ));
     assert!(!shows_error("Exit code 1"));
 }
 
@@ -1035,6 +1067,15 @@ fn waits_are_written_as_n() {
         without_waits("timeout 1.5m gh run watch && sleep 30s"),
         "timeout N gh run watch && sleep N"
     );
+    assert_eq!(
+        without_waits("ssh build-box 'sleep 30; cat job.status'"),
+        "ssh build-box 'sleep N; cat job.status'"
+    );
+    assert_eq!(
+        without_waits(r#"ssh build-box "timeout 10s check""#),
+        r#"ssh build-box "timeout N check""#
+    );
+    assert_eq!(without_waits("echo `sleep 5`"), "echo `sleep N`");
     assert_eq!(
         without_waits("tail --sleep-interval 5 log"),
         "tail --sleep-interval 5 log"
