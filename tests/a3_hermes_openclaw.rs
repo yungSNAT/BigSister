@@ -133,6 +133,60 @@ fn a_damaged_store_counts_as_one_unreadable_file() {
 }
 
 #[test]
+fn hermes_defaults_include_reformed_usage_unless_a_root_is_given() {
+    let home = Path::new(env!("CARGO_TARGET_TMPDIR")).join("a3-reformed-defaults");
+    let _ = std::fs::remove_dir_all(&home);
+    let reformed = home.join(".reformed-agent");
+    let hermes = home.join(if cfg!(windows) {
+        "AppData/Local/hermes"
+    } else {
+        ".hermes"
+    });
+    std::fs::create_dir_all(&reformed).expect("reformed home");
+    Connection::open(reformed.join("sessions.db"))
+        .expect("open")
+        .execute_batch(
+            "CREATE TABLE request_usage (id INTEGER PRIMARY KEY, session_id TEXT, model TEXT,
+                prompt_tokens INTEGER, completion_tokens INTEGER, cache_read_tokens INTEGER,
+                cache_write_tokens INTEGER, created_at TEXT);
+             INSERT INTO request_usage VALUES (1, 'shared', 'gpt-5.5', 420, 5, 100, 20,
+                '2026-12-01T00:00:00Z');",
+        )
+        .expect("usage");
+    let report = |extra: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_bigsister"))
+            .env("HOME", &home)
+            .env("USERPROFILE", &home)
+            .args(["--agent", "hermes", "--since", "2020-01-01"])
+            .args(extra)
+            .args(["models", "--json"])
+            .output()
+            .expect("run");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice::<Value>(&out.stdout).expect("json")
+    };
+    let input = |extra: &[&str]| model_row(&report(extra), "gpt-5.5")["input_tokens"].clone();
+    assert_eq!(input(&[]), 300);
+    std::fs::create_dir_all(&hermes).expect("hermes home");
+    Connection::open(hermes.join("state.db"))
+        .expect("open")
+        .execute_batch(
+            "CREATE TABLE sessions (id TEXT PRIMARY KEY, model TEXT, started_at REAL,
+                 input_tokens INTEGER, output_tokens INTEGER, cache_read_tokens INTEGER, cache_write_tokens INTEGER);
+             INSERT INTO sessions VALUES ('shared', 'gpt-5.5', 1796083200, 77, 6, 0, 0);",
+        )
+        .expect("totals");
+    assert_eq!(input(&[]), 377);
+    assert_eq!(input(&["--hermes-root", hermes.to_str().unwrap()]), 77);
+    assert_eq!(input(&["--hermes-root", reformed.to_str().unwrap()]), 300);
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
 fn an_empty_home_reads_no_sessions() {
     let base = Path::new(env!("CARGO_TARGET_TMPDIR")).join("a3-empty-homes");
     let _ = std::fs::remove_dir_all(&base);

@@ -521,8 +521,8 @@ pub(crate) fn resolve_roots(
             continue;
         }
         let given = !explicit.is_empty();
-        if agent == Agent::Cline && !given {
-            add_cline_defaults(home, cli, &mut roots, &mut skipped)?;
+        if !given && matches!(agent, Agent::Cline | Agent::Hermes) {
+            add_defaults(agent, default, home, cli, &mut roots, &mut skipped)?;
             continue;
         }
         let paths = if given {
@@ -624,9 +624,10 @@ fn add_codex_archive(home: &str, roots: &mut Vec<(Agent, PathBuf)>, skipped: &mu
     }
 }
 
-/// Checks Cline's default SDK, CLI task and VS Code extension task folders. Missing
-/// fallback locations stay silent when at least one readable folder exists.
-fn add_cline_defaults(
+/// Missing alternatives need no note when a default folder is readable.
+fn add_defaults(
+    agent: Agent,
+    default: &str,
     home: Option<&str>,
     cli: &Cli,
     roots: &mut Vec<(Agent, PathBuf)>,
@@ -634,23 +635,25 @@ fn add_cline_defaults(
 ) -> Result<(), String> {
     let all_agents = cli.agent == AgentChoice::All;
     let home = home.ok_or("cannot find the home folder")?;
-    let paths = [
-        PathBuf::from(home).join(".cline/data/sessions"),
-        PathBuf::from(home).join(".cline/data/tasks"),
-        vscode_cline_tasks_root(home),
-    ];
+    let mut paths = vec![PathBuf::from(home).join(default)];
+    if agent == Agent::Cline {
+        paths.push(PathBuf::from(home).join(".cline/data/tasks"));
+        paths.push(vscode_cline_tasks_root(home));
+    } else {
+        paths.push(PathBuf::from(home).join(".reformed-agent"));
+    }
     let mut found = false;
     let mut unreadable = Vec::new();
     let mut first_missing = None;
     for path in paths {
         match folder_problem(&path) {
             None => {
-                roots.push((Agent::Cline, path));
+                roots.push((agent, path));
                 found = true;
             }
             Some(problem) => {
                 let shown = report::display_path(&path.display().to_string(), Some(home));
-                let msg = format!("cline transcript folder {problem}: {shown}");
+                let msg = format!("{} transcript folder {problem}: {shown}", agent.name());
                 if problem == "unreadable" {
                     unreadable.push(msg);
                 } else if first_missing.is_none() {
