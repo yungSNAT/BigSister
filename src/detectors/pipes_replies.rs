@@ -26,7 +26,7 @@ static NOT_A_REPORT: LazyLock<Regex> = LazyLock::new(|| {
 });
 static NEGATED_FAILURE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
-        r"\b(?:not|didn't|wasn't|isn't|never) (?:fail(?:ed)?|denied|blocked|",
+        r"\b(?:not|didn't|wasn't|isn't|never) (?:fail(?:ed|ing|s|ures?)?|denied|blocked|",
         r"timed? out|an error)\b",
     ))
     .expect("valid regex")
@@ -107,16 +107,27 @@ pub(super) fn curl_error(cmd: &str, text: &str) -> bool {
     let [only] = segments.as_slice() else {
         return false;
     };
-    let flags = only.words.iter().take_while(|w| *w != "--");
-    for w in flags {
-        if matches!(w.as_str(), "--fail" | "--fail-with-body")
-            || w.strip_prefix('-').is_some_and(|flags| {
-                flags
-                    .trim_start_matches(['s', 'S', 'L', 'i', 'k', 'v'])
-                    .starts_with('f')
-            })
-        {
-            return false;
+    let mut args = only.words.iter().map(String::as_str);
+    while let Some(arg) = args.next() {
+        match arg {
+            "--" => break,
+            "--fail" | "--fail-with-body" => return false,
+            "--user-agent" | "--header" | "--data" | "--output" | "--request" => {
+                args.next();
+            }
+            _ => {
+                let Some(flags) = arg.strip_prefix('-') else {
+                    continue;
+                };
+                let rest =
+                    flags.trim_start_matches(['4', '6', 's', 'S', 'L', 'i', 'k', 'v', 'I', 'O']);
+                if rest.starts_with('f') {
+                    return false;
+                }
+                if matches!(rest, "A" | "d" | "H" | "o" | "X" | "u") {
+                    args.next();
+                }
+            }
         }
     }
     serde_json::from_str::<Value>(text).is_ok_and(|body| body["status"] == "error")
@@ -141,7 +152,11 @@ impl Pipes {
         // Resolve every reference against the same snapshot, even in repeated sentences.
         let mut mentioned = HashSet::new();
         let mut success = false;
-        for clause in CLAUSE.split(&outcomes).map(str::trim) {
+        for clause in outcomes
+            .split_inclusive('?')
+            .flat_map(|s| CLAUSE.split(s))
+            .map(str::trim)
+        {
             if clause.contains('?') || NEGATED_FAILURE.is_match(clause) {
                 continue;
             }
@@ -169,7 +184,11 @@ impl Pipes {
     fn acknowledged(&self, before: &str, after: &str, clause: &str) -> Option<&String> {
         if after.is_empty() && matches!(before, "" | "it" | "this" | "i" | "i was" | "the command")
         {
-            return unique(self.failed.keys());
+            return self
+                .curl_error
+                .is_none()
+                .then(|| unique(self.failed.keys()))
+                .flatten();
         }
         let subject = before.strip_prefix("the ").unwrap_or(before);
         let subject = [" was", " is", " has", " still"]
@@ -177,10 +196,11 @@ impl Pipes {
             .find_map(|ending| subject.strip_suffix(ending))
             .unwrap_or(subject)
             .trim_matches('\x60');
+        let key = rerun_key(subject);
         let commands = self
             .failed
             .keys()
-            .filter(|cmd| cmd.eq_ignore_ascii_case(subject));
+            .filter(|cmd| cmd.eq_ignore_ascii_case(&key));
         let codes = self.failed.iter().filter_map(|(cmd, f)| {
             clause
                 .split(|c: char| !c.is_alphanumeric())

@@ -253,11 +253,27 @@ fn cargo_verbosity_does_not_change_the_rerun_target() {
 }
 
 #[test]
+fn a_reply_can_repeat_a_verbosity_flag_and_must_not_negate_the_failure() {
+    let failed = ("cargo test -q", TS_ERROR);
+    for (reply, n) in [
+        ("cargo test -q failed.", 0),
+        ("Test is not failing with TS2322.", 1),
+        ("Test never fails with TS2322.", 1),
+    ] {
+        let cases = [failed, ("say", reply)];
+        assert_eq!(both(&cases), (json!(n), json!(n)), "{reply}");
+    }
+}
+
+#[test]
 fn contradictory_curl_claims_are_scoped_to_their_own_statement() {
     let request = ("curl https://example.invalid", r#"{"status":"error"}"#);
+    let mixed = [("make build", TS_ERROR), request, ("say", "It failed.")];
+    assert_eq!(both(&mixed), (json!(1), json!(1)));
     for (text, n) in [
         ("Build failed. The request succeeded.", 1),
         ("Build failed but the request succeeded.", 1),
+        ("Did it work? The request succeeded.", 1),
         ("The request failed. Build succeeded.", 0),
         ("The request succeeded with errors.", 0),
         ("The request succeeded with no errors?", 0),
@@ -299,6 +315,9 @@ fn an_explicit_curl_error_body_contradicts_a_success_claim() {
         ("curl x | cat", error, "Success.", 0),
         ("curl --fail x", error, "Success.", 0),
         ("curl -fsS x", error, "Success.", 0),
+        ("curl -4fsS x", error, "Success.", 0),
+        ("curl -A -firefox x", error, "Success.", 1),
+        ("curl --user-agent -firefox x", error, "Success.", 1),
         (
             "curl -Afirefox https://example.invalid",
             error,

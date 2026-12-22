@@ -76,7 +76,7 @@ enum Watch {
 pub struct Pipes {
     /// Claude Bash calls in the window whose result has not been read yet, by
     /// `tool_use` id, with the command and what to judge in its result.
-    claude: ClaudeCalls<(String, Watch)>,
+    claude: ClaudeCalls<(Option<String>, Watch, usize)>,
     /// Codex `exec` calls with an unguarded test run or exit mask whose output has not
     /// been read, with what to judge in each command's result.
     codex: CodexCalls<Watch>,
@@ -248,7 +248,8 @@ impl Detector for Pipes {
                     if r.in_window {
                         let watch = self.command(s.agent, cmd);
                         if fresh && let Some(id) = id {
-                            self.claude.wait(id, (cmd.to_owned(), watch));
+                            let order = self.claude.seen.len();
+                            self.claude.wait(id, (Some(cmd.to_owned()), watch, order));
                         }
                     }
                 }
@@ -305,7 +306,7 @@ impl Pipes {
     fn results(&mut self, s: &Session, r: &Record<'_>) {
         for b in tool_results(r) {
             let id = b.get("tool_use_id").and_then(Value::as_str).unwrap_or("");
-            let Some((cmd, watch)) = self.claude.take(id) else {
+            let Some((cmd, watch, order)) = self.claude.take(id) else {
                 continue;
             };
             let text = text_of(b.get("content").unwrap_or(&Value::Null));
@@ -315,7 +316,20 @@ impl Pipes {
                 continue;
             }
             // Only Claude Code's transcripts, of these, carry the replies that clear it.
-            if s.agent == Agent::Claude {
+            if s.agent == Agent::Claude
+                && let Some(cmd) = cmd
+            {
+                // In-flight duplicates may finish in either order. A real retry
+                // retires the older call for failure tracking, not pipe counts.
+                for (_, (prior, _, issued)) in self.claude.awaited.values_mut() {
+                    if (*issued).cmp(&order).is_lt()
+                        && prior
+                            .as_deref()
+                            .is_some_and(|old| rerun_key(old) == rerun_key(&cmd))
+                    {
+                        *prior = None;
+                    }
+                }
                 let exit_1 = text.lines().next() == Some("Exit code 1");
                 self.note_result(cmd, success, exit_1, &text, watch != Watch::Nothing);
             }

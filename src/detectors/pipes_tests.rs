@@ -219,6 +219,40 @@ fn only_claude_code_transcripts_are_judged_for_unmentioned_failures() {
 }
 
 #[test]
+fn a_late_claude_result_does_not_supersede_a_newer_run() {
+    let cmd = json!({"command": "make build"});
+    let fail = |id| {
+        json!({"type": "user", "message": {"content": [{"type": "tool_result",
+        "tool_use_id": id, "is_error": true, "content": TS_ERROR}]}})
+        .to_string()
+    };
+    for (later, earlier, n) in [
+        (fail("new"), claude_tool_result("old", "ok"), 1),
+        (claude_tool_result("new", "ok"), fail("old"), 0),
+        (fail("old"), claude_tool_result("new", "ok"), 0),
+        (claude_tool_result("old", "ok"), fail("new"), 1),
+    ] {
+        let lines = [
+            claude_tool_use("old", "Bash", &cmd),
+            claude_tool_use("new", "Bash", &cmd),
+            later,
+            earlier,
+        ]
+        .map(|line| (true, line));
+        let mut d = Pipes::default();
+        replay(
+            &mut d,
+            &Session {
+                agent: Agent::Claude,
+                subagent: false,
+            },
+            &lines,
+        );
+        assert_eq!(summary(&d, UNMENTIONED), n);
+    }
+}
+
+#[test]
 fn a_refused_retry_cannot_replace_an_api_response() {
     let cmd = "curl https://example.invalid";
     let d = session(&[
