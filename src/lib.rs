@@ -64,6 +64,7 @@ pub fn run(cli: &Cli) -> Result<(String, u8, Vec<String>), String> {
         paths: cli.paths,
         by_branch: cli.by_branch,
         by_day: cli.by_day,
+        by_block: cli.by_block,
         by_folder: cli.by_folder,
         home: home.clone(),
         usd_per_mtok: cli.usd_per_mtok,

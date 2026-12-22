@@ -23,6 +23,8 @@ pub struct Opts {
     pub by_branch: bool,
     /// Whether `models` also gives a table by local day.
     pub by_day: bool,
+    /// Whether `models` also gives a table by rolling 5-hour UTC billing window.
+    pub by_block: bool,
     /// Whether `models` also gives a table by transcript folder.
     pub by_folder: bool,
     /// The home folder with forward slashes, shown as `~`; compared case-insensitively.

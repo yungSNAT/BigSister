@@ -155,6 +155,10 @@ pub struct Cli {
     #[arg(long, global = true)]
     pub by_day: bool,
 
+    /// Also give input-side cost by rolling 5-hour UTC billing window (models only)
+    #[arg(long, global = true)]
+    pub by_block: bool,
+
     /// Also give input-side cost by transcript folder, such as one Claude config folder for each account (models only)
     #[arg(long, global = true)]
     pub by_folder: bool,

@@ -81,6 +81,7 @@ fn diff_cli(before: String, after: String, json: bool, csv: bool) -> Cli {
         paths: false,
         by_branch: false,
         by_day: false,
+        by_block: false,
         by_folder: false,
         usd_per_mtok: None,
         prices: None,
@@ -142,6 +143,7 @@ fuzz_target!(|data: &[u8]| {
         paths: true,
         by_branch: true,
         by_day: true,
+        by_block: true,
         by_folder: true,
         ..Opts::default()
     };

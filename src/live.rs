@@ -315,6 +315,7 @@ fn make_opts(cli: &Cli, home: Option<String>) -> Opts {
         paths: cli.paths,
         by_branch: cli.by_branch,
         by_day: cli.by_day,
+        by_block: cli.by_block,
         by_folder: cli.by_folder,
         home,
         usd_per_mtok: cli.usd_per_mtok,
