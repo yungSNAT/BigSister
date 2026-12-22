@@ -382,6 +382,10 @@ fn codex_cells_forget_reads_only_when_an_edit_may_touch_the_file() {
         ("tools.apply_patch(patch)", 0),
         ("tools.apply_patch('unresolved')", 0),
         ("tools.apply_patch('*** Add File: other.rs')", 1),
+        ("tools.writeFileSync('src/other.rs', text)", 1),
+        ("tools.writeFile('src/other.rs', text)", 1),
+        ("tools.writeFile('src/names.rs', text)", 0),
+        ("tools.writeFileSync(target, text)", 0),
         ("fs.writeFile(path, text)", 0),
         ("fs.writeFile('$target', text)", 0),
         ("fs.writeFileSync('src/' + name, text)", 0),
@@ -420,6 +424,32 @@ fn assert_cell_rereads(cell: &str, n: u32) {
 }
 
 #[test]
+fn tools_must_be_a_whole_js_identifier() {
+    for cell in [
+        "_tools.other({})",
+        "$tools.other({})",
+        "mytools.other({})",
+        "πtools.other({})",
+        "a\u{301}tools.other({})",
+        "a\u{200c}tools.other({})",
+        "a\u{200d}tools.other({})",
+        "πexec_command(opts)",
+        "toolsπ.other({})",
+        "result.tools.map(x => x.name)",
+        "result?.tools.map(x => x.name)",
+        "result. /* member */ tools.map(x => x.name)",
+        "result.toolstools.map(x => x.name)",
+    ] {
+        assert_cell_rereads(cell, 1);
+    }
+    assert_cell_rereads("tools.π({})", 0);
+    assert_cell_rereads("[...tools.other({})]", 0);
+    assert_cell_rereads("\u{feff}tools.other({})", 0);
+    assert_cell_rereads("tools.exec_command({π: 1, cmd: 'pwd'})", 1);
+    assert_cell_rereads("tools.other({})", 0);
+}
+
+#[test]
 fn command_options_end_at_the_argument_boundary() {
     assert_cell_rereads("tools.exec_command({cmd: 'pwd'} && opts)", 0);
     assert_cell_rereads("exec_command({cmd: 'pwd', workdir} /* note */ || opts)", 0);
@@ -428,6 +458,12 @@ fn command_options_end_at_the_argument_boundary() {
 
 #[test]
 fn only_the_command_needs_a_single_literal() {
+    assert_cell_rereads(
+        "tools.exec_command({cmd:'pwd', yield_time_ms: limits['shell']})",
+        1,
+    );
+    assert_cell_rereads("exec_command({dir: dirs[index], cmd:'pwd'})", 1);
+    assert_cell_rereads("exec_command({cmd:'pwd', n: limits['}'], ...opts})", 0);
     assert_cell_rereads(
         "tools.exec_command({cmd: 'pwd', yield_time_ms: (60000 / 2)})",
         1,

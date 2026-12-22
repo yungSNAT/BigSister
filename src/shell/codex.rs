@@ -177,6 +177,11 @@ fn js_rest(mut text: &str) -> &str {
     }
 }
 
+// Consume the whole name so a prefix, including a Unicode combining mark,
+// cannot expose a false tool call. JavaScript also permits $ and both joiners.
+static JS_NAME: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^[$\p{ID_Continue}\u{200C}\u{200D}]+").expect("valid regex"));
+
 fn tool_use(rest: &str) -> Option<&str> {
     let optional = rest.strip_prefix("?.");
     let rest = js_rest(optional.unwrap_or(rest));
@@ -189,8 +194,7 @@ fn tool_use(rest: &str) -> Option<&str> {
     } else {
         js_rest(rest.strip_prefix('.')?)
     };
-    let (name, tail) =
-        key.split_at(key.find(|c: char| !c.is_alphanumeric() && c != '_' && c != '$')?);
+    let (name, tail) = key.split_at(JS_NAME.find(key)?.end());
     call_args(tail).map(|_| name)
 }
 
@@ -209,8 +213,7 @@ fn option_key(field: &str) -> Option<(&str, &str)> {
         }
         (key, &field[end..])
     } else {
-        let end = field.find(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '_' | '$'))?;
-        field.split_at(end)
+        field.split_at(JS_NAME.find(field)?.end())
     };
     // CMD_LITERAL only recognises whitespace between cmd and its colon.
     let tail = if key == "cmd" {
@@ -240,18 +243,18 @@ fn after_option(rest: &str, cmd: bool) -> Option<&str> {
         return None;
     }
     // Skip quoted operands, grouped expressions and comments. A comma only
-    // separates options outside parentheses. Nested objects stay opaque.
+    // separates options outside parentheses and brackets. Objects stay opaque.
     let mut depth = 0_usize;
     loop {
-        let at = tail.find([',', '}', '/', '{', '[', '(', ')', '"', '\'', '`'])?;
+        let at = tail.find([',', '}', '/', '{', '[', ']', '(', ')', '"', '\'', '`'])?;
         let rest = &tail[at..];
         tail = match rest.as_bytes()[0] {
             b',' | b'}' if depth == 0 => return Some(rest),
-            b'(' => {
+            b'(' | b'[' => {
                 depth += 1;
                 &rest[1..]
             }
-            b')' => {
+            b')' | b']' => {
                 depth = depth.checked_sub(1)?;
                 &rest[1..]
             }
@@ -298,19 +301,22 @@ fn literal_command(args: &str) -> bool {
             .is_some_and(|tail| js_rest(tail).starts_with([',', ')']))
 }
 
+fn is_writer(name: &str) -> bool {
+    matches!(name, "apply_patch" | "writeFile" | "writeFileSync")
+}
+
 fn scan_edit_ident(input: &str, start: usize, edits: &mut CellEdits, reads: &[&str]) -> usize {
-    let bytes = input.as_bytes();
-    let mut i = start;
-    while i < bytes.len()
-        && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' || bytes[i] == b'$')
-    {
-        i += 1;
-    }
-    let name = &input[start..i];
+    let text = &input[start..];
+    let Some(token) = JS_NAME.find(text) else {
+        return start + text.chars().next().expect("inside the cell").len_utf8();
+    };
+    let name = token.as_str();
+    let i = start + token.end();
     let rest = js_rest(&input[i..]);
     if name == "tools"
         && let Some(tool) = tool_use(rest)
-        && !matches!(tool, "apply_patch" | "exec_command")
+        && tool != "exec_command"
+        && !is_writer(tool)
     {
         edits.uncertain |= !reads.iter().any(|t| t.eq_ignore_ascii_case(tool));
     }
@@ -319,7 +325,7 @@ fn scan_edit_ident(input: &str, start: usize, edits: &mut CellEdits, reads: &[&s
     };
     if name == "exec_command" {
         edits.uncertain = edits.uncertain || !literal_command(args);
-    } else if matches!(name, "apply_patch" | "writeFile" | "writeFileSync") {
+    } else if is_writer(name) {
         let Some((next, val)) = call_first_string_arg(input, args) else {
             edits.uncertain = true;
             return i;
@@ -332,6 +338,19 @@ fn scan_edit_ident(input: &str, start: usize, edits: &mut CellEdits, reads: &[&s
         return next;
     }
     i
+}
+
+/// A property called tools is not the execution namespace. After a spread
+/// the next name still starts an expression.
+fn after_dot(text: &str) -> &str {
+    if let Some(spread) = text.strip_prefix("..") {
+        return spread;
+    }
+    let member = js_rest(text);
+    match JS_NAME.find(member) {
+        Some(key) if key.as_str() == "tools" => &member[key.end()..],
+        _ => member,
+    }
 }
 
 /// Patch texts from `apply_patch(...)` and literal paths from `writeFile(...)` /
@@ -354,6 +373,7 @@ pub(crate) fn codex_cell_edits(input: &str, reads: &[&str]) -> CellEdits {
     while i < bytes.len() {
         let start = i;
         match bytes[i] {
+            b'.' => i = bytes.len() - after_dot(&input[i + 1..]).len(),
             b'/' if matches!(bytes.get(i + 1), Some(b'/' | b'*')) => {
                 i = bytes.len() - js_rest(&input[i..]).len();
             }
@@ -376,7 +396,7 @@ pub(crate) fn codex_cell_edits(input: &str, reads: &[&str]) -> CellEdits {
                 }
                 None => i += 1,
             },
-            b if b.is_ascii_alphabetic() || b == b'_' || b == b'$' => {
+            b if b.is_ascii_alphabetic() || matches!(b, b'_' | b'$') || !b.is_ascii() => {
                 i = scan_edit_ident(input, i, &mut edits, reads);
             }
             _ => i += 1,
