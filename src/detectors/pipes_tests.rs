@@ -222,11 +222,17 @@ fn a_command_a_hook_denied_never_ran() {
             "cargo test 2>&1 | tail -3",
             "PreToolUse:Bash hook error: [guard]: run tests through the wrapper",
         ),
+        (
+            "cargo test || true",
+            "PreToolUse:Bash hook error: [guard]: remove the exit mask",
+        ),
         ("say", "Running them through the wrapper instead."),
         ("rtk test cargo test", "test result: ok. 5 passed; 0 failed"),
     ]);
     assert_eq!(summary(&d, UNMENTIONED), 0);
     assert_eq!(summary(&d, "unguarded_results_found"), 0);
+    assert_eq!(summary(&d, "exit_masked"), 1);
+    assert_eq!(summary(&d, "exit_masked_showed_an_error"), 0);
 }
 
 #[test]

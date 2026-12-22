@@ -1043,6 +1043,8 @@ fn exit_masks_and_error_lines() {
         "./scripts/seed.sh; true",
         "npm run lint || :",
         "make clean || exit 0 ",
+        "make check; :",
+        "cargo test; exit 0",
     ] {
         assert!(masks_exit(masked), "{masked}");
     }
@@ -1126,6 +1128,7 @@ fn commands_that_may_write() {
         "sed --in-place 's/a/b/' a.rs",
         "python3 tools/gen.py",
         "cat a.md > b.md",
+        "git status *> report.txt",
         "echo x >>b.md",
         "git checkout a.rs",
         "git",
