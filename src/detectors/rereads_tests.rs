@@ -325,3 +325,30 @@ fn a_codex_read_after_another_tool_call_is_not_an_unchanged_reread() {
         );
     }
 }
+
+#[test]
+fn cd_sed_ei_case_and_dot_slash_normalisation_govern_unchanged_rereads() {
+    // Changing directory clears prior relative reads; sed -Ei clears state.
+    assert_eq!(
+        unchanged(&["cat a.rs", "cd ../other", "cat a.rs"]),
+        json!([[0, 0]])
+    );
+    assert_eq!(
+        unchanged(&["cat a.rs", "sed -Ei 's/a/b/' a.rs", "cat a.rs"]),
+        json!([[0, 0]])
+    );
+    // POSIX paths stay case-sensitive whilst leading ./ normalises away.
+    assert_eq!(
+        unchanged(&["read /repo/README.md", "read /repo/readme.md"]),
+        json!([[0, 0]])
+    );
+    assert_eq!(
+        unchanged(&["read ./src/A.rs", "read src/A.rs"]),
+        json!([[0, 1]])
+    );
+    // Windows drive and MSYS /c/ forms match case-insensitively.
+    assert_eq!(
+        unchanged(&[r"read C:\Repo\A.rs", "read /c/repo/a.rs"]),
+        json!([[0, 1]])
+    );
+}

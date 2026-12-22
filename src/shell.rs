@@ -433,11 +433,7 @@ pub fn read_targets(cmd: &str) -> Vec<String> {
         if !READERS.contains(&verb.as_str()) {
             continue;
         }
-        if verb == "sed"
-            && words
-                .iter()
-                .any(|w| w.starts_with("-i") || w.starts_with("--in-place"))
-        {
+        if verb == "sed" && words.iter().any(|w| is_sed_in_place(w)) {
             continue;
         }
         out.extend(reader_args(&verb, &words[1..]));
@@ -445,16 +441,21 @@ pub fn read_targets(cmd: &str) -> Vec<String> {
     out
 }
 
-/// Programs other than the readers that change no file.
-const READ_ONLY: [&str; 9] = [
-    "ls", "wc", "grep", "rg", "pwd", "stat", "diff", "echo", "cd",
-];
+/// Whether `w` is `sed`'s in-place editing flag (`-i`, `-i.bak`, `-Ei`, `--in-place`).
+fn is_sed_in_place(w: &str) -> bool {
+    w.starts_with("--in-place")
+        || (w.starts_with('-') && !w.starts_with("--") && w[1..].contains('i'))
+}
+
+/// Programs other than the readers that change no file and do not change directory.
+const READ_ONLY: [&str; 8] = ["ls", "wc", "grep", "rg", "pwd", "stat", "diff", "echo"];
 /// `git` subcommands that change no file.
 const GIT_READS: [&str; 5] = ["log", "status", "diff", "show", "blame"];
 
-/// Whether a command may change a file: a segment runs a program other than a reader
-/// (not `sed -i`), a program in `READ_ONLY` or a `git` subcommand in `GIT_READS`, or
-/// redirects output to a file other than `/dev/null`.
+/// Whether a command may change a file or working directory: a segment runs a program
+/// other than a reader (not `sed -i` / `-Ei` / `--in-place`), a program in `READ_ONLY`
+/// or a `git` subcommand in `GIT_READS`, or redirects output to a file other than
+/// `/dev/null`.
 #[must_use]
 pub fn may_write(cmd: &str) -> bool {
     segments(cmd).iter().any(|seg| {
@@ -464,9 +465,7 @@ pub fn may_write(cmd: &str) -> bool {
         };
         let reads = match program(first).as_str() {
             "git" => words.get(1).is_some_and(|w| GIT_READS.contains(w)),
-            "sed" => !words
-                .iter()
-                .any(|w| w.starts_with("-i") || w.starts_with("--in-place")),
+            "sed" => !words.iter().any(|w| is_sed_in_place(w)),
             p => READERS.contains(&p) || READ_ONLY.contains(&p),
         };
         !reads
@@ -524,12 +523,38 @@ fn is_literal_path(w: &str) -> bool {
     !w.contains('$') && !w.starts_with(['(', '@', '{'])
 }
 
-/// A path as compared for re-reads: forward slashes, lower case.
+/// Whether `raw` has a Windows shape: contains `\` or starts with a drive letter `X:`.
+fn is_windows_path(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    raw.contains('\\') || (bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':')
+}
+
+/// Whether `bytes` starts with a Git-Bash/MSYS drive prefix such as `/c/`.
+fn is_msys_drive(bytes: &[u8]) -> bool {
+    bytes.len() >= 3 && bytes[0] == b'/' && bytes[1].is_ascii_alphabetic() && bytes[2] == b'/'
+}
+
+/// A path as compared for re-reads and contested writes: unquoted, forward slashes,
+/// leading `./` stripped; Windows-shaped paths (drive letter, backslash or `/x/`
+/// MSYS prefix, normalised to `x:/`) are lower-cased whilst POSIX paths preserve case.
 #[must_use]
 pub fn normalise_path(p: &str) -> String {
-    p.trim_matches(['"', '\'', '`'])
-        .replace('\\', "/")
-        .to_lowercase()
+    let trimmed = p.trim_matches(['"', '\'', '`']);
+    let windows = is_windows_path(trimmed);
+    let replaced = trimmed.replace('\\', "/");
+    let mut s = replaced.as_str();
+    while let Some(rest) = s.strip_prefix("./") {
+        s = rest;
+    }
+    if is_msys_drive(s.as_bytes()) {
+        let drive = (s.as_bytes()[1] as char).to_ascii_lowercase();
+        return format!("{drive}:/{}", s[3..].to_lowercase());
+    }
+    if windows {
+        s.to_lowercase()
+    } else {
+        s.to_owned()
+    }
 }
 
 const SCRIPT_EXTENSIONS: [&str; 9] = [
