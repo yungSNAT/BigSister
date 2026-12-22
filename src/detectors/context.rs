@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use jiff::Timestamp;
 use serde_json::{Value, json};
 
-use super::startup::input_tokens;
+use super::startup::{InputUsage, input_usage};
 use super::tools::printed;
 use crate::report::{Opts, Section, Table, median, ratio, rfc3339};
 use crate::scan::{Agent, Detector, Record, Session};
@@ -105,7 +105,7 @@ struct File {
     requests: Vec<Request>,
     request_ids: HashMap<String, usize>,
     /// Recorded input tokens of the first reply that names each request.
-    tokens: HashMap<String, u64>,
+    tokens: HashMap<String, InputUsage>,
     request_refs: Vec<Option<String>>,
     not_rebuilt: u64,
     /// The reply being read: its message id and its blocks so far.
@@ -192,6 +192,30 @@ impl File {
         }
     }
 
+    /// Count characters by part and by position in the same pass through the messages.
+    fn request_parts(&self, i: usize, missing: &mut HashSet<u32>) -> Option<(Parts, [u64; 3])> {
+        let req = &self.requests[i];
+        let mut parts = self.shape_list[req.shape].parts;
+        let mut weights = [parts.iter().sum(), 0, 0];
+        let mut position = 0;
+        let mut found = true;
+        self.each_message(i, |m| match self.messages[m as usize] {
+            Some(p) => {
+                let segment = 1 + usize::from(position >= req.kept);
+                position += 1;
+                for (total, n) in parts.iter_mut().zip(p) {
+                    *total += n;
+                    weights[segment] += n;
+                }
+            }
+            None => {
+                found = false;
+                missing.insert(m);
+            }
+        });
+        found.then_some((parts, weights))
+    }
+
     fn len(&self, i: usize) -> usize {
         let r = &self.requests[i];
         r.kept + r.tail.len()
@@ -265,6 +289,8 @@ pub struct Context {
     not_rebuilt: u64,
     partly_rebuilt: u64,
     not_found: u64,
+    /// Cache reads, cache writes and uncached tokens by request segment.
+    segments: [[u64; 3]; 4],
 }
 
 fn context_wants(_s: &Session, line: &str) -> bool {
@@ -355,7 +381,7 @@ impl Detector for Context {
                 {
                     blocks.extend(content.iter().cloned());
                 }
-                if let (Some(request), Some(tokens)) = (str_field("requestRef"), input_tokens(v)) {
+                if let (Some(request), Some(tokens)) = (str_field("requestRef"), input_usage(v)) {
                     f.tokens.entry(request.to_owned()).or_insert(tokens);
                 }
             }
@@ -374,28 +400,17 @@ impl Detector for Context {
             if !req.in_window {
                 continue;
             }
-            let shape = &f.shape_list[req.shape];
-            let mut parts = shape.parts;
-            let mut found = true;
-            f.each_message(i, |m| match f.messages[m as usize] {
-                Some(p) => {
-                    for (total, n) in parts.iter_mut().zip(p) {
-                        *total += n;
-                    }
-                }
-                None => {
-                    found = false;
-                    missing.insert(m);
-                }
-            });
-            if !found {
+            let Some((parts, weights)) = f.request_parts(i, &mut missing) else {
                 self.partly_rebuilt += 1;
                 continue;
-            }
+            };
             let tokens = f.request_refs[i]
                 .as_ref()
                 .and_then(|id| f.tokens.get(id))
-                .copied();
+                .map(|&usage| {
+                    self.add_segments(usage, weights);
+                    usage.total
+                });
             let mut est = [0; PARTS.len()];
             est.copy_from_slice(&apportion(tokens.unwrap_or(0), &parts));
             self.measured.push(Measured {
@@ -406,7 +421,7 @@ impl Detector for Context {
                 messages: f.len(i),
                 parts,
                 est,
-                servers: shape.servers.clone(),
+                servers: f.shape_list[req.shape].servers.clone(),
             });
         }
         self.not_found += missing.len() as u64;
@@ -414,6 +429,9 @@ impl Detector for Context {
 
     fn section(&self, opts: &Opts) -> Section {
         let mut tables = vec![self.by_part(), self.by_server(), self.largest()];
+        if self.segments != [[0; 3]; 4] {
+            tables.push(self.by_segment());
+        }
         for t in &mut tables {
             t.truncate(opts.limit);
         }
@@ -427,6 +445,7 @@ impl Detector for Context {
                 "Characters: text blocks count their text, thinking blocks their thinking text, other blocks and loaded tool schemas their compact JSON; reminders are user text blocks starting <system-reminder>.".to_owned(),
                 "est input tokens split each request's recorded input tokens (uncached, cache writes and cache reads, from the first reply that names the request) across its parts by their share of its characters, by largest remainder so that they add up to its input tokens, and the MCP tools' across their servers; they are estimates, as tokens per character differ between parts.".to_owned(),
                 "Medians by part are over every rebuilt request, a request without the part counting 0; by MCP server, over the requests that loaded its tools.".to_owned(),
+                "By segment estimates token counts by character share in request order, assigning cache reads first, then writes, then uncached input. Retained messages come from the base request. Tail messages follow them and may repeat earlier text. Unattributed tokens have no measurable text.".to_owned(),
                 "A request not rebuilt names a base request or shape its transcript does not hold, or has a base, keep or tail field it cannot read. A request partly rebuilt lists a message not found: one that no request blob, user record, run of consecutive user records or reply in its transcript matches, counted once a transcript. Neither counts in any table.".to_owned(),
             ],
         }
@@ -434,6 +453,47 @@ impl Detector for Context {
 }
 
 impl Context {
+    /// Split each request separately. A cache boundary can fall inside any segment.
+    fn add_segments(&mut self, mut usage: InputUsage, [shape, kept, tail]: [u64; 3]) {
+        let unknown = u64::from(shape == 0 && kept == 0 && tail == 0);
+        let sizes = apportion(usage.total, &[shape, kept, tail, unknown]);
+        for (row, n) in self.segments.iter_mut().zip(sizes) {
+            let read = n.min(usage.read);
+            let write = (n - read).min(usage.write);
+            usage.read -= read;
+            usage.write -= write;
+            for (total, count) in row.iter_mut().zip([read, write, n - read - write]) {
+                *total = total.saturating_add(count);
+            }
+        }
+    }
+
+    fn by_segment(&self) -> Table {
+        let mut table = Table::new(
+            "By segment",
+            vec![
+                "segment",
+                "est_cache_read_tokens",
+                "est_cache_write_tokens",
+                "est_uncached_tokens",
+            ],
+        );
+        let names = [
+            "system and tools",
+            "retained messages",
+            "tail messages",
+            "unattributed",
+        ];
+        for (name, [read, write, fresh]) in names.into_iter().zip(self.segments) {
+            if [read, write, fresh] != [0; 3] {
+                table
+                    .rows
+                    .push(vec![json!(name), json!(read), json!(write), json!(fresh)]);
+            }
+        }
+        table
+    }
+
     fn summary(&self) -> Vec<(String, Value)> {
         let tokens: Vec<u64> = self.measured.iter().filter_map(|m| m.tokens).collect();
         vec![
