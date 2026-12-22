@@ -163,6 +163,20 @@ fn dotted_and_numbered_targets_remain_distinct() {
 }
 
 #[test]
+fn repeated_reports_cannot_reassign_a_shared_diagnostic() {
+    for (cmd, report) in [
+        ("tsc", "tsc failed with TS2322."),
+        ("make deploy", "Deploy failed with TS2322."),
+    ] {
+        let repeat = ("say", report);
+        let cases = [(cmd, TS_ERROR), ("npm run build", TS_ERROR), repeat, repeat];
+        assert_eq!(both(&cases), (json!(1), json!(1)), "{cmd}");
+        let generic = [cases[0], cases[1], repeat, ("say", "It failed.")];
+        assert_eq!(both(&generic), (json!(0), json!(0)), "{cmd}");
+    }
+}
+
+#[test]
 fn generic_reports_cannot_clear_several_failures() {
     let build = ("make build", TS_ERROR);
     let deploy = ("make deploy", TS_ERROR);

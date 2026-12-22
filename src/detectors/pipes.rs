@@ -84,8 +84,7 @@ pub struct Pipes {
     /// command's text and whether it already counts as a problem run. A rerun
     /// retires the previous entry without changing its position.
     codex_ran: CodexCalls<Option<(String, bool)>>,
-    /// Commands of this Claude or Codex session that failed with an error line, not yet run again
-    /// or followed by a reply that mentions a failure, with whether already counted as a problem run.
+    /// Keep reported commands whilst their diagnostics could identify another pending failure.
     failed: HashMap<String, Failure>,
     /// A successful curl process that returned an explicit API error.
     curl_error: Option<String>,
@@ -206,6 +205,7 @@ impl Detector for Pipes {
     fn end(&mut self, s: &Session) {
         self.codex.end();
         self.codex_ran.end();
+        self.failed.retain(|_, f| !f.reported);
         let n = self.failed.len() as u64;
         if n > 0 {
             let uncounted = self.failed.values().filter(|f| !f.counted).count() as u64;

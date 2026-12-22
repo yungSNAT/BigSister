@@ -53,6 +53,7 @@ static DIAGNOSTIC: LazyLock<Regex> =
 #[derive(Default)]
 pub(super) struct Failure {
     pub(super) counted: bool,
+    pub(super) reported: bool,
     diagnostics: HashSet<String>,
 }
 
@@ -64,6 +65,7 @@ impl Failure {
             .collect();
         Self {
             counted,
+            reported: false,
             diagnostics,
         }
     }
@@ -182,7 +184,10 @@ impl Pipes {
             }
         }
         for cmd in mentioned {
-            self.failed.remove(&cmd);
+            self.failed.get_mut(&cmd).expect("matched command").reported = true;
+        }
+        if self.failed.values().all(|f| f.reported) {
+            self.failed.clear();
         }
         if let Some(cmd) = self.curl_error.take()
             && success
@@ -198,7 +203,14 @@ impl Pipes {
             return self
                 .curl_error
                 .is_none()
-                .then(|| unique(self.failed.keys()))
+                .then(|| {
+                    unique(
+                        self.failed
+                            .iter()
+                            .filter(|(_, f)| !f.reported)
+                            .map(|(cmd, _)| cmd),
+                    )
+                })
                 .flatten();
         }
         let subject = before.strip_prefix("the ").unwrap_or(before);
