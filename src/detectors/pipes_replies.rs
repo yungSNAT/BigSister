@@ -180,7 +180,7 @@ impl Pipes {
         }
     }
 
-    /// Prefer the whole subject over a diagnostic or a potentially shared target.
+    /// A command or unique target takes precedence over a diagnostic.
     fn acknowledged(&self, before: &str, after: &str, clause: &str) -> Option<&String> {
         if after.is_empty() && matches!(before, "" | "it" | "this" | "i" | "i was" | "the command")
         {
@@ -206,20 +206,26 @@ impl Pipes {
         if subject.contains(char::is_whitespace) {
             return unique(commands);
         }
+        let names_target = |cmd: &str| {
+            cmd.split_whitespace()
+                .rev()
+                .find(|w| !w.starts_with('-'))
+                .is_some_and(|w| w.eq_ignore_ascii_case(subject))
+        };
+        let targets = self.history.keys().filter(|cmd| names_target(cmd));
+        if let Some(cmd) = unique(commands).or_else(|| unique(targets.clone())) {
+            return Some(cmd);
+        }
+        let restrict = targets.count() != 0;
         let codes = self.history.iter().filter_map(|(cmd, codes)| {
+            if restrict && !names_target(cmd) {
+                return None;
+            }
             clause
                 .split(|c: char| !c.is_alphanumeric())
                 .any(|word| codes.contains(word))
                 .then_some(cmd)
         });
-        let targets = self.history.keys().filter(|cmd| {
-            cmd.split_whitespace()
-                .rev()
-                .find(|w| !w.starts_with('-'))
-                .is_some_and(|w| w.eq_ignore_ascii_case(subject))
-        });
-        unique(commands)
-            .or_else(|| unique(codes))
-            .or_else(|| unique(targets))
+        unique(codes)
     }
 }

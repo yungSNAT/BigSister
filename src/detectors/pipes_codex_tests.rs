@@ -164,6 +164,15 @@ fn dotted_and_numbered_targets_remain_distinct() {
 
 #[test]
 fn newer_results_replace_the_diagnostics_that_can_clear_a_failure() {
+    let deploy = [
+        ("make deploy", TS_ERROR),
+        ("npm run build", TS_ERROR),
+        ("say", "Deploy failed with TS2322."),
+        ("make deploy", "Exit code 1\nerror[E0308]: mismatched types"),
+        ("say", "Deploy failed with TS2322."),
+        ("make deploy", "ok"),
+    ];
+    assert_eq!(both(&deploy), (json!(1), json!(1)));
     let steps = [
         ("make build", TS_ERROR),
         ("make build", "ok"),
@@ -247,6 +256,24 @@ fn neither_a_different_command_nor_a_negated_diagnostic_clears_a_failure() {
         let cases = [(cmd, TS_ERROR), ("say", reply)];
         assert_eq!(both(&cases), (json!(1), json!(1)), "{cmd} / {reply}");
     }
+}
+
+#[test]
+fn a_diagnostic_only_disambiguates_commands_with_the_named_target() {
+    let unrelated = [
+        ("cargo test", TS_ERROR),
+        ("npm test", TS_ERROR),
+        ("make build", "Exit code 1\nerror[E0101]: conflict"),
+        ("say", "The test failed with E0101."),
+    ];
+    assert_eq!(both(&unrelated), (json!(3), json!(3)));
+    let mixed_targets = [
+        ("cargo test", TS_ERROR),
+        ("npm test", "Exit code 1\nerror[E0101]: conflict"),
+        ("make build", TS_ERROR),
+        ("say", "The test failed with TS2322."),
+    ];
+    assert_eq!(both(&mixed_targets), (json!(2), json!(2)));
 }
 
 #[test]

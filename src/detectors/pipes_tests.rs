@@ -220,34 +220,36 @@ fn only_claude_code_transcripts_are_judged_for_unmentioned_failures() {
 
 #[test]
 fn a_late_claude_failure_cannot_lend_its_name_to_another_run() {
-    let cmd = json!({"command": "tsc"});
-    let fail = |id| {
-        json!({"type": "user", "message": {"content": [{"type": "tool_result",
+    for command in ["tsc", "make tsc"] {
+        let cmd = json!({"command": command});
+        let fail = |id| {
+            json!({"type": "user", "message": {"content": [{"type": "tool_result",
         "tool_use_id": id, "is_error": true, "content": TS_ERROR}]}})
-        .to_string()
-    };
-    let lines = [
-        claude_tool_use("old", "Bash", &cmd),
-        claude_tool_use("new", "Bash", &cmd),
-        claude_tool_result("new", "ok"),
-        fail("old"),
-        claude_tool_use("build", "Bash", &json!({"command": "npm run build"})),
-        fail("build"),
-        json!({"type":"assistant","message":{"content":[{"type":"text",
+            .to_string()
+        };
+        let lines = [
+            claude_tool_use("old", "Bash", &cmd),
+            claude_tool_use("new", "Bash", &cmd),
+            claude_tool_result("new", "ok"),
+            fail("old"),
+            claude_tool_use("build", "Bash", &json!({"command": "npm run build"})),
+            fail("build"),
+            json!({"type":"assistant","message":{"content":[{"type":"text",
             "text":"tsc failed with TS2322."}]}})
-        .to_string(),
-    ]
-    .map(|line| (true, line));
-    let mut d = Pipes::default();
-    replay(
-        &mut d,
-        &Session {
-            agent: Agent::Claude,
-            subagent: false,
-        },
-        &lines,
-    );
-    assert_eq!(summary(&d, UNMENTIONED), 1);
+            .to_string(),
+        ]
+        .map(|line| (true, line));
+        let mut d = Pipes::default();
+        replay(
+            &mut d,
+            &Session {
+                agent: Agent::Claude,
+                subagent: false,
+            },
+            &lines,
+        );
+        assert_eq!(summary(&d, UNMENTIONED), 1);
+    }
 }
 
 #[test]
