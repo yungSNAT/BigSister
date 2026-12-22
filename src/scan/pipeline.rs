@@ -10,8 +10,8 @@ use std::sync::{Mutex, mpsc};
 use super::feed::{Earlier, Feed, Window, scan_file};
 use super::files::read_error;
 use super::prep::{
-    MAX_PREP_EVENTS, MAX_PREP_RAW_BYTES, PrepBuffers, PrepareOpts, PreparedFile, open_for_agent,
-    prepare_file_with_bufs, record_open_error,
+    MAX_PREP_EVENTS, MAX_PREP_RAW_BYTES, PrepBuffers, PrepareOpts, PreparedFile, Transcript,
+    open_for_agent, prepare_file_with_bufs, record_open_error,
 };
 use super::prune::CompactId;
 use super::{Agent, Detector, LineHints, Prefilter, RootStats, Session};
@@ -30,9 +30,9 @@ fn scan_path(
     earlier: &mut Earlier,
 ) {
     match open_for_agent(&st.root, path, st.agent) {
-        Ok((reader, rewrite)) => {
+        Ok(transcript) => {
             st.files += 1;
-            if let Err(e) = scan_file(reader, rewrite, path, window, dets, active, st, earlier) {
+            if let Err(e) = scan_file(transcript, path, window, dets, active, st, earlier) {
                 st.count_unreadable(read_error(&e));
             }
         }
@@ -370,7 +370,15 @@ pub(super) fn scan_opencode(
         }
         let reader = Box::new(io::Cursor::new(text.into_bytes()));
         // An in-memory transcript cannot fail to read.
-        let _ = scan_file(reader, None, &db, window, dets, active, st, earlier);
+        let _ = scan_file(
+            Transcript::new(reader, None),
+            &db,
+            window,
+            dets,
+            active,
+            st,
+            earlier,
+        );
     }
 }
 
@@ -450,7 +458,15 @@ fn scan_synthetic_sessions(
                 st.bad_lines += skipped;
                 let text = lines.join("\n");
                 let reader = Box::new(io::Cursor::new(text.into_bytes()));
-                let _ = scan_file(reader, None, root, window, dets, active, st, earlier);
+                let _ = scan_file(
+                    Transcript::new(reader, None),
+                    root,
+                    window,
+                    dets,
+                    active,
+                    st,
+                    earlier,
+                );
             }
             Err(reason) => st.count_unreadable(reason),
         }

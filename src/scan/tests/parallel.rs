@@ -107,8 +107,7 @@ fn streaming_scan_surfaces_mid_file_read_error() {
     let mut dets: Vec<Box<dyn Detector>> = vec![Box::new(Count::default())];
     let mut refs: Vec<&mut (dyn Detector + 'static)> = dets.iter_mut().map(Box::as_mut).collect();
     let err = scan_file(
-        Box::new(BufReader::new(FailAfterFirst(false))),
-        None,
+        Transcript::new(Box::new(BufReader::new(FailAfterFirst(false))), None),
         Path::new("s.jsonl"),
         &Window {
             until: None,

@@ -27,8 +27,9 @@
 //!
 //! Gemini CLI 0.69.0 and Qwen Code 0.28.0 wrote the files these rules were taken from, on
 //! 19 November 2026; other versions are unverified, and Gemini CLI's older `.json` session
-//! files are not read. Gemini CLI's compaction records are unread. Subagent headers and
-//! parent records are unread, so every session counts as a main session.
+//! files are not read. Gemini CLI's history patches do not identify compaction. Session
+//! scope follows the Gemini CLI 0.74.1 header and Qwen Code 0.31.0 parent and sidechain
+//! records. A copy made by Qwen Code's `/branch` retains the original record's fields.
 
 use std::collections::HashMap;
 
@@ -54,9 +55,19 @@ impl Rewrite {
     /// line that is not a JSON object or is of a shape not known, and the number of its
     /// tool calls and results that are left out.
     pub fn read(&mut self, line: &str, out: &mut Vec<String>) -> u64 {
+        self.read_scoped(line, out, &mut false)
+    }
+
+    /// Read scope from the same parsed record when preparing a buffered Qwen file.
+    pub(crate) fn read_scoped(
+        &mut self,
+        line: &str,
+        out: &mut Vec<String>,
+        subagent: &mut bool,
+    ) -> u64 {
         match self {
             Self::Gemini(g) => g.read(line, out),
-            Self::Qwen => qwen(line, out),
+            Self::Qwen => qwen(line, out, subagent),
             Self::Antigravity(a) => a.read(line, out),
             Self::Cursor(c) => c.read(line, out),
             Self::CopilotCli(c) => c.read(line, out),
@@ -70,6 +81,8 @@ impl Rewrite {
 /// the scan's line limit bounds the memory, plus a type and id for each record.
 #[derive(Default)]
 pub struct Gemini {
+    /// Only the opening metadata record declares a session's kind.
+    pub(crate) subagent: bool,
     /// By type and id: only a record of the same type stands for an earlier one.
     last: HashMap<(String, String), u64>,
     /// Lines indexed. Lines after them, written since the first pass, are not read.
@@ -81,8 +94,14 @@ pub struct Gemini {
 impl Gemini {
     /// Notes the file's next line in the first pass.
     pub fn index(&mut self, line: &str) {
-        if let Some(key) = object(line).as_ref().and_then(key) {
-            self.last.insert(key, self.indexed);
+        if let Some(v) = object(line) {
+            if let Some(key) = key(&v) {
+                self.last.insert(key, self.indexed);
+            } else if self.indexed == 0 {
+                self.subagent = v["kind"] == "subagent"
+                    && v.get("type").is_none()
+                    && non_empty(&v["sessionId"]);
+            }
         }
         self.indexed += 1;
     }
@@ -168,16 +187,41 @@ fn gemini_record(id: &str, v: &Value, out: &mut Vec<String>) -> u64 {
     skipped
 }
 
+/// Qwen Code can append the parent record after other records. Detect it before any
+/// detector sees the session. Skip the JSON parse for unrelated lines.
+pub(crate) fn index_qwen(subagent: &mut bool, line: &str) {
+    if *subagent
+        || !(line.contains("parent_session")
+            || line.contains("isSidechain")
+            || line.contains("\\u"))
+    {
+        return;
+    }
+    *subagent = object(line).as_ref().is_some_and(qwen_child);
+}
+
+fn qwen_child(v: &Value) -> bool {
+    let sidechain = v["isSidechain"] == true && non_empty(&v["agentId"]);
+    if !sidechain && (v["type"] != "system" || v["subtype"] != "parent_session") {
+        return false;
+    }
+    let parent = &v["systemPayload"]["parentSessionId"];
+    v.get("forkedFrom").is_none()
+        && non_empty(&v["sessionId"])
+        && (sidechain || (non_empty(parent) && parent != &v["sessionId"]))
+}
+
 /// Appends the Claude Code records for a Qwen Code session file's `line` to `out`. Returns
 /// 1 for a line that is not a JSON object, and the number of its tool calls and results
 /// that have no non-empty string id (or, for a call, name), which are left out.
-fn qwen(line: &str, out: &mut Vec<String>) -> u64 {
+fn qwen(line: &str, out: &mut Vec<String>, subagent: &mut bool) -> u64 {
     if line.trim().is_empty() {
         return 0;
     }
     let Some(v) = object(line) else {
         return 1;
     };
+    *subagent = *subagent || qwen_child(&v);
     let ts = v.get("timestamp").cloned().unwrap_or(Value::Null);
     let uuid = v.get("uuid").cloned().unwrap_or(Value::Null);
     let mut bad = not_list(v.pointer("/message/parts"));
@@ -344,6 +388,62 @@ mod tests {
         let mut out = Vec::new();
         let bad = text.lines().map(|l| r.read(l, &mut out)).sum();
         (out, bad)
+    }
+
+    #[test]
+    fn only_the_opening_gemini_header_sets_scope() {
+        let header = r#"{"sessionId":"child","kind":"subagent"}"#;
+        for first in [
+            r#"{"sessionId":"main","kind":"main"}"#,
+            r#"{"sessionId":"s","type":"user","kind":"subagent"}"#,
+            r#"{"sessionId":"","kind":"subagent"}"#,
+            r#"{"sessionId":"s","id":"message","kind":"subagent"}"#,
+        ] {
+            let mut g = Gemini::default();
+            g.index(first);
+            g.index(header);
+            assert!(!g.subagent, "{first}");
+        }
+        let mut g = Gemini::default();
+        g.index(header);
+        g.index(r#"{"sessionId":"other","kind":"main"}"#);
+        assert!(g.subagent);
+    }
+
+    #[test]
+    fn qwen_scope_ignores_forks_message_links_and_nested_or_invalid_values() {
+        let parent = json!({"type":"system", "subtype":"parent_session", "sessionId":"child",
+                            "systemPayload":{"parentSessionId":"parent"}});
+        let side = json!({"sessionId":"child", "isSidechain":true, "agentId":"worker"});
+        let mut subagent = false;
+        index_qwen(&mut subagent, "broken parent_session");
+        for v in [
+            json!({"sessionId":"s","parentUuid":"other","message":parent}),
+            json!({"sessionId":"s","isSidechain":true}),
+            json!({"sessionId":"s","agentId":"worker","isSidechain":"true"}),
+        ] {
+            index_qwen(&mut subagent, &v.to_string());
+            assert!(!subagent, "{v}");
+        }
+        for (field, value) in [
+            ("type", json!("user")),
+            ("subtype", json!("other")),
+            ("forkedFrom", json!({"sessionId":"source"})),
+            ("sessionId", Value::Null),
+            ("systemPayload", json!({"parentSessionId":""})),
+            ("systemPayload", json!({"parentSessionId":"child"})),
+        ] {
+            let mut v = parent.clone();
+            v[field] = value;
+            index_qwen(&mut subagent, &v.to_string());
+            assert!(!subagent, "{v}");
+        }
+        for v in [parent, side] {
+            subagent = false;
+            index_qwen(&mut subagent, &v.to_string());
+            index_qwen(&mut subagent, r#"{"isSidechain":false}"#);
+            assert!(subagent, "{v}");
+        }
     }
 
     #[test]
