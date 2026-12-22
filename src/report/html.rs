@@ -8,11 +8,10 @@ use sha2::{Digest, Sha256};
 
 use super::{Meta, NOTHING_SCANNED, Section, Table, cell, local, run_lines, text_cell};
 
-/// The banner's platinum, navy and burgundy, and black with gold when the system is dark;
-/// every text colour has a contrast of at least 9.9 to 1 on its background.
+/// Platinum and black swap roles in dark mode. Both themes use gold rules.
 const STYLE: &str = "\
-:root { color-scheme: light dark; --fg: #000; --bg: #e5e4e2; --accent: #23297a; --head: #23297a; --rule: #66023c; }
-@media (prefers-color-scheme: dark) { :root { --fg: #e5e4e2; --bg: #000; --accent: #ffd32a; --head: #66023c; --rule: #990024; } }
+:root { color-scheme: light dark; --fg: #000000; --bg: #e5e4e2; --accent: #66023c; --head: #66023c; --rule: #9b7735; }
+@media (prefers-color-scheme: dark) { :root { --fg: #e5e4e2; --bg: #000000; --accent: #ffd32a; --head: #66023c; --rule: #9b7735; } }
 body { margin: 0; color: var(--fg); background: var(--bg); font: 15px/1.5 system-ui, sans-serif; }
 main { max-width: 90rem; margin: 0 auto; padding: 1rem; }
 h1, h2, caption { color: var(--accent); }
@@ -330,7 +329,7 @@ mod tests {
         let page = html(&meta, &[]);
         assert!(page.contains(&format!("<style>{STYLE}</style>")), "{page}");
         assert!(
-            page.contains("style-src 'sha256-6Qe+LZkp42fINip+BMj9KuXjB3M1NqFrg00W6upq7C8='\""),
+            page.contains("style-src 'sha256-tcvx80FLNm7NY9BHzSGZ9seKKaj9bWvrFePjcuCXi6o='\""),
             "{page}"
         );
         // No run lines and records scanned: no list and no warning above the sections.
