@@ -353,6 +353,46 @@ fn a_codex_read_after_another_tool_call_is_not_an_unchanged_reread() {
 }
 
 #[test]
+fn codex_cells_forget_reads_only_when_an_edit_may_touch_the_file() {
+    use crate::detectors::codex_tests::{exec, function_call, in_window, replay};
+    for (cell, n) in [
+        (r#"tools.exec_command({cmd: "touch " + filename})"#, 0),
+        ("tools.exec_command(opts)", 0),
+        ("tools.exec_command({cmd})", 0),
+        ("tools.exec_command({cmd: command})", 0),
+        ("tools.exec_command({cmd: `touch ${filename}`})", 0),
+        ("await tools.example_tool({})", 0),
+        ("await tools . custom_write ({})", 0),
+        ("const result = `${tools.other({})}`", 0),
+        ("tools.apply_patch(patch)", 0),
+        ("fs.writeFile(path, text)", 0),
+        ("fs.writeFileSync('src/' + name, text)", 0),
+        ("fs.writeFileSync('src/names.rs', text)", 0),
+        ("fs.writeFileSync('src/other.rs', text)", 1),
+        ("tools.view_image({path: 'image.png'})", 1),
+        ("tools.update_plan({})", 1),
+        ("const s = 'tools.example_tool({})'", 1),
+        ("// tools.example_tool({})", 1),
+        ("/* tools.example_tool({}) */", 1),
+        ("const s = `tools.example_tool({})`", 1),
+        ("tools.exec_command({cmd: 'cat other.rs'})", 1),
+        ("tools.exec_command({workdir: 'src', cmd: 'ls'})", 1),
+        (r#"tools.exec_command({"cmd": "pwd"})"#, 1),
+        ("tools.exec_command({cmd: 'pwd'}); tools.other({})", 0),
+        ("tools.exec_command(opts); tools.exec_command({cmd: 'pwd'})", 0),
+    ] {
+        let cat = |id| function_call(id, "cat src/names.rs");
+        let mut d = Rereads::default();
+        replay(&mut d, &in_window(&[cat("a"), exec("b", cell), cat("c")]));
+        assert_eq!(
+            table_cells(&d, "By agent and scope", &["unchanged_rereads"]),
+            json!([[n]]),
+            "{cell}"
+        );
+    }
+}
+
+#[test]
 fn cd_sed_ei_case_and_dot_slash_normalisation_govern_unchanged_rereads() {
     // Changing directory clears prior relative reads; sed -Ei clears state.
     assert_eq!(
