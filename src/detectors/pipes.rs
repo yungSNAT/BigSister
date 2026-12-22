@@ -330,12 +330,11 @@ impl Pipes {
         // A refused retry never ran, so wait for an actual result before retiring a failure.
         let key = rerun_key(&cmd);
         self.failed.remove(key.as_ref());
-        if success {
-            self.curl_error = replies::curl_error(&cmd, text).then_some(cmd);
-        } else if shows_error(text) && !(exit_1 && reports_a_fact(&cmd)) {
+        if !success && shows_error(text) && !(exit_1 && reports_a_fact(&cmd)) {
             self.failed
                 .insert(key.into_owned(), Failure::new(counted, text));
         }
+        self.curl_error = (success && replies::curl_error(&cmd, text)).then_some(cmd);
     }
 
     /// Adds to the totals and to `agent`'s row.
@@ -346,7 +345,6 @@ impl Pipes {
 
     /// Judges one command and says what to judge in its result.
     fn command(&mut self, agent: Agent, cmd: &str) -> Watch {
-        self.curl_error = None;
         let masked = masks_exit(cmd);
         let otherwise = if masked {
             self.add(agent, |c| c.masked += 1);

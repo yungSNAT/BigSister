@@ -219,6 +219,17 @@ fn only_claude_code_transcripts_are_judged_for_unmentioned_failures() {
 }
 
 #[test]
+fn a_refused_retry_cannot_replace_an_api_response() {
+    let cmd = "curl https://example.invalid";
+    let d = session(&[
+        (cmd, r#"{"status":"error"}"#),
+        (cmd, "<tool_use_error>Denied"),
+        ("say", "Success."),
+    ]);
+    assert_eq!(summary(&d, UNMENTIONED), 1);
+}
+
+#[test]
 fn refusal_envelopes_do_not_turn_quoted_errors_into_failed_commands() {
     let retry = session(&[
         ("make build", TS_ERROR),

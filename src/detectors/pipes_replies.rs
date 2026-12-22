@@ -20,8 +20,14 @@ static FAILURE: LazyLock<Regex> = LazyLock::new(|| {
 static NOT_A_REPORT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
         r"\b(?:(?:no|zero|0|without) (?:errors?|failures?)|error[- ]handling|",
-        r"error[- ]free|(?:not|didn't|wasn't|isn't|never) (?:fail(?:ed)?|denied|blocked|",
-        r"timed? out)|handl(?:es?|ing) (?:\w+ )?errors?)\b",
+        r"error[- ]free|handl(?:es?|ing) (?:\w+ )?errors?)\b",
+    ))
+    .expect("valid regex")
+});
+static NEGATED_FAILURE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"\b(?:not|didn't|wasn't|isn't|never) (?:fail(?:ed)?|denied|blocked|",
+        r"timed? out|an error)\b",
     ))
     .expect("valid regex")
 });
@@ -34,7 +40,7 @@ static SUCCESS: LazyLock<Regex> = LazyLock::new(|| {
     .expect("valid regex")
 });
 static CLAUSE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"[.;,!?\n]|\b(?:and|but|yet|whereas|whilst|while|however)\b").expect("valid regex")
+    Regex::new(r"[.;,!\n]|\b(?:and|but|yet|whereas|whilst|while|however)\b").expect("valid regex")
 });
 // Keep "E0308 and TS2322" in the same clause when matching diagnostics.
 static CODE_LIST: LazyLock<Regex> = LazyLock::new(|| {
@@ -81,6 +87,7 @@ pub(super) fn rerun_key(cmd: &str) -> Cow<'_, str> {
         |(cargo, _)| cargo,
     );
     if cmd.starts_with("cargo ")
+        && !cmd.contains(['"', '\'', '\\', '\x60'])
         && split(cmd).len() == 1
         && let Some((prefix, "-q" | "--quiet" | "-v" | "-vv" | "--verbose")) =
             cargo.rsplit_once(' ')
@@ -102,8 +109,12 @@ pub(super) fn curl_error(cmd: &str, text: &str) -> bool {
     };
     let flags = only.words.iter().take_while(|w| *w != "--");
     for w in flags {
-        if w.starts_with("--fail")
-            || (w.starts_with('-') && !w.starts_with("--") && w.contains('f'))
+        if matches!(w.as_str(), "--fail" | "--fail-with-body")
+            || w.strip_prefix('-').is_some_and(|flags| {
+                flags
+                    .trim_start_matches(['s', 'S', 'L', 'i', 'k', 'v'])
+                    .starts_with('f')
+            })
         {
             return false;
         }
@@ -124,70 +135,63 @@ impl Pipes {
         if text.trim().is_empty() {
             return;
         }
-        let lower = text.trim().to_ascii_lowercase();
+        let lower = text.to_ascii_lowercase();
         let report = NOT_A_REPORT.replace_all(&lower, "");
-        // Match against one snapshot, even if a reply repeats the same sentence.
-        let mut mentioned = HashSet::new();
         let outcomes = CODE_LIST.replace_all(&report, " $1");
-        for clause in CLAUSE.split(&outcomes) {
-            let Some(m) = FAILURE.find(clause) else {
+        // Resolve every reference against the same snapshot, even in repeated sentences.
+        let mut mentioned = HashSet::new();
+        let mut success = false;
+        for clause in CLAUSE.split(&outcomes).map(str::trim) {
+            if clause.contains('?') || NEGATED_FAILURE.is_match(clause) {
                 continue;
-            };
-            let subject = clause[..m.start()].trim();
-            if self.failed.len() == 1
-                && clause[m.end()..].trim().is_empty()
-                && matches!(subject, "" | "it" | "this" | "i" | "i was" | "the command")
-            {
-                self.failed.clear();
-                break;
             }
-            let words: HashSet<_> = clause
-                .split(|c: char| !c.is_alphanumeric() && c != '-')
-                .collect();
-            let target = subject
-                .strip_prefix("the ")
-                .unwrap_or(subject)
-                .split_whitespace()
-                .next();
-            if let Some(cmd) = self.acknowledged(&words, target) {
-                mentioned.insert(cmd.clone());
+            if let Some(m) = FAILURE.find(clause) {
+                let before = clause[..m.start()].trim();
+                let after = clause[m.end()..].trim();
+                if let Some(cmd) = self.acknowledged(before, after, clause) {
+                    mentioned.insert(cmd.clone());
+                }
+            } else if SUCCESS.is_match(clause) {
+                success = true;
             }
         }
         for cmd in mentioned {
             self.failed.remove(&cmd);
         }
         if let Some(cmd) = self.curl_error.take()
-            && report
-                .split(['.', '!', '\n'])
-                .any(|s| SUCCESS.is_match(s.trim()) && !s.contains('?') && !FAILURE.is_match(s))
+            && success
         {
             self.failed.insert(cmd, Failure::default());
         }
     }
 
-    /// A specific command or diagnostic takes precedence over a shared target.
-    fn acknowledged(&self, words: &HashSet<&str>, target: Option<&str>) -> Option<&String> {
-        let present = |w: &str| words.contains(w.to_ascii_lowercase().as_str());
+    /// Prefer the whole subject over a diagnostic or a potentially shared target.
+    fn acknowledged(&self, before: &str, after: &str, clause: &str) -> Option<&String> {
+        if after.is_empty() && matches!(before, "" | "it" | "this" | "i" | "i was" | "the command")
+        {
+            return unique(self.failed.keys());
+        }
+        let subject = before.strip_prefix("the ").unwrap_or(before);
+        let subject = [" was", " is", " has", " still"]
+            .iter()
+            .find_map(|ending| subject.strip_suffix(ending))
+            .unwrap_or(subject)
+            .trim_matches('\x60');
         let commands = self
             .failed
             .keys()
-            .filter(|cmd| cmd.split_whitespace().all(present));
-        let longest = commands
-            .clone()
-            .map(|cmd| cmd.split_whitespace().count())
-            .max();
-        let commands = commands.filter(|cmd| Some(cmd.split_whitespace().count()) == longest);
+            .filter(|cmd| cmd.eq_ignore_ascii_case(subject));
         let codes = self.failed.iter().filter_map(|(cmd, f)| {
-            f.diagnostics
-                .iter()
-                .any(|code| words.contains(code.as_str()))
+            clause
+                .split(|c: char| !c.is_alphanumeric())
+                .any(|word| f.diagnostics.contains(word))
                 .then_some(cmd)
         });
         let targets = self.failed.keys().filter(|cmd| {
             cmd.split_whitespace()
                 .rev()
                 .find(|w| !w.starts_with('-'))
-                .is_some_and(|w| Some(w.to_ascii_lowercase().as_str()) == target)
+                .is_some_and(|w| w.eq_ignore_ascii_case(subject))
         });
         unique(commands)
             .or_else(|| unique(codes))

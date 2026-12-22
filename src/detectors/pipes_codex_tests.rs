@@ -174,6 +174,18 @@ fn generic_reports_cannot_clear_several_failures() {
 }
 
 #[test]
+fn neither_a_different_command_nor_a_negated_diagnostic_clears_a_failure() {
+    for (cmd, reply) in [
+        ("make", "make deploy failed."),
+        ("make build", "Build make failed."),
+        ("make build", "Build did not fail with error TS2322."),
+    ] {
+        let cases = [(cmd, TS_ERROR), ("say", reply)];
+        assert_eq!(both(&cases), (json!(1), json!(1)), "{cmd} / {reply}");
+    }
+}
+
+#[test]
 fn shared_targets_and_diagnostic_codes_need_a_unique_match() {
     let split = [
         ("make build", "Exit code 1\nerror[E0308]: mismatched types"),
@@ -228,6 +240,11 @@ fn cargo_verbosity_does_not_change_the_rerun_target() {
         ("cargo test -- foo", "cargo test -- bar", 1),
         ("make", "make -q", 1),
         ("cargo test && make", "cargo test && make -q", 1),
+        (
+            r#"cargo test "foo -q -- bar""#,
+            r#"cargo test "foo -- bar""#,
+            1,
+        ),
         ("cargo test", "cargo  test", 1),
     ] {
         let cases = [(cmd, TS_ERROR), (rerun, "ok")];
@@ -240,6 +257,7 @@ fn contradictory_curl_claims_are_scoped_to_their_own_statement() {
     let request = ("curl https://example.invalid", r#"{"status":"error"}"#);
     for (text, n) in [
         ("Build failed. The request succeeded.", 1),
+        ("Build failed but the request succeeded.", 1),
         ("The request failed. Build succeeded.", 0),
         ("The request succeeded with errors.", 0),
         ("The request succeeded with no errors?", 0),
@@ -281,6 +299,12 @@ fn an_explicit_curl_error_body_contradicts_a_success_claim() {
         ("curl x | cat", error, "Success.", 0),
         ("curl --fail x", error, "Success.", 0),
         ("curl -fsS x", error, "Success.", 0),
+        (
+            "curl -Afirefox https://example.invalid",
+            error,
+            "Success.",
+            1,
+        ),
         (
             "curl --silent --show-error https://example.invalid/f",
             error,
