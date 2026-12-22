@@ -229,6 +229,66 @@ fn pipe_checks() {
 }
 
 #[test]
+fn pipe_checks_follow_inline_scripts_and_their_callers() {
+    for cmd in [
+        "bash -lc 'cargo test | tail -3'",
+        "set -o pipefail; bash -c 'make | head'",
+        "bash -o pipefail -c 'make | tail'; echo done",
+        "bash -o pipefail -c 'make | tail; echo done'",
+        "bash -o pipefail -c 'set +o pipefail; make | tail'",
+        "bash --norc -c -- 'make | tail'",
+        "bash -n +n -c 'make | tail'",
+        "bash --init-file -e -o pipefail -c 'make | tail; echo done'",
+        "bash -o pipefail +o pipefail -c 'make | tail'",
+        "set -o pipefail; bash -c 'make | tail' | head",
+        "bash -o pipefail -c 'make | tail' | head",
+        "bash -c 'make' | head",
+        r#"bash -c "sh -c 'make | tail'""#,
+        r#"ssh build-box "bash -lc 'make'" | tail"#,
+    ] {
+        let got = pipe_check(cmd);
+        assert!(
+            got.runner && got.piped && !got.guarded && !got.remote,
+            "{cmd}: {got:?}"
+        );
+    }
+    for cmd in [
+        "bash -euo pipefail -c 'npm test | head; echo done'",
+        "bash -c -o pipefail 'pytest | tail'",
+        "bash -c 'set -o pipefail; make | tail'; exit $?",
+        "bash -c 'make | tail; exit ${PIPESTATUS[0]}'",
+        "set -o pipefail; bash -c 'cargo test' | tail",
+        "set -e; bash -o pipefail -c 'make | tail'; echo done",
+    ] {
+        assert!(pipe_check(cmd).guarded, "{cmd}");
+    }
+    assert!(pipe_check("env CI=1 timeout 90 /bin/sh -ec 'pytest | grep ok'").filtered);
+    assert!(pipe_check(r#"ssh build-box "bash -lc 'cargo test | tail'""#).remote);
+}
+
+#[test]
+fn inline_scripts_need_a_command_operand_and_a_real_runner() {
+    for cmd in [
+        "echo bash -c 'make | head'",
+        "bash --norc 'make | head'",
+        "bash script.sh -c 'make | head'",
+        "bash -nc 'make | head'",
+        "bash -o noexec -c 'make | head'",
+        "bash --help -c 'make | head'",
+        "bash --version -c 'make | head'",
+        "bash -c 'echo done' 'make | head'",
+        "bash -c 'echo cargo test | tail'",
+        "bash -c --",
+        "bash --rcfile",
+        "bash -c -o",
+        r#"bash -c "sh -c 'bash -c make'" | head"#,
+    ] {
+        assert_eq!(pipe_check(cmd), PipeCheck::default(), "{cmd}");
+    }
+    assert!(!masks_exit("bash -n -c 'make || true'"));
+}
+
+#[test]
 fn pipe_checks_guard_only_when_pipefail_is_on_or_the_status_is_read() {
     for guarded in [
         "set -o pipefail; cargo test | tail -5",
@@ -715,6 +775,29 @@ fn pipe_checks_over_ssh() {
     assert!(both_f.filtered && !both_f.remote);
     assert!(pipe_check("cargo build | grep x && cargo test | grep y").filtered);
     assert!(!pipe_check("ssh build-box ls").runner);
+}
+
+#[test]
+fn mixed_ssh_calls_preserve_known_local_failures() {
+    for cmd in [
+        "ssh build-box 'make | tail'; cargo test | head",
+        "cargo test | head; ssh build-box 'make | tail'",
+        "bash -c 'make | head' && ssh build-box 'make | tail'",
+        r#"bash -c "ssh build-box 'make | tail'" | head"#,
+    ] {
+        let c = pipe_check(cmd);
+        assert!(c.runner && c.piped && !c.remote && !c.guarded, "{cmd}");
+    }
+    let guarded = pipe_check(r#"set -o pipefail; bash -c "ssh build-box 'make | tail'" | head"#);
+    assert!(guarded.piped && guarded.guarded && !guarded.remote);
+    for cmd in [
+        "ssh build-box 'make | head'; bash -o pipefail -c 'make | tail'",
+        "bash -o pipefail -c 'make | head' && ssh build-box 'make | tail'",
+        "ssh build-box 'make | head'; cargo test",
+    ] {
+        let c = pipe_check(cmd);
+        assert!(c.runner && c.piped && c.remote && !c.guarded, "{cmd}");
+    }
 }
 
 #[test]

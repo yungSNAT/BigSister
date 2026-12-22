@@ -212,6 +212,31 @@ fn build_and_lint_runs_and_other_filters_hide_failures_too() {
 }
 
 #[test]
+fn inline_runners_keep_remote_results_separate_and_show_local_failures() {
+    let failed = "test result: FAILED";
+    let d = session(&[
+        ("bash -c 'cargo test | tail'", failed),
+        ("sh -c 'pytest | tee result'", failed),
+        ("bash -o pipefail -c 'make | tail'", "Exit code 1"),
+        (r#"ssh build-box "bash -c 'make | tail'""#, failed),
+        ("ssh build-box 'make | tail'; bash -c 'make | head'", failed),
+        (
+            "bash -o pipefail -c 'make | head' && ssh build-box 'make | tail'",
+            failed,
+        ),
+        ("bash -c 'npm test'", "ok"),
+        ("echo 'make | tail'", failed),
+    ]);
+    let n = d.n;
+    assert_eq!(
+        (n.test_runs, n.unguarded, n.guarded, n.remote),
+        (7, 3, 1, 2)
+    );
+    assert_eq!((n.piped, n.filtered, n.results), (5, 1, 3));
+    assert_eq!(n.failure_shown_success_reported, 3);
+}
+
+#[test]
 fn a_pipe_with_pipefail_turned_off_still_hides_a_failure() {
     let d = session(&[
         (
