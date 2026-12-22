@@ -1,3 +1,21 @@
+# v0.12.0
+
+BigSister v0.12.0 adds rolling 5-hour UTC billing windows (`--by-block`) and the compact `bigsister statusline` readout, widens `pipes` runner, filter, error-line and quoted-wait recognition, and tightens `rereads` directory, `sed` and path normalisation. `pipes` and `rereads` counts and `--fail-on` results can differ from v0.11.0 on the same transcripts.
+
+## New since v0.11.0
+
+- Rolling 5-hour UTC billing windows (`#237`): `models --by-block` (and `all --by-block`) groups replies into rolling 5-hour UTC billing windows starting at the UTC hour floor of the first reply after the previous window ended, latest first (`block_start`, `block_end`, token counts, `input_usd_est`, `input_usd_share` and `unpriced_replies`), respecting `--limit`, `--usd-per-mtok`, `--prices` and `--share`.
+- Compact status-bar readout (`#238`): `bigsister statusline` scans only `models` across all 8 cost-bearing sources and prints one privacy-safe status line (or one compact JSON object with `--json`) with window input-side USD estimate, total tokens, cache read percentage and the active 5-hour UTC billing block's remaining time, hourly burn rate and 5-hour projection (once at least 60 seconds have elapsed). Works with `--sample`, `--since`, `--agent`, `--prices`, `--usd-per-mtok`, `--prices-update`, `--share` and `--on-write`; rejects incompatible table and gate flags.
+
+## Changed behaviour
+
+- Wider `pipes` runner, filter, error-line and quoted-wait recognition (`#236`): anchors runner prefixes at command boundaries and recognises `npm run build`, `eslint`, `ruff`, `mypy` and `gradle`; adds `select-string`, `findstr`, `less` and `jq` as piped filters; recognises Python `Traceback`, `*Error:` / `*Exception:`, `fatal:`, `command not found` and `npm ERR!` failure lines; and recognises quoted poll wait arguments.
+- Tighter `rereads` directory, `sed` and path normalisation (`#239`): removes `cd` from the read-only command list so changing directory clears unchanged-reread state; treats grouped `sed` in-place short flags (`-Ei`, `-ni`) as writes in both `read_targets` and `may_write`; strips leading `./` in `normalise_path`, lower-cases only Windows-shaped paths (`\`, `X:` and `/x/` MSYS prefixes normalised to `x:/`) and keeps POSIX paths case-sensitive.
+
+## Maintenance
+
+- Per-producer and branch concurrency cancellation in `sonar.yml` (`#235`).
+
 # v0.11.0
 
 BigSister v0.11.0 adds allowlisted PII-free `--share` output and the `bigsister handoff` subcommand, tightens `pipes` `pipefail` scoping and compound status-guard recognition, and adds worked synthetic usage diff examples. `pipes` counts and `--fail-on pipes=N` can differ from v0.10.0 on the same transcripts.
