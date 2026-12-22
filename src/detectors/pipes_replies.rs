@@ -40,7 +40,8 @@ static SUCCESS: LazyLock<Regex> = LazyLock::new(|| {
     .expect("valid regex")
 });
 static CLAUSE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"[.;,!\n]|\b(?:and|but|yet|whereas|whilst|while|however)\b").expect("valid regex")
+    Regex::new(r"\.(?:\s|$)|[;,!\n]|\s+(?:and|but|yet|whereas|whilst|while|however)\s+")
+        .expect("valid regex")
 });
 // Keep "E0308 and TS2322" in the same clause when matching diagnostics.
 static CODE_LIST: LazyLock<Regex> = LazyLock::new(|| {
@@ -148,7 +149,14 @@ impl Pipes {
         }
         let lower = text.to_ascii_lowercase();
         let report = NOT_A_REPORT.replace_all(&lower, "");
-        let outcomes = CODE_LIST.replace_all(&report, " $1");
+        let outcomes = CODE_LIST.replace_all(&report, |c: &regex::Captures<'_>| {
+            // A numbered target like "api2" can begin a separate outcome.
+            if self.failed.values().any(|f| f.diagnostics.contains(&c[1])) {
+                format!(" {}", &c[1])
+            } else {
+                c[0].to_owned()
+            }
+        });
         // Resolve every reference against the same snapshot, even in repeated sentences.
         let mut mentioned = HashSet::new();
         let mut success = false;

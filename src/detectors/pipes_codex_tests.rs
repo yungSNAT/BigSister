@@ -135,6 +135,29 @@ fn replies_account_for_the_failure_they_describe() {
 }
 
 #[test]
+fn dotted_and_numbered_targets_remain_distinct() {
+    let dotted = [
+        ("make test", TS_ERROR),
+        ("make app.test", TS_ERROR),
+        ("say", "make app.test failed."),
+        ("make app.test", "ok"),
+    ];
+    assert_eq!(both(&dotted), (json!(1), json!(1)));
+    let numbered = [
+        ("make build", TS_ERROR),
+        ("make api2", TS_ERROR),
+        ("say", "Build timed out and api2 was denied."),
+    ];
+    assert_eq!(both(&numbered), (json!(0), json!(0)));
+    let mixed = [
+        ("make build", "Exit code 1\nerror[E0308]: mismatched types"),
+        ("make api2", TS_ERROR),
+        ("say", "Build failed with E0308 and api2 was denied."),
+    ];
+    assert_eq!(both(&mixed), (json!(0), json!(0)));
+}
+
+#[test]
 fn generic_reports_cannot_clear_several_failures() {
     let build = ("make build", TS_ERROR);
     let deploy = ("make deploy", TS_ERROR);
