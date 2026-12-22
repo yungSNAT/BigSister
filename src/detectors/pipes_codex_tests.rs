@@ -111,6 +111,11 @@ fn a_failed_pipe_counts_once_and_a_failed_chain_is_not_a_search() {
 fn replies_account_for_the_failure_they_describe() {
     let build = ("make build", TS_ERROR);
     let deploy = ("make deploy", TS_ERROR);
+    let repeated = ("say", "make build failed with TS2322.");
+    assert_eq!(
+        both(&[build, deploy, repeated, repeated]),
+        (json!(1), json!(1))
+    );
     let contrast = [
         build,
         deploy,
@@ -242,6 +247,7 @@ fn shared_targets_and_diagnostic_codes_need_a_unique_match() {
         ("The build failed with E0308 and TS2322.", 2),
         ("The test failed with E0101 and E0308 and TS2322.", 2),
         ("The test failed with E0101, E0308, TS2322.", 2),
+        ("The test failed with E0308, E0999, TS2322.", 2),
         ("The build failed with E0999.", 2),
     ] {
         let cases = [first, other, ("say", reply)];

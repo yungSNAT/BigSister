@@ -150,11 +150,14 @@ impl Pipes {
         let lower = text.to_ascii_lowercase();
         let report = NOT_A_REPORT.replace_all(&lower, "");
         let outcomes = CODE_LIST.replace_all(&report, |c: &regex::Captures<'_>| {
-            // A numbered target like "api2" can begin a separate outcome.
-            if self.failed.values().any(|f| f.diagnostics.contains(&c[1])) {
-                format!(" {}", &c[1])
-            } else {
+            // Keep a numbered target with its own predicate separate. Unknown
+            // diagnostics within a list must not split the known codes apart.
+            let start = c.get(0).expect("whole match").end();
+            let rest = CLAUSE.split(&report[start..]).next().unwrap_or_default();
+            if FAILURE.is_match(rest) {
                 c[0].to_owned()
+            } else {
+                format!(" {}", &c[1])
             }
         });
         // Resolve every reference against the same snapshot, even in repeated sentences.
@@ -209,6 +212,11 @@ impl Pipes {
             .failed
             .keys()
             .filter(|cmd| cmd.eq_ignore_ascii_case(&key));
+        // A complete command names its own run even if that run was already
+        // acknowledged. Never reassign it to another command sharing its code.
+        if subject.contains(char::is_whitespace) {
+            return unique(commands);
+        }
         let codes = self.failed.iter().filter_map(|(cmd, f)| {
             clause
                 .split(|c: char| !c.is_alphanumeric())
