@@ -167,12 +167,60 @@ fn call_first_string_arg(input: &str, after_ident: usize) -> Option<(usize, Opti
     Some((end, val))
 }
 
-fn scan_edit_ident(
-    input: &str,
-    start: usize,
-    patches: &mut Vec<String>,
-    writes: &mut Vec<String>,
-) -> usize {
+#[derive(Default)]
+pub(crate) struct CellEdits {
+    pub patches: Vec<String>,
+    pub writes: Vec<String>,
+    pub uncertain: bool,
+}
+
+static TOOL_CALL: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^tools\s*\.\s*([\w$]+)\s*\(").expect("valid regex"));
+
+/// Accept a single literal cmd in a flat options object. A spread, computed
+/// key or compound expression could replace it with another command.
+fn literal_command(args: &str) -> bool {
+    let Some(mut fields) = args.trim_start().strip_prefix('{') else {
+        return false;
+    };
+    let mut found = false;
+    while !fields.trim_start().starts_with('}') {
+        let Some((key, value)) = fields.split_once(':') else {
+            return false;
+        };
+        let key = key.trim().trim_matches(['"', '\'']);
+        if !key.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') {
+            return false;
+        }
+        let value = value.trim_start();
+        let end = if value.starts_with(['"', '\'', '`']) {
+            let Some(end) = scan_js_string(value.as_bytes(), 0) else {
+                return false;
+            };
+            if key == "cmd" {
+                if found || !is_whole_lit(value, 0, end) {
+                    return false;
+                }
+                found = true;
+            }
+            end
+        } else {
+            if key == "cmd" {
+                return false;
+            }
+            value.find([',', '}']).unwrap_or(value.len())
+        };
+        fields = value[end..].trim_start();
+        if let Some(rest) = fields.strip_prefix(',') {
+            fields = rest;
+        } else {
+            break;
+        }
+    }
+    found && fields.trim_start().starts_with('}')
+}
+
+fn scan_edit_ident(input: &str, start: usize, edits: &mut CellEdits, reads: &[&str]) -> usize {
     let bytes = input.as_bytes();
     let mut i = start;
     while i < bytes.len()
@@ -181,15 +229,33 @@ fn scan_edit_ident(
         i += 1;
     }
     let name = &input[start..i];
-    if matches!(name, "apply_patch" | "writeFile" | "writeFileSync")
-        && let Some((next, val)) = call_first_string_arg(input, i)
+    if name == "tools"
+        && let Some(call) = TOOL_CALL.captures(&input[start..])
     {
+        let tool = &call[1];
+        edits.uncertain |= match tool {
+            "apply_patch" => false, // Scanned as the next identifier.
+            "exec_command" => !literal_command(&input[start..][call[0].len()..]),
+            _ => !reads.iter().any(|t| t.eq_ignore_ascii_case(tool)),
+        };
+    }
+    if matches!(name, "apply_patch" | "writeFile" | "writeFileSync")
+        && input[i..].trim_start().starts_with('(')
+    {
+        let Some((next, val)) = call_first_string_arg(input, i) else {
+            edits.uncertain = true;
+            return i;
+        };
         if let Some(val) = val {
             if name == "apply_patch" {
-                patches.push(val);
+                edits.patches.push(val);
             } else if is_literal_path(&val) {
-                writes.push(val);
+                edits.writes.push(val);
+            } else {
+                edits.uncertain = true;
             }
+        } else {
+            edits.uncertain = true;
         }
         return next;
     }
@@ -204,8 +270,13 @@ fn scan_edit_ident(
 /// matching the rest of this non-AST Codex cell scanner.
 #[must_use]
 pub fn codex_edit_targets(input: &str) -> (Vec<String>, Vec<String>) {
+    let edits = codex_cell_edits(input, &[]);
+    (edits.patches, edits.writes)
+}
+
+pub(crate) fn codex_cell_edits(input: &str, reads: &[&str]) -> CellEdits {
     let bytes = input.as_bytes();
-    let (mut patches, mut writes) = (Vec::new(), Vec::new());
+    let mut edits = CellEdits::default();
     let mut template_braces = Vec::new();
     let mut i = 0;
     while i < bytes.len() {
@@ -241,12 +312,12 @@ pub fn codex_edit_targets(input: &str) -> (Vec<String>, Vec<String>) {
                 None => i += 1,
             },
             b if b.is_ascii_alphabetic() || b == b'_' || b == b'$' => {
-                i = scan_edit_ident(input, i, &mut patches, &mut writes);
+                i = scan_edit_ident(input, i, &mut edits, reads);
             }
             _ => i += 1,
         }
     }
-    (patches, writes)
+    edits
 }
 
 /// Whether the string literal `lit` in `input` is a whole value rather than part of

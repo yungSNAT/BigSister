@@ -346,7 +346,7 @@ impl Rereads {
             let fresh = self.claude.note(id);
             let mut reread = false;
             for (path, range) in claude_reads(b) {
-                reread |= self.read(s, &path, &range, r.in_window);
+                reread |= self.read(s, &path, &range, r.in_window, true);
             }
             self.wrote(s, b, r.in_window);
             if reread
@@ -369,21 +369,25 @@ impl Rereads {
     fn codex(&mut self, s: &Session, r: &Record<'_>) {
         self.health.on_codex_record(r);
         if let Some(call) = codex_call(r) {
-            for path in compaction::codex_patch_paths(r) {
+            let (paths, uncertain) = compaction::codex_edits(r, &READ_ONLY_TOOLS);
+            if uncertain {
+                self.seen.clear();
+            }
+            for path in paths {
                 self.health.on_edit(s, &path, r.in_window);
                 self.seen.remove(&normalise_path(&path));
             }
             let mut reread = false;
             for cmd in call.commands() {
                 for path in read_targets(cmd) {
-                    reread |= self.read(s, &path, cmd, r.in_window);
+                    reread |= self.read(s, &path, cmd, r.in_window, !uncertain);
                 }
                 if may_write(cmd) {
                     self.seen.clear();
                 }
             }
             for path in &call.reads {
-                reread |= self.read(s, path, "", r.in_window);
+                reread |= self.read(s, path, "", r.in_window, !uncertain);
             }
             self.codex.call(r, &call, reread.then(Vec::new));
         } else if let Some(p) = r.value.get("payload")
@@ -448,17 +452,19 @@ impl Rereads {
 
     /// Notes one read of `range` of a file and says whether it is a re-read counted in
     /// the window.
-    fn read(&mut self, s: &Session, raw: &str, range: &str, in_window: bool) -> bool {
+    fn read(&mut self, s: &Session, raw: &str, range: &str, in_window: bool, track: bool) -> bool {
         let path = normalise_path(raw);
         if path.is_empty() {
             return false;
         }
         self.health.on_read(s, &path, in_window);
-        let unchanged = !self
-            .seen
-            .entry(path.clone())
-            .or_default()
-            .insert(range.trim().to_owned());
+        // The cell can interleave reads with writes whose targets are unknown.
+        let unchanged = track
+            && !self
+                .seen
+                .entry(path.clone())
+                .or_default()
+                .insert(range.trim().to_owned());
         let mut reread = false;
         if in_window {
             let c = self.totals.entry((s.agent, s.scope())).or_default();

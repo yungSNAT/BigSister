@@ -379,7 +379,10 @@ fn codex_cells_forget_reads_only_when_an_edit_may_touch_the_file() {
         ("tools.exec_command({workdir: 'src', cmd: 'ls'})", 1),
         (r#"tools.exec_command({"cmd": "pwd"})"#, 1),
         ("tools.exec_command({cmd: 'pwd'}); tools.other({})", 0),
-        ("tools.exec_command(opts); tools.exec_command({cmd: 'pwd'})", 0),
+        (
+            "tools.exec_command(opts); tools.exec_command({cmd: 'pwd'})",
+            0,
+        ),
     ] {
         let cat = |id| function_call(id, "cat src/names.rs");
         let mut d = Rereads::default();

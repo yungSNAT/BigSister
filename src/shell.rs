@@ -2,6 +2,7 @@
 //! test pipes and hook labels.
 
 mod codex;
+pub(crate) use codex::codex_cell_edits;
 mod pipes;
 #[cfg(test)]
 mod tests;
