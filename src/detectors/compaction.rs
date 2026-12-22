@@ -279,18 +279,13 @@ pub(super) fn claude_edit_paths(b: &Value) -> Vec<String> {
 
 /// File paths patched or written by a Codex `apply_patch` function call or `exec` cell.
 pub(super) fn codex_patch_paths(r: &Record<'_>) -> Vec<String> {
-    codex_edits(r, &[]).0
-}
-
-/// Known edit paths and whether the call could also have changed other files.
-pub(super) fn codex_edits(r: &Record<'_>, reads: &[&str]) -> (Vec<String>, bool) {
     let Some(p) = r.value.get("payload") else {
-        return (Vec::new(), false);
+        return Vec::new();
     };
     match p.get("type").and_then(Value::as_str) {
         Some("function_call") if name_of(p) == "apply_patch" => {
             let Some(raw) = p.get("arguments").and_then(Value::as_str) else {
-                return (Vec::new(), true);
+                return Vec::new();
             };
             let text = serde_json::from_str::<Value>(raw)
                 .ok()
@@ -301,24 +296,33 @@ pub(super) fn codex_edits(r: &Record<'_>, reads: &[&str]) -> (Vec<String>, bool)
                         .map(str::to_owned)
                 })
                 .unwrap_or_else(|| raw.to_owned());
-            let paths = patch_headers(&text);
-            let unknown = paths.is_empty();
-            (paths, unknown)
+            patch_headers(&text)
         }
         Some("custom_tool_call") if name_of(p) == "exec" => {
             let Some(input) = p.get("input").and_then(Value::as_str) else {
-                return (Vec::new(), true);
+                return Vec::new();
             };
-            let mut edits = crate::shell::codex_cell_edits(input, reads);
-            for text in edits.patches {
-                let paths = patch_headers(&text);
-                edits.uncertain |= paths.is_empty();
-                edits.writes.extend(paths);
-            }
-            (edits.writes, edits.uncertain)
+            cell_edits(input, &[])
+                .0
+                .into_iter()
+                .map(|(_, path)| path)
+                .collect()
         }
-        _ => (Vec::new(), false),
+        _ => Vec::new(),
     }
+}
+
+/// Keep the position of each patch for readers that track intervening edits.
+pub(super) fn cell_edits(input: &str, reads: &[&str]) -> (Vec<(usize, String)>, bool) {
+    let mut edits = crate::shell::codex_cell_edits(input, reads);
+    for (at, text) in edits.patches {
+        let paths = patch_headers(&text);
+        edits.uncertain |= paths.is_empty();
+        edits
+            .writes
+            .extend(paths.into_iter().map(|path| (at, path)));
+    }
+    (edits.writes, edits.uncertain)
 }
 
 fn patch_headers(text: &str) -> Vec<String> {

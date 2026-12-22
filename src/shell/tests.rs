@@ -793,6 +793,9 @@ const s = readFile('C:\\hub\\b.md'); await tools.apply_patch(p);"#;
         codex_steps(r#"tools.exec_command({"cmd": `git status`})"#),
         vec![Step::Command("git status".to_owned())]
     );
+    let append = "fs.appendFile('a.rs', x); fs.appendFileSync('b.rs', y);";
+    assert_eq!(codex_steps(append), vec![Step::Edit, Step::Edit]);
+    assert_eq!(codex_edit_targets(append).1, ["a.rs", "b.rs"]);
 }
 
 #[test]

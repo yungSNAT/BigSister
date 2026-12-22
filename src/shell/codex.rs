@@ -35,7 +35,13 @@ pub enum Step {
     Edit,
 }
 
-const EDIT_CALLS: [&str; 3] = ["apply_patch(", "writeFile(", "writeFileSync("];
+const EDIT_CALLS: [&str; 5] = [
+    "apply_patch(",
+    "writeFile(",
+    "writeFileSync(",
+    "appendFile(",
+    "appendFileSync(",
+];
 
 /// `input` with each patch body after its opening quote blanked to spaces of the
 /// same length, so offsets still give source order. A quote after `//` on its line
@@ -65,11 +71,8 @@ fn without_patch_bodies(input: &str) -> Cow<'_, str> {
 pub fn codex_steps(input: &str) -> Vec<Step> {
     let input = without_patch_bodies(input);
     let input = input.as_ref();
-    let mut steps: Vec<(usize, Step)> = CMD_LITERAL
-        .captures_iter(input)
-        .filter_map(|c| c.get(1))
-        .filter(|m| whole_literal(input, m))
-        .map(|m| (m.start(), Step::Command(js_unescape(m.as_str()))))
+    let mut steps: Vec<_> = js_call_literals(input, &CMD_LITERAL)
+        .map(|(pos, cmd)| (pos, Step::Command(cmd)))
         .collect();
     for call in EDIT_CALLS {
         steps.extend(input.match_indices(call).map(|(i, _)| (i, Step::Edit)));
@@ -78,20 +81,51 @@ pub fn codex_steps(input: &str) -> Vec<Step> {
     steps.into_iter().map(|(_, s)| s).collect()
 }
 
-fn js_call_literals<'a>(input: &'a str, re: &'a Regex) -> impl Iterator<Item = String> + 'a {
+fn js_call_literals<'a>(
+    input: &'a str,
+    re: &'a Regex,
+) -> impl Iterator<Item = (usize, String)> + 'a {
     re.captures_iter(input)
         .filter_map(|c| c.get(1))
         .filter(|m| whole_literal(input, m))
-        .map(|m| js_unescape(m.as_str()))
+        .map(|m| (m.start(), js_unescape(m.as_str())))
+}
+
+fn read_paths(input: &str) -> impl Iterator<Item = (usize, String)> {
+    js_call_literals(input, &READ_CALL).filter(|(_, p)| is_literal_path(p))
 }
 
 /// Paths a Codex `exec` cell reads with `readFile` or `readFileSync`.
 #[must_use]
 pub fn codex_read_calls(input: &str) -> Vec<String> {
-    let input = without_patch_bodies(input);
-    js_call_literals(&input, &READ_CALL)
-        .filter(|p| is_literal_path(p))
+    read_paths(&without_patch_bodies(input))
+        .map(|(_, p)| p)
         .collect()
+}
+
+pub(crate) enum FileAccess {
+    Command(String),
+    Read(String),
+    Write(String),
+}
+
+/// Merge shell commands and direct reads with the edits found in executable JS.
+/// Masking patch bodies preserves byte offsets, including after non-ASCII text.
+pub(crate) fn file_accesses(
+    input: &str,
+    writes: Vec<(usize, String)>,
+) -> impl Iterator<Item = FileAccess> {
+    let input = without_patch_bodies(input);
+    let mut actions: Vec<_> = writes
+        .into_iter()
+        .map(|(at, path)| (at, FileAccess::Write(path)))
+        .collect();
+    actions.extend(
+        js_call_literals(&input, &CMD_LITERAL).map(|(at, cmd)| (at, FileAccess::Command(cmd))),
+    );
+    actions.extend(read_paths(&input).map(|(at, path)| (at, FileAccess::Read(path))));
+    actions.sort_unstable_by_key(|(at, _)| *at);
+    actions.into_iter().map(|(_, action)| action)
 }
 
 /// Returns the index straight after the closing quote of a JS string literal starting at
@@ -156,8 +190,8 @@ fn call_first_string_arg(input: &str, args: &str) -> Option<(usize, Option<Strin
 
 #[derive(Default)]
 pub(crate) struct CellEdits {
-    pub patches: Vec<String>,
-    pub writes: Vec<String>,
+    pub patches: Vec<(usize, String)>,
+    pub writes: Vec<(usize, String)>,
     pub uncertain: bool,
 }
 
@@ -195,7 +229,13 @@ fn tool_use(rest: &str) -> Option<&str> {
         js_rest(rest.strip_prefix('.')?)
     };
     let (name, tail) = key.split_at(JS_NAME.find(key)?.end());
-    call_args(tail).map(|_| name)
+    // A direct reference to a known writer can escape to another cell or
+    // be invoked via an alias. Only direct calls have inspectable arguments.
+    if call_args(tail).is_some() {
+        Some(name)
+    } else {
+        (name == "exec_command" || is_writer(name)).then_some("")
+    }
 }
 
 fn call_args(rest: &str) -> Option<&str> {
@@ -302,7 +342,10 @@ fn literal_command(args: &str) -> bool {
 }
 
 fn is_writer(name: &str) -> bool {
-    matches!(name, "apply_patch" | "writeFile" | "writeFileSync")
+    matches!(
+        name,
+        "apply_patch" | "writeFile" | "writeFileSync" | "appendFile" | "appendFileSync"
+    )
 }
 
 fn scan_edit_ident(input: &str, start: usize, edits: &mut CellEdits, reads: &[&str]) -> usize {
@@ -331,8 +374,8 @@ fn scan_edit_ident(input: &str, start: usize, edits: &mut CellEdits, reads: &[&s
             return i;
         };
         match val {
-            Some(patch) if name == "apply_patch" => edits.patches.push(patch),
-            Some(path) if is_literal_path(&path) => edits.writes.push(path),
+            Some(patch) if name == "apply_patch" => edits.patches.push((start, patch)),
+            Some(path) if is_literal_path(&path) => edits.writes.push((start, path)),
             _ => edits.uncertain = true,
         }
         return next;
@@ -353,8 +396,8 @@ fn after_dot(text: &str) -> &str {
     }
 }
 
-/// Patch texts from `apply_patch(...)` and literal paths from `writeFile(...)` /
-/// `writeFileSync(...)` in a Codex `exec` cell, skipping JS comments and non-interpolated
+/// Patch texts from `apply_patch(...)` and literal write and append targets in a
+/// Codex `exec` cell, skipping JS comments and non-interpolated
 /// string/template text whilst scanning executable `${...}` template expressions.
 ///
 /// shortcut: JavaScript regex literals (such as `/}/` inside `${...}`) are not lexed,
@@ -362,7 +405,10 @@ fn after_dot(text: &str) -> &str {
 #[must_use]
 pub fn codex_edit_targets(input: &str) -> (Vec<String>, Vec<String>) {
     let edits = codex_cell_edits(input, &[]);
-    (edits.patches, edits.writes)
+    (
+        edits.patches.into_iter().map(|(_, patch)| patch).collect(),
+        edits.writes.into_iter().map(|(_, path)| path).collect(),
+    )
 }
 
 pub(crate) fn codex_cell_edits(input: &str, reads: &[&str]) -> CellEdits {

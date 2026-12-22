@@ -5,16 +5,17 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde_json::{Value, json};
 
+use super::codex::codex_call_with;
 use super::compaction::{self, Health};
 use super::tools::printed;
 use super::{
-    ClaudeCalls, CodexCalls, EST_NOTE, codex_call, codex_call_line, codex_output, est_tokens,
-    input_str, name_of, result_chars, tool_results, tool_uses,
+    ClaudeCalls, CodexCalls, EST_NOTE, codex_call_line, codex_output, est_tokens, input_str,
+    name_of, result_chars, tool_results, tool_uses,
 };
 use crate::prices::{self, Priced};
 use crate::report::{Opts, Section, Table, display_path, median, ratio};
 use crate::scan::{Agent, Detector, Record, Session};
-use crate::shell::{may_write, normalise_path, read_targets};
+use crate::shell::{FileAccess, Step, file_accesses, may_write, normalise_path, read_targets};
 
 const COLUMNS: [&str; 13] = [
     "agent",
@@ -325,8 +326,7 @@ impl Rereads {
     /// changed.
     fn wrote(&mut self, s: &Session, b: &Value, in_window: bool) {
         for path in compaction::claude_edit_paths(b) {
-            self.health.on_edit(s, &path, in_window);
-            self.seen.remove(&normalise_path(&path));
+            self.edit(s, &path, in_window);
         }
         let name = name_of(b);
         let clears = match name {
@@ -365,29 +365,62 @@ impl Rereads {
         }
     }
 
+    fn edit(&mut self, s: &Session, path: &str, in_window: bool) {
+        self.health.on_edit(s, path, in_window);
+        self.seen.remove(&normalise_path(path));
+    }
+
+    fn command(&mut self, s: &Session, cmd: &str, in_window: bool, track: bool) -> bool {
+        let mut reread = false;
+        for path in read_targets(cmd) {
+            reread |= self.read(s, &path, cmd, in_window, track);
+        }
+        if may_write(cmd) {
+            self.seen.clear();
+        }
+        reread
+    }
+
+    /// A function call holds either a single command or a patch.
+    fn codex_function(&mut self, s: &Session, r: &Record<'_>, cmd: Option<&str>) -> bool {
+        if let Some(cmd) = cmd {
+            return self.command(s, cmd, r.in_window, true);
+        }
+        let paths = compaction::codex_patch_paths(r);
+        if paths.is_empty() {
+            self.seen.clear();
+        }
+        for path in paths {
+            self.edit(s, &path, r.in_window);
+        }
+        false
+    }
+
     /// Reads a Codex call's reads, or the output of a call that re-read.
     fn codex(&mut self, s: &Session, r: &Record<'_>) {
         self.health.on_codex_record(r);
-        if let Some(call) = codex_call(r) {
-            let (paths, uncertain) = compaction::codex_edits(r, &READ_ONLY_TOOLS);
+        let mut reread = false;
+        let call = codex_call_with(r, |input, call| {
+            let (writes, uncertain) = compaction::cell_edits(input, &READ_ONLY_TOOLS);
             if uncertain {
                 self.seen.clear();
             }
-            for path in paths {
-                self.health.on_edit(s, &path, r.in_window);
-                self.seen.remove(&normalise_path(&path));
-            }
-            let mut reread = false;
-            for cmd in call.commands() {
-                for path in read_targets(cmd) {
-                    reread |= self.read(s, &path, cmd, r.in_window, !uncertain);
+            for action in file_accesses(input, writes) {
+                match action {
+                    FileAccess::Write(path) => self.edit(s, &path, r.in_window),
+                    FileAccess::Read(path) => {
+                        reread |= self.read(s, &path, "", r.in_window, !uncertain);
+                    }
+                    FileAccess::Command(cmd) => {
+                        reread |= self.command(s, &cmd, r.in_window, !uncertain);
+                        call.steps.push(Step::Command(cmd));
+                    }
                 }
-                if may_write(cmd) {
-                    self.seen.clear();
-                }
             }
-            for path in &call.reads {
-                reread |= self.read(s, path, "", r.in_window, !uncertain);
+        });
+        if let Some(call) = call {
+            if !call.exec {
+                reread = self.codex_function(s, r, call.commands().next());
             }
             self.codex.call(r, &call, reread.then(Vec::new));
         } else if let Some(p) = r.value.get("payload")
