@@ -164,11 +164,13 @@ pub(crate) struct CellEdits {
 /// Skip trivia between a direct tool name, its selector and the call.
 fn js_rest(mut text: &str) -> &str {
     loop {
-        text = text.trim_start();
+        text = text.trim_start_matches(|c: char| c.is_whitespace() || c == '\u{feff}');
         if let Some(comment) = text.strip_prefix("/*") {
             text = comment.split_once("*/").map_or("", |(_, tail)| tail);
         } else if let Some(comment) = text.strip_prefix("//") {
-            text = comment.split_once('\n').map_or("", |(_, tail)| tail);
+            text = comment
+                .split_once(['\r', '\n', '\u{2028}', '\u{2029}'])
+                .map_or("", |(_, tail)| tail);
         } else {
             return text;
         }
@@ -176,28 +178,93 @@ fn js_rest(mut text: &str) -> &str {
 }
 
 fn tool_use(rest: &str) -> Option<&str> {
-    let rest = js_rest(rest.strip_prefix("?.").unwrap_or(rest));
+    let optional = rest.strip_prefix("?.");
+    let rest = js_rest(optional.unwrap_or(rest));
     // A computed selector can also hand the tool off for a later call.
     if rest.starts_with('[') {
         return Some("");
     }
-    let key = js_rest(rest.strip_prefix('.').unwrap_or(rest));
+    let key = if optional.is_some() {
+        rest
+    } else {
+        js_rest(rest.strip_prefix('.')?)
+    };
     let (name, tail) =
         key.split_at(key.find(|c: char| !c.is_alphanumeric() && c != '_' && c != '$')?);
-    js_rest(tail).starts_with('(').then_some(name)
+    call_args(tail).map(|_| name)
+}
+
+fn call_args(rest: &str) -> Option<&str> {
+    let rest = js_rest(rest);
+    js_rest(rest.strip_prefix("?.").unwrap_or(rest)).strip_prefix('(')
 }
 
 fn option_key(field: &str) -> Option<(&str, &str)> {
-    let end = field.find(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '_' | '"' | '\''))?;
-    let (key, rest) = field.split_at(end);
-    let key = key.trim_matches(['"', '\'']);
+    let (key, rest) = if field.starts_with(['"', '\'']) {
+        let end = scan_js_string(field.as_bytes(), 0)?;
+        let key = &field[1..end - 1];
+        // Decoding an escaped key could turn it into another cmd.
+        if key.contains('\\') {
+            return None;
+        }
+        (key, &field[end..])
+    } else {
+        let end = field.find(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '_' | '$'))?;
+        field.split_at(end)
+    };
     // CMD_LITERAL only recognises whitespace between cmd and its colon.
     let tail = if key == "cmd" {
         rest.trim_start()
     } else {
         js_rest(rest)
     };
-    tail.starts_with([':', ',', '}']).then_some((key, tail))
+    Some((key, tail))
+}
+
+/// Skip a flat value or a shorthand property. CMD_LITERAL only recognises
+/// whitespace before a command string, so a comment there makes it opaque.
+fn after_option(rest: &str, cmd: bool) -> Option<&str> {
+    let Some(value) = rest.strip_prefix(':') else {
+        return (!cmd).then_some(rest);
+    };
+    if cmd {
+        let value = value.trim_start();
+        if !value.starts_with(['"', '\'', '`']) {
+            return None;
+        }
+        let end = scan_js_string(value.as_bytes(), 0)?;
+        return is_whole_lit(value, 0, end).then(|| js_rest(&value[end..]));
+    }
+    let mut tail = js_rest(value);
+    if tail.starts_with([',', '}']) {
+        return None;
+    }
+    // Skip quoted operands, grouped expressions and comments. A comma only
+    // separates options outside parentheses. Nested objects stay opaque.
+    let mut depth = 0_usize;
+    loop {
+        let at = tail.find([',', '}', '/', '{', '[', '(', ')', '"', '\'', '`'])?;
+        let rest = &tail[at..];
+        tail = match rest.as_bytes()[0] {
+            b',' | b'}' if depth == 0 => return Some(rest),
+            b'(' => {
+                depth += 1;
+                &rest[1..]
+            }
+            b')' => {
+                depth = depth.checked_sub(1)?;
+                &rest[1..]
+            }
+            b'"' | b'\'' | b'`' => &rest[scan_js_string(rest.as_bytes(), 0)?..],
+            b'/' if matches!(rest.as_bytes().get(1), Some(b'/' | b'*')) => js_rest(rest),
+            b'/' | b',' => &rest[1..],
+            _ => return None,
+        };
+        debug_assert!(
+            tail.len() < rest.len(),
+            "a scalar token must advance the scanner"
+        );
+    }
 }
 
 /// Accept a single literal cmd in a flat options object. A spread, computed
@@ -211,41 +278,24 @@ fn literal_command(args: &str) -> bool {
         let Some((key, rest)) = option_key(js_rest(fields)) else {
             return false;
         };
-        let Some(value) = rest.strip_prefix(':') else {
-            if key == "cmd" {
-                return false;
-            }
-            fields = rest.strip_prefix(',').unwrap_or(rest);
-            continue;
+        let cmd = key == "cmd";
+        if cmd && found {
+            return false;
+        }
+        let Some(tail) = after_option(rest, cmd) else {
+            return false;
         };
-        let value = value.trim_start();
-        let end = if value.starts_with(['"', '\'', '`']) {
-            let Some(end) = scan_js_string(value.as_bytes(), 0) else {
-                return false;
-            };
-            if key == "cmd" {
-                if found || !is_whole_lit(value, 0, end) {
-                    return false;
-                }
-                found = true;
-            }
-            end
-        } else {
-            let Some(end) = value.find([',', '}']) else {
-                return false;
-            };
-            if key == "cmd" || value[..end].contains(['{', '[', '(', '"', '\'', '`']) {
-                return false;
-            }
-            end
-        };
-        fields = js_rest(&value[end..]);
+        found |= cmd;
+        fields = tail;
         let Some(rest) = fields.strip_prefix(',') else {
             break;
         };
         fields = rest;
     }
-    found && js_rest(fields).starts_with('}')
+    found
+        && js_rest(fields)
+            .strip_prefix('}')
+            .is_some_and(|tail| js_rest(tail).starts_with([',', ')']))
 }
 
 fn scan_edit_ident(input: &str, start: usize, edits: &mut CellEdits, reads: &[&str]) -> usize {
@@ -264,7 +314,7 @@ fn scan_edit_ident(input: &str, start: usize, edits: &mut CellEdits, reads: &[&s
     {
         edits.uncertain |= !reads.iter().any(|t| t.eq_ignore_ascii_case(tool));
     }
-    let Some(args) = rest.strip_prefix('(') else {
+    let Some(args) = call_args(rest) else {
         return i;
     };
     if name == "exec_command" {
@@ -302,17 +352,10 @@ pub(crate) fn codex_cell_edits(input: &str, reads: &[&str]) -> CellEdits {
     let mut template_braces = Vec::new();
     let mut i = 0;
     while i < bytes.len() {
+        let start = i;
         match bytes[i] {
-            b'/' if bytes.get(i + 1) == Some(&b'/') => {
-                i = bytes[i + 2..]
-                    .iter()
-                    .position(|&b| b == b'\n')
-                    .map_or(bytes.len(), |p| i + 2 + p + 1);
-            }
-            b'/' if bytes.get(i + 1) == Some(&b'*') => {
-                i = input[i + 2..]
-                    .find("*/")
-                    .map_or(bytes.len(), |p| i + 2 + p + 2);
+            b'/' if matches!(bytes.get(i + 1), Some(b'/' | b'*')) => {
+                i = bytes.len() - js_rest(&input[i..]).len();
             }
             b'"' | b'\'' => i = scan_js_string(bytes, i).unwrap_or(bytes.len()),
             b'`' => i = advance_template(bytes, i + 1, &mut template_braces),
@@ -338,6 +381,7 @@ pub(crate) fn codex_cell_edits(input: &str, reads: &[&str]) -> CellEdits {
             }
             _ => i += 1,
         }
+        debug_assert!(i > start, "each token must advance the scanner");
     }
     edits
 }

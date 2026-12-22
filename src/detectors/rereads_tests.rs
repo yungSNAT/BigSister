@@ -357,6 +357,9 @@ fn codex_cells_forget_reads_only_when_an_edit_may_touch_the_file() {
     for (cell, n) in [
         (r#"tools.exec_command({cmd: "touch " + filename})"#, 0),
         ("tools.exec_command(opts)", 0),
+        ("tools.exec_command\u{feff}(opts)", 0),
+        ("const kind = typeof tools\ntext(kind)", 1),
+        ("tools?.[name](opts)", 0),
         ("tools.exec_command({cmd})", 0),
         ("tools.exec_command({cmd: command})", 0),
         ("tools.exec_command({cmd: `touch ${filename}`})", 0),
@@ -366,6 +369,8 @@ fn codex_cells_forget_reads_only_when_an_edit_may_touch_the_file() {
         ("tools[\n name /* from args[0] */\n]({})", 0),
         ("const f = tools[name]", 0),
         ("tools?.other({})", 0),
+        ("tools.other?.({})", 0),
+        ("tools.exec_command?.(opts)", 0),
         ("tools.other /* note */ ({})", 0),
         ("tools /* x */ . /* y */ other // z\n ({})", 0),
         ("tools.exec_command /* note */ (opts)", 0),
@@ -415,6 +420,79 @@ fn assert_cell_rereads(cell: &str, n: u32) {
 }
 
 #[test]
+fn command_options_end_at_the_argument_boundary() {
+    assert_cell_rereads("tools.exec_command({cmd: 'pwd'} && opts)", 0);
+    assert_cell_rereads("exec_command({cmd: 'pwd', workdir} /* note */ || opts)", 0);
+    assert_cell_rereads("exec_command({cmd: 'pwd'} /* note */, signal)", 1);
+}
+
+#[test]
+fn only_the_command_needs_a_single_literal() {
+    assert_cell_rereads(
+        "tools.exec_command({cmd: 'pwd', yield_time_ms: (60000 / 2)})",
+        1,
+    );
+    assert_cell_rereads("exec_command({n: ((a, b) / 2), cmd: 'pwd'})", 1);
+    assert_cell_rereads("exec_command({cmd:'pwd', n: (a, b), ...opts})", 0);
+    assert_cell_rereads("exec_command({cmd:'pwd', n: (1})", 0);
+    assert_cell_rereads("exec_command({cmd:'pwd', n: 1)})", 0);
+    assert_cell_rereads("tools.exec_command({cmd: 'pwd', workdir: dir ?? '.'})", 1);
+    assert_cell_rereads("exec_command({workdir: 'src/' + dir, cmd: 'pwd'})", 1);
+    assert_cell_rereads("exec_command({cmd: 'pwd', dir: base ?? '})', ...opts})", 0);
+    assert_cell_rereads("exec_command({cmd: 'pwd', dir: 'broken})", 0);
+    assert_cell_rereads("exec_command({cmd: dir ?? 'pwd'})", 0);
+}
+
+#[test]
+fn comments_in_command_options_are_not_delimiters() {
+    assert_cell_rereads(
+        "tools.exec_command({cmd:'pwd', yield_time_ms: 1000 / 2})",
+        1,
+    );
+    assert_cell_rereads("tools.exec_command({cmd:'pwd', n: 10 /* } */})", 1);
+    assert_cell_rereads(
+        "tools.exec_command({cmd:'pwd', yield_time_ms: 60000 /* ms */ / 2})",
+        1,
+    );
+    assert_cell_rereads(
+        "tools.exec_command({cmd:'pwd', n: 12 / /* , } */ 2, ...opts})",
+        0,
+    );
+    assert_cell_rereads(
+        "tools.exec_command({cmd: 'pwd', yield_time_ms: 10 /* } */, ...opts})",
+        0,
+    );
+    assert_cell_rereads(
+        "tools.exec_command({cmd: 'pwd', workdir: /* root */ 'src'})",
+        1,
+    );
+    assert_cell_rereads("exec_command({n: 1 // },\n, cmd: 'pwd'})", 1);
+}
+
+#[test]
+fn quoted_keys_cannot_hide_command_overrides() {
+    assert_cell_rereads("tools.exec_command({cmd:'pwd', 'x})':0, ...opts})", 0);
+    assert_cell_rereads("tools.exec_command({cmd:'pwd', 'x})':0})", 1);
+    assert_cell_rereads(r"exec_command({cmd:'pwd', '\x63md': other})", 0);
+    assert_cell_rereads("exec_command({cmd:'pwd', 'broken})", 0);
+}
+
+#[test]
+fn line_comments_end_at_js_line_terminators() {
+    for sep in ["\r", "\n", "\r\n", "\u{2028}", "\u{2029}"] {
+        assert_cell_rereads(
+            &format!("tools.exec_command({{cmd:'pwd', n:1 // }}{sep}, ...opts\n}})"),
+            0,
+        );
+        assert_cell_rereads(&format!("// note{sep}tools.other({{}})"), 0);
+        assert_cell_rereads(
+            &format!("exec_command({{cmd:'pwd', n:1 // ignored{sep}}})"),
+            1,
+        );
+    }
+}
+
+#[test]
 fn only_a_single_whole_literal_resolves_a_codex_command() {
     for cmd in [
         "{cmd: 'pwd', cmd: 'ls'}",
@@ -426,7 +504,10 @@ fn only_a_single_whole_literal_resolves_a_codex_command() {
         "{cmd: 'pwd'",
         "{cmd: 'pwd",
         "{cmd: 'pwd', n: 1",
+        "{cmd: 'pwd', n: }",
         "{cmd: 'pwd', incomplete",
+        "{cmd: 'pwd', invalid + 1}",
+        "{cmd: 'pwd', cmd}",
         "{n: 1}",
         "{}",
     ] {
