@@ -56,7 +56,10 @@ fn session_as(agent: Agent, steps: &[(&str, &str)]) -> Pipes {
                     claude_tool_use(&id, "Bash", &json!({"command": cmd})),
                     json!({"type": "user", "message": {"content": [{"type": "tool_result",
                         "tool_use_id": id, "content": b,
-                        "is_error": b.starts_with("Exit code") || b.starts_with("PreToolUse:")}]}})
+                        "is_error": b.starts_with("Exit code") || b.starts_with("PreToolUse:")
+                            || b.starts_with("<tool_use_error>")
+                            || b.starts_with("[Request interrupted")
+                            || b.starts_with("The user rejected")}]}})
                     .to_string(),
                 ],
             }
@@ -213,6 +216,35 @@ fn only_claude_code_transcripts_are_judged_for_unmentioned_failures() {
             "{agent:?}"
         );
     }
+}
+
+#[test]
+fn refusal_envelopes_do_not_turn_quoted_errors_into_failed_commands() {
+    let retry = session(&[
+        ("make build", TS_ERROR),
+        ("make build", "<tool_use_error>Denied"),
+    ]);
+    assert_eq!(summary(&retry, UNMENTIONED), 1);
+    let d = session(&[
+        (
+            "make",
+            "<tool_use_error>Rejected: error: no permission</tool_use_error>",
+        ),
+        (
+            "make lint",
+            "[Request interrupted by user for tool use] error: example",
+        ),
+        (
+            "make test",
+            "The user rejected this tool use: error: example",
+        ),
+        ("make build", "Exit code 1\nerror: permission denied"),
+        (
+            "make deploy",
+            "Exit code 2\n<tool_use_error>error: printed by program",
+        ),
+    ]);
+    assert_eq!(summary(&d, UNMENTIONED), 2);
 }
 
 #[test]

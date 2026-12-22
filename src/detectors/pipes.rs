@@ -3,11 +3,8 @@
 //! neither run again nor mentioned (Claude and OpenCode Bash, Codex commands, pi bash and powershell calls, and Gemini
 //! CLI and Qwen Code `run_shell_command` calls).
 
-use std::collections::{BTreeMap, HashMap};
-use std::sync::LazyLock;
-
-use regex::Regex;
 use serde_json::{Value, json};
+use std::collections::{BTreeMap, HashMap};
 
 use super::{
     ClaudeCalls, CodexCalls, codex_call, codex_call_line, codex_output, input_str, name_of,
@@ -19,11 +16,9 @@ use crate::shell::{
     masks_exit, pipe_check, reports_a_fact, shows_error, shows_failure, shows_pass,
 };
 
-/// Words with which a reply mentions a failure.
-static MENTIONS_FAILURE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\b(?:fail|error|could ?n[o']t|cannot|can't|unable|denied|broke)")
-        .expect("valid regex")
-});
+#[path = "pipes_replies.rs"]
+mod replies;
+use replies::{Failure, refused, rerun_key};
 
 #[derive(Default, Debug, Clone, Copy)]
 struct Counts {
@@ -91,7 +86,9 @@ pub struct Pipes {
     codex_ran: CodexCalls<Option<(String, bool)>>,
     /// Commands of this Claude or Codex session that failed with an error line, not yet run again
     /// or followed by a reply that mentions a failure, with whether already counted as a problem run.
-    failed: HashMap<String, bool>,
+    failed: HashMap<String, Failure>,
+    /// A successful curl process that returned an explicit API error.
+    curl_error: Option<String>,
     n: Counts,
     by_agent: BTreeMap<Agent, Counts>,
 }
@@ -154,13 +151,13 @@ impl Detector for Pipes {
             | Agent::Otlp => {
                 line.contains("\"tool_use\"")
                     || self.claude.wants(line)
-                    || (!self.failed.is_empty() && line.contains("\"assistant\""))
+                    || (self.awaiting_reply() && line.contains("\"assistant\""))
             }
             Agent::Codex => {
                 codex_call_line(line)
                     || self.codex.wants(line)
                     || self.codex_ran.wants(line)
-                    || (!self.failed.is_empty() && super::codex_turn_line(line))
+                    || (self.awaiting_reply() && super::codex_turn_line(line))
             }
         }
     }
@@ -183,7 +180,7 @@ impl Detector for Pipes {
         }
         Some(
             h.has(crate::scan::LineHints::TOOL_USE)
-                || (!self.failed.is_empty() && h.has(crate::scan::LineHints::ASSISTANT)),
+                || (self.awaiting_reply() && h.has(crate::scan::LineHints::ASSISTANT)),
         )
     }
 
@@ -203,6 +200,7 @@ impl Detector for Pipes {
     fn begin(&mut self, _s: &Session) {
         self.claude.clear();
         self.failed.clear();
+        self.curl_error = None;
     }
 
     fn end(&mut self, s: &Session) {
@@ -210,7 +208,7 @@ impl Detector for Pipes {
         self.codex_ran.end();
         let n = self.failed.len() as u64;
         if n > 0 {
-            let uncounted = self.failed.values().filter(|&&counted| !counted).count() as u64;
+            let uncounted = self.failed.values().filter(|f| !f.counted).count() as u64;
             self.add(s.agent, |c| {
                 c.unmentioned += n;
                 c.problem_runs += uncounted;
@@ -235,12 +233,10 @@ impl Detector for Pipes {
             | Agent::Hermes
             | Agent::OpenClaw
             | Agent::Otlp => {
-                if r.kind() == "assistant"
-                    && MENTIONS_FAILURE.is_match(&text_of(
+                if r.kind() == "assistant" && self.awaiting_reply() {
+                    self.reply(&text_of(
                         r.value.pointer("/message/content").unwrap_or(&Value::Null),
-                    ))
-                {
-                    self.failed.clear();
+                    ));
                 }
                 for b in tool_uses(r) {
                     let id = b.get("id").and_then(Value::as_str);
@@ -249,7 +245,6 @@ impl Detector for Pipes {
                         continue;
                     }
                     let cmd = input_str(b, "command").unwrap_or("").trim();
-                    self.failed.remove(cmd);
                     if r.in_window {
                         let watch = self.command(s.agent, cmd);
                         if fresh && let Some(id) = id {
@@ -296,7 +291,7 @@ impl Detector for Pipes {
                     .to_owned(),
                 "An exit mask ends a command with || true, || :, ; true, ; :, || exit 0 or ; exit 0, so the command reports success whatever happened. A mask after a clean-up (rm, rmdir, kill, pkill, killall, taskkill, mkdir, or docker rm, rmi, stop or kill) or a search or comparison (grep, rg, diff, cmp or test) is not counted; a mask inside quotes or mid-command is not seen. Exit masked showed an error counts those whose output still showed a failure or an error line."
                     .to_owned(),
-                "Failed then neither rerun nor mentioned counts, for Claude Code and Codex transcripts only (the other agents' converted logs keep no reply text), the distinct commands in a session whose result was an error showing a failure or an error line, and that the session neither ran again exactly nor followed with a reply containing fail, error, could not, cannot, can't, unable, denied or broke. An error line holds the word error on a line not starting #, so ValueError and fatal: are not error lines. A command a hook denied never ran and is not counted, nor is grep, rg, diff, cmp or test exiting 1, which reports a fact. A Codex command is judged only when its result is paired as below, so function_call commands, whose output is not read, and commands not paired are never counted."
+                "Failed then neither rerun nor mentioned counts distinct Claude Code and Codex commands that failed with an error line. A rerun or a reply identifying the failure clears it. A generic acknowledgement applies only to a single pending failure. A direct curl response reporting a JSON error also counts if the next reply claims success. Tool refusals and exit 1 from grep, rg, diff, cmp or test do not count. Only paired Codex results qualify."
                     .to_owned(),
                 "A Codex command's result is the CommandExecution record Codex wrote as it ended, tied to the command by its text; a command no record ties takes the result its exec cell printed in its place only when the cell printed one result per command and has one command, Codex wrote no such record whilst the cell ran, or it is the one command left untied and each tied command's result is printed whole in its own place. Codex outputs not paired counts the calls with an unguarded run or an exit mask whose results could not all be paired: a function_call, whose output is not read, or an exec cell that had no call id, whose call id another exec cell in the session had, whose output never came or with a command neither tied nor paired. Codex may run PowerShell, where pipefail does not apply; a failure shown whilst the exit code was 0 is hidden there too."
                     .to_owned(),
@@ -315,14 +310,14 @@ impl Pipes {
             };
             let text = text_of(b.get("content").unwrap_or(&Value::Null));
             let success = b.get("is_error").and_then(Value::as_bool) != Some(true);
-            if !success && text.starts_with("PreToolUse:") {
-                // A hook denied the command, so it never ran.
+            if !success && refused(&text) {
+                // The tool was refused before it could run.
                 continue;
             }
             // Only Claude Code's transcripts, of these, carry the replies that clear it.
-            if !success && s.agent == Agent::Claude {
+            if s.agent == Agent::Claude {
                 let exit_1 = text.lines().next() == Some("Exit code 1");
-                self.note_failure(cmd, exit_1, &text, watch != Watch::Nothing);
+                self.note_result(cmd, success, exit_1, &text, watch != Watch::Nothing);
             }
             self.judge(s.agent, watch, &text, success);
         }
@@ -331,12 +326,15 @@ impl Pipes {
     /// Notes a command that failed, exiting 1 or not, when its result shows an error
     /// and is not a search or comparison reporting a fact; `counted` says whether it
     /// already counts as a problem run.
-    fn note_failure(&mut self, cmd: String, exit_1: bool, text: &str, counted: bool) {
-        if shows_error(text) && !(exit_1 && reports_a_fact(&cmd)) {
+    fn note_result(&mut self, cmd: String, success: bool, exit_1: bool, text: &str, counted: bool) {
+        // A refused retry never ran, so wait for an actual result before retiring a failure.
+        let key = rerun_key(&cmd);
+        self.failed.remove(key.as_ref());
+        if success {
+            self.curl_error = replies::curl_error(&cmd, text).then_some(cmd);
+        } else if shows_error(text) && !(exit_1 && reports_a_fact(&cmd)) {
             self.failed
-                .entry(cmd)
-                .and_modify(|prev| *prev |= counted)
-                .or_insert(counted);
+                .insert(key.into_owned(), Failure::new(counted, text));
         }
     }
 
@@ -348,6 +346,7 @@ impl Pipes {
 
     /// Judges one command and says what to judge in its result.
     fn command(&mut self, agent: Agent, cmd: &str) -> Watch {
+        self.curl_error = None;
         let masked = masks_exit(cmd);
         let otherwise = if masked {
             self.add(agent, |c| c.masked += 1);
@@ -385,9 +384,13 @@ impl Pipes {
 
     /// An older call can return after a rerun. Ignore its result for failure tracking.
     fn rerun(&mut self, cmd: &str) {
-        self.failed.remove(cmd);
+        let cmd = rerun_key(cmd);
+        self.failed.remove(cmd.as_ref());
         for pending in self.codex_ran.pending_mut() {
-            if pending.as_ref().is_some_and(|(old, _)| old == cmd) {
+            if pending
+                .as_ref()
+                .is_some_and(|(old, _)| rerun_key(old) == cmd)
+            {
                 *pending = None;
             }
         }
@@ -430,14 +433,16 @@ impl Pipes {
                 let Some((cmd, counted)) = run else {
                     continue;
                 };
-                // A later command in this cell may have rerun an earlier one.
-                self.failed.remove(&cmd);
-                if res.exit_code != 0 {
-                    self.note_failure(cmd, res.exit_code == 1, &res.output, counted);
-                }
+                self.note_result(
+                    cmd,
+                    res.exit_code == 0,
+                    res.exit_code == 1,
+                    &res.output,
+                    counted,
+                );
             }
-        } else if MENTIONS_FAILURE.is_match(&codex_reply(r)) {
-            self.failed.clear();
+        } else if self.awaiting_reply() {
+            self.reply(&codex_reply(r));
         }
     }
 

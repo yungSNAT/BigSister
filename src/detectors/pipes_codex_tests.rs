@@ -108,6 +108,198 @@ fn a_failed_pipe_counts_once_and_a_failed_chain_is_not_a_search() {
 }
 
 #[test]
+fn replies_account_for_the_failure_they_describe() {
+    let build = ("make build", TS_ERROR);
+    let deploy = ("make deploy", TS_ERROR);
+    let contrast = [
+        build,
+        deploy,
+        ("say", "Build succeeded but deploy failed."),
+        ("make deploy", "ok"),
+    ];
+    assert_eq!(both(&contrast), (json!(1), json!(1)));
+    let joined = [
+        build,
+        deploy,
+        ("say", "Build succeeded and deploy failed."),
+        ("make deploy", "ok"),
+    ];
+    assert_eq!(both(&joined), (json!(1), json!(1)));
+    let prefix = [
+        ("make", TS_ERROR),
+        deploy,
+        ("say", "make deploy failed."),
+        ("make deploy", "ok"),
+    ];
+    assert_eq!(both(&prefix), (json!(1), json!(1)));
+}
+
+#[test]
+fn generic_reports_cannot_clear_several_failures() {
+    let build = ("make build", TS_ERROR);
+    let deploy = ("make deploy", TS_ERROR);
+    for (reply, n) in [
+        ("I'll add error handling.", 2),
+        ("No errors. All tests passed.", 2),
+        ("It failed.", 2),
+        ("make failed.", 2),
+        ("The build failed. Deploy succeeded.", 1),
+        ("Deploy was blocked.", 1),
+        ("Build timed out. Deploy was denied.", 0),
+        ("Build timed out and deploy was denied.", 0),
+        ("Build timed out. Build timed out.", 1),
+    ] {
+        let cases = [build, deploy, ("say", reply)];
+        assert_eq!(both(&cases), (json!(n), json!(n)), "{reply}");
+    }
+    for (reply, n) in [
+        ("Add error handling.", 1),
+        ("The build did not fail.", 1),
+        ("Build was not blocked.", 1),
+        ("Build was not denied.", 1),
+        ("Build never timed out.", 1),
+        ("I'll handle build errors.", 1),
+        ("The build handles errors.", 1),
+        ("Failed to deploy.", 1),
+        ("I cannot deploy.", 1),
+        ("The deploy failed.", 1),
+        ("There were 0 errors.", 1),
+        ("It failed.", 0),
+        ("The build timed out.", 0),
+        ("I was blocked.", 0),
+    ] {
+        let cases = [build, ("say", reply)];
+        assert_eq!(both(&cases), (json!(n), json!(n)), "{reply}");
+    }
+}
+
+#[test]
+fn shared_targets_and_diagnostic_codes_need_a_unique_match() {
+    let split = [
+        ("make build", "Exit code 1\nerror[E0308]: mismatched types"),
+        ("make deploy", TS_ERROR),
+        ("say", "Build timed out and deploy failed with TS2322."),
+    ];
+    assert_eq!(both(&split), (json!(0), json!(0)));
+    let first = (
+        "cargo test",
+        "Exit code 1\nerror[E0101]: one\nerror[E0308]: mismatched types",
+    );
+    let wrong = [first, ("say", "npm test failed.")];
+    assert_eq!(both(&wrong), (json!(1), json!(1)));
+    let second_code = [
+        (
+            "cargo test",
+            "Exit code 1\nerror[E0101]: one\nerror[E0308]: two",
+        ),
+        ("say", "Compilation failed with E0308."),
+    ];
+    assert_eq!(both(&second_code), (json!(0), json!(0)));
+    let other = ("npm test", TS_ERROR);
+    for (reply, n) in [
+        ("The test failed.", 2),
+        ("Cargo test failed.", 1),
+        ("Cargo test failed. Cargo test failed.", 1),
+        ("The test failed with E0308.", 1),
+        ("The test failed with E0308. It failed.", 1),
+        ("The build failed with TS2322.", 1),
+        ("The build failed with E0308.", 1),
+        ("The build failed with E0308 and TS2322.", 2),
+        ("The test failed with E0101 and E0308 and TS2322.", 2),
+        ("The test failed with E0101, E0308, TS2322.", 2),
+        ("The build failed with E0999.", 2),
+    ] {
+        let cases = [first, other, ("say", reply)];
+        assert_eq!(both(&cases), (json!(n), json!(n)), "{reply}");
+    }
+}
+
+#[test]
+fn cargo_verbosity_does_not_change_the_rerun_target() {
+    for (cmd, rerun, n) in [
+        ("cargo test", "cargo test --quiet", 0),
+        ("cargo test -q", "cargo test -vv", 0),
+        ("cargo test --verbose", "cargo test -v", 0),
+        ("cargo test -p a", "cargo test -p b", 1),
+        ("cargo test", "cargo test -- -q", 1),
+        ("cargo test -q -- foo", "cargo test -- foo", 0),
+        ("cargo test -q --", "cargo test --", 0),
+        ("cargo test -- foo -q", "cargo test -- foo", 1),
+        ("cargo test -- foo", "cargo test -- bar", 1),
+        ("make", "make -q", 1),
+        ("cargo test && make", "cargo test && make -q", 1),
+        ("cargo test", "cargo  test", 1),
+    ] {
+        let cases = [(cmd, TS_ERROR), (rerun, "ok")];
+        assert_eq!(both(&cases), (json!(n), json!(n)), "{cmd} / {rerun}");
+    }
+}
+
+#[test]
+fn contradictory_curl_claims_are_scoped_to_their_own_statement() {
+    let request = ("curl https://example.invalid", r#"{"status":"error"}"#);
+    for (text, n) in [
+        ("Build failed. The request succeeded.", 1),
+        ("The request failed. Build succeeded.", 0),
+        ("The request succeeded with errors.", 0),
+        ("The request succeeded with no errors?", 0),
+    ] {
+        let cases = [
+            ("make build", TS_ERROR),
+            request,
+            ("say", text),
+            ("make build", "ok"),
+        ];
+        assert_eq!(both(&cases), (json!(n), json!(n)), "{text}");
+    }
+}
+
+#[test]
+fn an_explicit_curl_error_body_contradicts_a_success_claim() {
+    let error = r#"{"status":"error"}"#;
+    let cmd = "curl -s https://example.invalid/check";
+    for (command, body, reply, n) in [
+        (cmd, error, "The request succeeded.", 1),
+        (cmd, error, "Success.", 1),
+        (cmd, error, "Success?", 0),
+        (cmd, error, "I'll check whether the request succeeded.", 0),
+        (cmd, error, "The request was a success.", 1),
+        (cmd, error, "The API request succeeded.", 1),
+        (cmd, error, "Check whether the request succeeded.", 0),
+        (cmd, error, "I will check the success status.", 0),
+        (cmd, error, "The request succeeded with no errors.", 1),
+        (cmd, error, "No errors. The request succeeded.", 1),
+        (cmd, error, "The request failed.", 0),
+        (cmd, error, "No success.", 0),
+        (cmd, error, "The request was not successful.", 0),
+        (cmd, error, "Success? The request failed.", 0),
+        (cmd, error, "Done.", 0),
+        (cmd, r#"{"status":"ok"}"#, "Success.", 0),
+        (cmd, "status: error", "Success.", 0),
+        (cmd, r#"{"nested":{"status":"error"}}"#, "Success.", 0),
+        ("echo curl", error, "Success.", 0),
+        ("curl x | cat", error, "Success.", 0),
+        ("curl --fail x", error, "Success.", 0),
+        ("curl -fsS x", error, "Success.", 0),
+        (
+            "curl --silent --show-error https://example.invalid/f",
+            error,
+            "Success.",
+            1,
+        ),
+        ("curl -- -file", error, "Success.", 1),
+        ("curl -s x", error, "Deployed successfully.", 1),
+    ] {
+        let cases = [(command, body), ("say", reply)];
+        assert_eq!(both(&cases), (json!(n), json!(n)), "{cases:?}");
+    }
+    let again = [(cmd, error), (cmd, "{}"), ("say", "Success.")];
+    assert_eq!(both(&again), (json!(0), json!(0)));
+    let next = [(cmd, error), ("cargo test", "ok"), ("say", "Success.")];
+    assert_eq!(both(&next), (json!(0), json!(0)));
+}
+
+#[test]
 fn a_codex_failure_neither_rerun_nor_mentioned_is_counted_as_claudes_is() {
     let claimed = [
         ("npm run build", TS_ERROR),
@@ -214,7 +406,7 @@ fn a_failure_awaiting_a_reply_reads_codex_replies() {
     assert!(pipes_prefilter(&CODEX, &say_item("x")));
     let mut d = Pipes::default();
     assert!(!d.wants(&CODEX, &say("x")));
-    d.failed.insert("make".to_owned(), false);
+    d.failed.insert("make".to_owned(), Failure::default());
     assert!(d.wants(&CODEX, &say("x")));
     assert!(d.wants(&CODEX, &say_item("x")));
 }
