@@ -276,6 +276,8 @@ pub enum Command {
     All,
     /// Export an allowlisted PII-free redacted session handoff summary as Markdown (counts, percentages and totals only)
     Handoff,
+    /// Compact single-line token, cache and 5-hour billing-window summary for status bars (Claude, Cursor, Copilot, Hermes, OpenClaw, OTLP)
+    Statusline,
     /// What loads before the first non-synthetic reply of each main session (Claude)
     Startup,
     /// What each request's input held, by part and MCP server, rebuilt from Claude Code's request log (Claude)

@@ -2,7 +2,9 @@ use std::collections::BTreeMap;
 
 use serde_json::json;
 
-use super::blocks::{BLOCK_HOURS, block_table, format_utc_hour, hour_floor, rolling_blocks};
+use super::blocks::{
+    BLOCK_HOURS, active_block, block_table, format_utc_hour, hour_floor, rolling_blocks,
+};
 use super::{Cost, Group};
 use crate::report::Opts;
 use crate::time::parse_ts;
@@ -142,4 +144,87 @@ fn block_table_limit_keeps_latest() {
         [&json!("2026-11-02T01:00Z"), &json!("2026-11-01T07:00Z")]
     );
     assert_eq!(limited.omitted, 2);
+}
+
+#[test]
+fn active_block_respects_boundaries_and_burn_rate_threshold() {
+    let h0 = hour_floor(parse_ts("2026-11-01T10:00:00Z").expect("ts"));
+    let mut hours = BTreeMap::new();
+    hours.insert(
+        Some(h0),
+        group(2, [100, 200, 300, 400], (200_000.0, 2_000_000.0), 1),
+    );
+    hours.insert(None, group(1, [5, 0, 0, 0], (5.0, 0.0), 1));
+
+    // Before start and at exact end are not active.
+    assert!(active_block(&hours, None, parse_ts("2026-11-01T09:59:59Z").expect("ts")).is_none());
+    assert!(active_block(&hours, None, parse_ts("2026-11-01T15:00:00Z").expect("ts")).is_none());
+
+    // Exact start and 59 s elapsed: active, no burn/projection yet; div_ceil keeps remaining 300m.
+    let at_start =
+        active_block(&hours, None, parse_ts("2026-11-01T10:00:00Z").expect("ts")).expect("start");
+    assert_eq!(at_start.elapsed_mins, 0);
+    assert_eq!(at_start.remaining_mins, 300);
+    assert_eq!(at_start.burn_usd_per_hour, None);
+    assert_eq!(at_start.projected_input_usd_est, None);
+    assert_eq!(at_start.unpriced_replies, 1);
+
+    let at_59 =
+        active_block(&hours, None, parse_ts("2026-11-01T10:00:59Z").expect("ts")).expect("59s");
+    assert_eq!(at_59.remaining_mins, 300);
+    assert_eq!(at_59.burn_usd_per_hour, None);
+
+    // At 60 s elapsed, rates appear; at 1 h elapsed with $2.00, burn=$2.00/h, projected=$10.00.
+    let at_60 =
+        active_block(&hours, None, parse_ts("2026-11-01T10:01:00Z").expect("ts")).expect("60s");
+    assert!(at_60.burn_usd_per_hour.is_some());
+
+    let at_1h = active_block(
+        &hours,
+        Some(10.0),
+        parse_ts("2026-11-01T11:00:00Z").expect("ts"),
+    )
+    .expect("1h");
+    assert_eq!(at_1h.elapsed_mins, 60);
+    assert_eq!(at_1h.remaining_mins, 240);
+    assert_eq!(at_1h.replies, 2);
+    assert_eq!(at_1h.tokens, 1_000);
+    assert_eq!(at_1h.input_usd_est, 2.0);
+    assert_eq!(at_1h.unpriced_replies, 0);
+    assert_eq!(at_1h.burn_usd_per_hour, Some(2.0));
+    assert_eq!(at_1h.projected_input_usd_est, Some(10.0));
+
+    // Last second of block is still active (1 min remaining).
+    let at_end =
+        active_block(&hours, None, parse_ts("2026-11-01T14:59:59Z").expect("ts")).expect("end");
+    assert_eq!(at_end.remaining_mins, 1);
+}
+
+#[test]
+fn status_snapshot_aggregates_groups_and_cache_hit_ratio() {
+    let mut m = super::Models::new(std::rc::Rc::new(crate::prices::Prices::bundled()));
+    let empty = m.status_snapshot(None, parse_ts("2026-11-01T11:00:00Z").expect("ts"));
+    assert_eq!(empty.replies, 0);
+    assert_eq!(empty.cache_hit_pct, None);
+    assert_eq!(empty.block, None);
+
+    m.groups.insert(
+        (
+            "main",
+            crate::scan::CompactId::from_str("m"),
+            crate::scan::CompactId::from_str("(none)"),
+            crate::scan::CompactId::from_str("(none)"),
+        ),
+        group(2, [100, 100, 700, 50], (100_000.0, 1_500_000.0), 1),
+    );
+    let snap = m.status_snapshot(None, parse_ts("2026-11-01T11:00:00Z").expect("ts"));
+    assert_eq!(snap.replies, 2);
+    assert_eq!(snap.total_tokens, 950);
+    assert_eq!(snap.cache_hit_pct, Some(77.8));
+    assert_eq!(snap.input_usd_est, 1.5);
+    assert_eq!(snap.unpriced_replies, 1);
+
+    let priced = m.status_snapshot(Some(20.0), parse_ts("2026-11-01T11:00:00Z").expect("ts"));
+    assert_eq!(priced.input_usd_est, 2.0);
+    assert_eq!(priced.unpriced_replies, 0);
 }
