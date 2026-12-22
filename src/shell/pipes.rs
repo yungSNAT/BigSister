@@ -7,6 +7,10 @@ use regex::Regex;
 
 use super::{Segment, command_words, is_assignment, program, split, ssh_remote};
 
+#[path = "pipes_masks.rs"]
+mod masks;
+pub use masks::masks_exit;
+
 /// A test, build or lint runner at the start of a command, optionally behind a package
 /// runner.
 static RUNNER: LazyLock<Regex> = LazyLock::new(|| {
@@ -33,10 +37,6 @@ static ERROR: LazyLock<Regex> = LazyLock::new(|| {
     )
     .expect("valid regex")
 });
-/// A command that ends by discarding its exit status: `|| true`, `|| :`, `; true` or
-/// `|| exit 0`.
-static MASK: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?:\|\||;)\s*(?:true|:|exit 0)\s*$").expect("valid regex"));
 /// A `sleep` or `timeout` duration, not an option's value such as `--timeout 30`.
 static WAIT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r##"(^|[\s;&|('"`])(sleep|timeout)\s+\d+(?:\.\d+)?[smhd]?\b"##).expect("valid regex")
@@ -1073,14 +1073,6 @@ pub fn shows_error(text: &str) -> bool {
     shows_failure(text) || ERROR.is_match(text)
 }
 
-/// Whether a command discards its exit status at its end, as `|| true` does, unless
-/// it is one command whose failure `failure_expected` allows carrying its own mask,
-/// as `rm -f build.lock || true` is.
-#[must_use]
-pub fn masks_exit(cmd: &str) -> bool {
-    MASK.is_match(cmd) && !(split(cmd).len() == 2 && failure_expected(cmd, 2))
-}
-
 /// Whether `cmd` is one simple command running a search or comparison in `SEARCHES`,
 /// whose exit 1 reports a fact, not a failure.
 #[must_use]
@@ -1095,22 +1087,46 @@ pub fn reports_a_fact(cmd: &str) -> bool {
 }
 
 /// Whether the simple command `from_end` places from the end of `cmd` (1 for the last)
-/// is one whose failure is expected or reports a fact: a program in
-/// `EXPECTED_FAILURES`, or `docker rm`, `rmi`, `stop` or `kill`.
+/// is one whose failure is expected or reports a fact, such as a search,
+/// deleting a Git branch or removing a Docker container.
 #[must_use]
 pub fn failure_expected(cmd: &str, from_end: usize) -> bool {
     let segs = split(cmd);
     let Some(seg) = segs.len().checked_sub(from_end).and_then(|i| segs.get(i)) else {
         return false;
     };
+    expected(seg)
+}
+
+fn expected(seg: &Segment) -> bool {
     let words = command_words(&seg.words);
     match words.first().map(|w| program(w)).as_deref() {
+        Some("git") => words[1..]
+            .strip_prefix(&["branch"])
+            .is_some_and(deletes_branch),
         Some("docker") => words
             .get(1)
             .is_some_and(|w| matches!(*w, "rm" | "rmi" | "stop" | "kill")),
         Some(p) => EXPECTED_FAILURES.contains(&p),
         None => false,
     }
+}
+
+fn deletes_branch(args: &[&str]) -> bool {
+    let mut delete = false;
+    let mut args = args.iter().copied();
+    while let Some(arg) = args.next() {
+        match arg {
+            "--" => return delete && args.next().is_some_and(|name| !name.is_empty()),
+            "--delete" => delete = true,
+            "--quiet" | "--force" | "--remotes" | "--verbose" => {}
+            a if a.starts_with('-') && a[1..].chars().all(|c| "dDqfrv".contains(c)) => {
+                delete |= a.contains(['d', 'D']);
+            }
+            name => return delete && !name.starts_with('-') && !name.is_empty(),
+        }
+    }
+    false
 }
 
 /// A command with each `sleep` and `timeout` duration written as `N`, so the checks of a
