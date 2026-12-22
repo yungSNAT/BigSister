@@ -520,30 +520,36 @@ fn a_program_opening_during_a_read_over_a_stale_index_keeps_its_database_sound()
     std::fs::remove_dir_all(&dir).expect("clean up");
 }
 
-/// Whilst another program writes a new generation of every session again and again,
-/// in WAL mode with a checkpoint after each and in rollback mode, each copy read
-/// holds one generation.
-#[test]
-fn under_a_writer_each_copy_read_is_one_committed_state() {
-    for wal in [true, false] {
-        let (dir, db) = database(&format!("c{}", u8::from(wal)), wal);
-        let mut churn = Other::start(&db, "churn");
-        assert_eq!(churn.report(), "churning");
-        let (mut copies, mut refused) = (0, 0);
-        let end = Instant::now() + Duration::from_millis(1500);
-        while Instant::now() < end {
-            if let Ok(conn) = open(&db) {
-                let seen = generations(&conn);
-                assert_eq!(seen.len(), 1, "WAL {wal}: generations {seen:?} in one copy");
-                copies += 1;
-            } else {
-                refused += 1;
-            }
+/// Each copy holds one generation whilst another process updates every session.
+/// The 2 journal modes have separate databases and writers.
+fn check_copies_under_a_writer(wal: bool) {
+    let (dir, db) = database(&format!("c{}", u8::from(wal)), wal);
+    let mut churn = Other::start(&db, "churn");
+    assert_eq!(churn.report(), "churning");
+    let (mut copies, mut refused) = (0, 0);
+    let end = Instant::now() + Duration::from_millis(1500);
+    while Instant::now() < end {
+        if let Ok(conn) = open(&db) {
+            let seen = generations(&conn);
+            assert_eq!(seen.len(), 1, "WAL {wal}: generations {seen:?} in one copy");
+            copies += 1;
+        } else {
+            refused += 1;
         }
-        churn.end();
-        eprintln!("WAL {wal}: {copies} copies read, {refused} refused");
-        std::fs::remove_dir_all(&dir).expect("clean up");
     }
+    churn.end();
+    eprintln!("WAL {wal}: {copies} copies read, {refused} refused");
+    std::fs::remove_dir_all(&dir).expect("clean up");
+}
+
+#[test]
+fn under_a_writer_each_wal_copy_is_one_committed_state() {
+    check_copies_under_a_writer(true);
+}
+
+#[test]
+fn under_a_writer_each_rollback_copy_is_one_committed_state() {
+    check_copies_under_a_writer(false);
 }
 
 /// A change between the 2 reads of the file that only one check sees refuses the
