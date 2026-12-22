@@ -1,6 +1,9 @@
 //! Input-side cost of Claude replies by scope, model, reasoning effort and subagent type,
 //! and which subagent sessions ran on their parent session's highest-priced model.
 
+mod blocks;
+#[cfg(test)]
+mod blocks_tests;
 mod report;
 #[cfg(test)]
 mod tests;
@@ -92,7 +95,7 @@ impl Cost {
 }
 
 /// Replies of one scope, model, effort and agent type, or of one Git branch.
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Group {
     replies: u64,
     input: u64,
@@ -160,6 +163,8 @@ pub struct Models {
     branches: BTreeMap<String, Group>,
     /// By the local day of the reply's time, or `None` when unreadable.
     days: BTreeMap<Option<Date>, Group>,
+    /// By the UTC hour floor of the reply's time, or `None` when unreadable.
+    hours: BTreeMap<Option<i64>, Group>,
     /// By transcript folder, with its agent, in the order read: replies count under the
     /// last.
     folders: Vec<(Agent, std::path::PathBuf, Group)>,

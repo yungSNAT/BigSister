@@ -28,6 +28,9 @@ pub(super) fn notes(opts: &Opts, has_otlp_dropped: bool) -> Vec<String> {
     if opts.by_day {
         notes.push(format!("By local day (--by-day) groups the same replies by the day of each reply's recorded time in this machine's time zone (UTC when it cannot be found), latest first, so --limit keeps the latest days; {NONE} marks a reply whose time does not read. Its dollars are the same estimate as above, rounded to cents in each row."));
     }
+    if opts.by_block {
+        notes.push(format!("By 5-hour block (--by-block) groups the same replies into rolling 5-hour UTC billing windows starting at the UTC hour floor of the first reply after the previous window ended, latest first, so --limit keeps the latest blocks; {NONE} marks replies whose time does not read. Its dollars are the same estimate as above, rounded to cents in each row."));
+    }
     if has_otlp_dropped {
         notes.push("OTLP non inference spans counts in-window GenAI spans with a model and token usage whose gen_ai.operation.name is outside chat, generate_content, text_completion and realtime_inference (and not a named execute_tool span), excluding spans without a valid end time; distinct exports sharing non-empty trace and span ids count once. An operation name holding characters other than ASCII letters, digits and _, -, . or :, or over 128 characters, prints as (other).".to_owned());
     }
@@ -136,6 +139,10 @@ impl Models {
             .entry(day)
             .or_default()
             .add(reply, weighted, price);
+        self.hours
+            .entry(ts.map(blocks::hour_floor))
+            .or_default()
+            .add(reply, weighted, price);
     }
 
     pub(super) fn local_date(&mut self, ts: Timestamp) -> Date {
@@ -172,6 +179,8 @@ impl Models {
             Some(self.table(opts)),
             opts.by_branch.then(|| self.branch_table(opts)),
             opts.by_day.then(|| self.day_table(opts)),
+            opts.by_block
+                .then(|| blocks::block_table(&self.hours, opts)),
             opts.by_folder.then(|| self.folder_table(opts)),
             (!self.otlp_dropped.is_empty()).then(|| self.otlp_dropped_table(opts)),
         ]
@@ -211,6 +220,7 @@ impl Models {
             groups: BTreeMap::new(),
             branches: BTreeMap::new(),
             days: BTreeMap::new(),
+            hours: BTreeMap::new(),
             folders: Vec::new(),
             parents: HashMap::new(),
             unsure: HashSet::new(),
@@ -431,7 +441,7 @@ impl Models {
 
 /// A table of `groups`, each with its key cells, under `keys` and the counts' columns,
 /// most input dollars first.
-fn group_table<'a>(
+pub(super) fn group_table<'a>(
     title: &str,
     keys: &[&'static str],
     groups: impl Iterator<Item = (Vec<Value>, &'a Group)>,
