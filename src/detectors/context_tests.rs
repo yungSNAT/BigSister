@@ -93,6 +93,14 @@ fn cache_boundaries_restart_for_each_request_even_with_only_one_segment() {
 #[test]
 fn cache_boundaries_cross_retained_and_added_messages() {
     let report = segment_report();
+    // The retained and new text still contribute to the original part totals.
+    let text = report.tables[0]
+        .rows
+        .iter()
+        .find(|r| r[0] == "text")
+        .unwrap();
+    assert_eq!(text[3], json!(8));
+    assert_eq!(text[5], json!(8));
     let table = &report.tables[3];
     assert_eq!(
         table.columns,
