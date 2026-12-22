@@ -171,6 +171,8 @@ fn read_targets_cover_common_readers() {
 #[test]
 fn read_targets_skip_writes_and_searches() {
     assert!(read_targets("sed -i 's/a/b/' x.rs").is_empty());
+    assert!(read_targets("sed -Ei 's/a/b/' x.rs").is_empty());
+    assert!(read_targets("sed --in-place 's/a/b/' x.rs").is_empty());
     assert!(read_targets("cat <<'EOF' > out.txt").is_empty());
     assert!(read_targets("cat > out.txt").is_empty());
     assert!(read_targets("rg -n foo src").is_empty());
@@ -974,6 +976,21 @@ fn labels_name_only_known_programs() {
 #[test]
 fn normalise_path_folds_case_and_slashes() {
     assert_eq!(normalise_path(r"'C:\Hub\A.md'"), "c:/hub/a.md");
+    assert_eq!(normalise_path("C:/Hub/A.md"), "c:/hub/a.md");
+    assert_eq!(normalise_path("/c/Hub/A.md"), "c:/hub/a.md");
+    assert_eq!(normalise_path(r"src\A.rs"), "src/a.rs");
+    assert_eq!(normalise_path("C:"), "c:");
+    assert_eq!(normalise_path("X"), "X");
+    assert_eq!(normalise_path("1:Foo"), "1:Foo");
+    assert_eq!(normalise_path("C/Foo"), "C/Foo");
+    assert_eq!(normalise_path("README.md"), "README.md");
+    assert_eq!(normalise_path("readme.md"), "readme.md");
+    assert_eq!(normalise_path("./src/A.rs"), "src/A.rs");
+    assert_eq!(normalise_path("././src/A.rs"), "src/A.rs");
+    assert_eq!(normalise_path("/a"), "/a");
+    assert_eq!(normalise_path("//a/B"), "//a/B");
+    assert_eq!(normalise_path("/ab/C"), "/ab/C");
+    assert_eq!(normalise_path("a/b/C"), "a/b/C");
 }
 
 #[test]
@@ -1091,8 +1108,10 @@ fn commands_that_may_write() {
     for read_only in [
         "ls src",
         "wc -l src/a.rs && git log -1 --oneline",
-        "cd src; cat a.rs 2>&1",
+        "cat a.rs 2>&1",
         "sed -n 1,20p a.rs",
+        "sed -n 1,5p file_i.rs",
+        "sed --info a.rs",
         "grep -rn TODO src 2>/dev/null",
         "X=1 git status --short",
         "",
@@ -1100,7 +1119,11 @@ fn commands_that_may_write() {
         assert!(!may_write(read_only), "{read_only}");
     }
     for writes in [
+        "cd ../other",
+        "cd src; cat a.rs 2>&1",
         "sed -i 's/a/b/' a.rs",
+        "sed -Ei 's/a/b/' a.rs",
+        "sed --in-place 's/a/b/' a.rs",
         "python3 tools/gen.py",
         "cat a.md > b.md",
         "echo x >>b.md",
