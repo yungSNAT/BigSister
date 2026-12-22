@@ -133,26 +133,13 @@ fn advance_template(bytes: &[u8], mut i: usize, template_braces: &mut Vec<usize>
     bytes.len()
 }
 
-/// If `input[after_ident..]` opens a call whose first argument is a JS string literal,
+/// If a call's first argument is a JS string literal,
 /// returns `(next_cursor, Some(unescaped))` when the literal is a whole value, or
 /// `(next_cursor, None)` when it is composite or unterminated (returning `None` for
 /// interpolated template literals so the outer scanner still visits `${...}`).
-fn call_first_string_arg(input: &str, after_ident: usize) -> Option<(usize, Option<String>)> {
+fn call_first_string_arg(input: &str, args: &str) -> Option<(usize, Option<String>)> {
     let bytes = input.as_bytes();
-    let j = after_ident
-        + input[after_ident..]
-            .bytes()
-            .take_while(u8::is_ascii_whitespace)
-            .count();
-    if bytes.get(j) != Some(&b'(') {
-        return None;
-    }
-    let k = j
-        + 1
-        + input[j + 1..]
-            .bytes()
-            .take_while(u8::is_ascii_whitespace)
-            .count();
+    let k = input.len() - js_rest(args).len();
     if !matches!(bytes.get(k), Some(b'"' | b'\'' | b'`')) {
         return None;
     }
@@ -174,24 +161,63 @@ pub(crate) struct CellEdits {
     pub uncertain: bool,
 }
 
-static TOOL_CALL: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^tools\s*\.\s*([\w$]+)\s*\(").expect("valid regex"));
+/// Skip trivia between a direct tool name, its selector and the call.
+fn js_rest(mut text: &str) -> &str {
+    loop {
+        text = text.trim_start();
+        if let Some(comment) = text.strip_prefix("/*") {
+            text = comment.split_once("*/").map_or("", |(_, tail)| tail);
+        } else if let Some(comment) = text.strip_prefix("//") {
+            text = comment.split_once('\n').map_or("", |(_, tail)| tail);
+        } else {
+            return text;
+        }
+    }
+}
+
+fn tool_use(rest: &str) -> Option<&str> {
+    let rest = js_rest(rest.strip_prefix("?.").unwrap_or(rest));
+    // A computed selector can also hand the tool off for a later call.
+    if rest.starts_with('[') {
+        return Some("");
+    }
+    let key = js_rest(rest.strip_prefix('.').unwrap_or(rest));
+    let (name, tail) =
+        key.split_at(key.find(|c: char| !c.is_alphanumeric() && c != '_' && c != '$')?);
+    js_rest(tail).starts_with('(').then_some(name)
+}
+
+fn option_key(field: &str) -> Option<(&str, &str)> {
+    let end = field.find(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '_' | '"' | '\''))?;
+    let (key, rest) = field.split_at(end);
+    let key = key.trim_matches(['"', '\'']);
+    // CMD_LITERAL only recognises whitespace between cmd and its colon.
+    let tail = if key == "cmd" {
+        rest.trim_start()
+    } else {
+        js_rest(rest)
+    };
+    tail.starts_with([':', ',', '}']).then_some((key, tail))
+}
 
 /// Accept a single literal cmd in a flat options object. A spread, computed
 /// key or compound expression could replace it with another command.
 fn literal_command(args: &str) -> bool {
-    let Some(mut fields) = args.trim_start().strip_prefix('{') else {
+    let Some(mut fields) = js_rest(args).strip_prefix('{') else {
         return false;
     };
     let mut found = false;
-    while !fields.trim_start().starts_with('}') {
-        let Some((key, value)) = fields.split_once(':') else {
+    while !js_rest(fields).starts_with('}') {
+        let Some((key, rest)) = option_key(js_rest(fields)) else {
             return false;
         };
-        let key = key.trim().trim_matches(['"', '\'']);
-        if !key.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') {
-            return false;
-        }
+        let Some(value) = rest.strip_prefix(':') else {
+            if key == "cmd" {
+                return false;
+            }
+            fields = rest.strip_prefix(',').unwrap_or(rest);
+            continue;
+        };
         let value = value.trim_start();
         let end = if value.starts_with(['"', '\'', '`']) {
             let Some(end) = scan_js_string(value.as_bytes(), 0) else {
@@ -205,19 +231,21 @@ fn literal_command(args: &str) -> bool {
             }
             end
         } else {
-            if key == "cmd" {
+            let Some(end) = value.find([',', '}']) else {
+                return false;
+            };
+            if key == "cmd" || value[..end].contains(['{', '[', '(', '"', '\'', '`']) {
                 return false;
             }
-            value.find([',', '}']).unwrap_or(value.len())
+            end
         };
-        fields = value[end..].trim_start();
-        if let Some(rest) = fields.strip_prefix(',') {
-            fields = rest;
-        } else {
+        fields = js_rest(&value[end..]);
+        let Some(rest) = fields.strip_prefix(',') else {
             break;
-        }
+        };
+        fields = rest;
     }
-    found && fields.trim_start().starts_with('}')
+    found && js_rest(fields).starts_with('}')
 }
 
 fn scan_edit_ident(input: &str, start: usize, edits: &mut CellEdits, reads: &[&str]) -> usize {
@@ -229,33 +257,27 @@ fn scan_edit_ident(input: &str, start: usize, edits: &mut CellEdits, reads: &[&s
         i += 1;
     }
     let name = &input[start..i];
+    let rest = js_rest(&input[i..]);
     if name == "tools"
-        && let Some(call) = TOOL_CALL.captures(&input[start..])
+        && let Some(tool) = tool_use(rest)
+        && !matches!(tool, "apply_patch" | "exec_command")
     {
-        let tool = &call[1];
-        edits.uncertain |= match tool {
-            "apply_patch" => false, // Scanned as the next identifier.
-            "exec_command" => !literal_command(&input[start..][call[0].len()..]),
-            _ => !reads.iter().any(|t| t.eq_ignore_ascii_case(tool)),
-        };
+        edits.uncertain |= !reads.iter().any(|t| t.eq_ignore_ascii_case(tool));
     }
-    if matches!(name, "apply_patch" | "writeFile" | "writeFileSync")
-        && input[i..].trim_start().starts_with('(')
-    {
-        let Some((next, val)) = call_first_string_arg(input, i) else {
+    let Some(args) = rest.strip_prefix('(') else {
+        return i;
+    };
+    if name == "exec_command" {
+        edits.uncertain = edits.uncertain || !literal_command(args);
+    } else if matches!(name, "apply_patch" | "writeFile" | "writeFileSync") {
+        let Some((next, val)) = call_first_string_arg(input, args) else {
             edits.uncertain = true;
             return i;
         };
-        if let Some(val) = val {
-            if name == "apply_patch" {
-                edits.patches.push(val);
-            } else if is_literal_path(&val) {
-                edits.writes.push(val);
-            } else {
-                edits.uncertain = true;
-            }
-        } else {
-            edits.uncertain = true;
+        match val {
+            Some(patch) if name == "apply_patch" => edits.patches.push(patch),
+            Some(path) if is_literal_path(&path) => edits.writes.push(path),
+            _ => edits.uncertain = true,
         }
         return next;
     }

@@ -2,7 +2,6 @@
 //! test pipes and hook labels.
 
 mod codex;
-pub(crate) use codex::codex_cell_edits;
 mod pipes;
 #[cfg(test)]
 mod tests;
@@ -10,6 +9,7 @@ mod tests;
 use std::iter::Peekable;
 use std::str::Chars;
 
+pub(crate) use codex::codex_cell_edits;
 pub use codex::{Step, codex_edit_targets, codex_read_calls, codex_steps, js_unescape};
 pub(crate) use pipes::unquoted;
 pub use pipes::{

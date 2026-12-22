@@ -354,7 +354,6 @@ fn a_codex_read_after_another_tool_call_is_not_an_unchanged_reread() {
 
 #[test]
 fn codex_cells_forget_reads_only_when_an_edit_may_touch_the_file() {
-    use crate::detectors::codex_tests::{exec, function_call, in_window, replay};
     for (cell, n) in [
         (r#"tools.exec_command({cmd: "touch " + filename})"#, 0),
         ("tools.exec_command(opts)", 0),
@@ -363,12 +362,27 @@ fn codex_cells_forget_reads_only_when_an_edit_may_touch_the_file() {
         ("tools.exec_command({cmd: `touch ${filename}`})", 0),
         ("await tools.example_tool({})", 0),
         ("await tools . custom_write ({})", 0),
+        ("tools[name]({})", 0),
+        ("tools[\n name /* from args[0] */\n]({})", 0),
+        ("const f = tools[name]", 0),
+        ("tools?.other({})", 0),
+        ("tools.other /* note */ ({})", 0),
+        ("tools /* x */ . /* y */ other // z\n ({})", 0),
+        ("tools.exec_command /* note */ (opts)", 0),
+        ("tools.update_plan /* note */ ({})", 1),
+        ("const x = tools.other", 1),
+        ("tools.other /*", 1),
+        ("tools.other // trailing", 1),
         ("const result = `${tools.other({})}`", 0),
         ("tools.apply_patch(patch)", 0),
+        ("tools.apply_patch('unresolved')", 0),
+        ("tools.apply_patch('*** Add File: other.rs')", 1),
         ("fs.writeFile(path, text)", 0),
+        ("fs.writeFile('$target', text)", 0),
         ("fs.writeFileSync('src/' + name, text)", 0),
         ("fs.writeFileSync('src/names.rs', text)", 0),
         ("fs.writeFileSync('src/other.rs', text)", 1),
+        ("fs.writeFile /* note */ ( /* x */ 'src/other.rs', text)", 1),
         ("tools.view_image({path: 'image.png'})", 1),
         ("tools.update_plan({})", 1),
         ("const s = 'tools.example_tool({})'", 1),
@@ -384,15 +398,69 @@ fn codex_cells_forget_reads_only_when_an_edit_may_touch_the_file() {
             0,
         ),
     ] {
-        let cat = |id| function_call(id, "cat src/names.rs");
-        let mut d = Rereads::default();
-        replay(&mut d, &in_window(&[cat("a"), exec("b", cell), cat("c")]));
-        assert_eq!(
-            table_cells(&d, "By agent and scope", &["unchanged_rereads"]),
-            json!([[n]]),
-            "{cell}"
-        );
+        assert_cell_rereads(cell, n);
     }
+}
+
+fn assert_cell_rereads(cell: &str, n: u32) {
+    use crate::detectors::codex_tests::{exec, function_call, in_window, replay};
+    let cat = |id| function_call(id, "cat src/names.rs");
+    let mut d = Rereads::default();
+    replay(&mut d, &in_window(&[cat("a"), exec("b", cell), cat("c")]));
+    assert_eq!(
+        table_cells(&d, "By agent and scope", &["unchanged_rereads"]),
+        json!([[n]]),
+        "{cell}"
+    );
+}
+
+#[test]
+fn only_a_single_whole_literal_resolves_a_codex_command() {
+    for cmd in [
+        "{cmd: 'pwd', cmd: 'ls'}",
+        "{cmd: 'pwd', ...options}",
+        "{cmd: 'pwd', [field]: replacement}",
+        "{cmd: 'pwd', env: {a: 1}, cmd: other}",
+        "{cmd: 'pwd' + flags}",
+        "{cmd: 'pwd'.trim()}",
+        "{cmd: 'pwd'",
+        "{cmd: 'pwd",
+        "{cmd: 'pwd', n: 1",
+        "{cmd: 'pwd', incomplete",
+        "{n: 1}",
+        "{}",
+    ] {
+        assert_cell_rereads(&format!("exec_command({cmd})"), 0);
+    }
+    assert_cell_rereads("exec_command({cmd: 'pwd', yield_time_ms: 10,})", 1);
+    assert_cell_rereads("exec_command({n: 1, cmd: 'pwd'})", 1);
+    assert_cell_rereads("tools.exec_command({cmd: 'pwd', yield_time_ms})", 1);
+    assert_cell_rereads("tools.exec_command({workdir, cmd: 'pwd'})", 1);
+    assert_cell_rereads(
+        "tools.exec_command({cmd: 'pwd', workdir /* repo root */})",
+        1,
+    );
+    assert_cell_rereads("tools.exec_command({cmd /* x */: 'touch x'})", 0);
+    assert_cell_rereads("tools.exec_command(/* note */ {cmd: 'pwd'})", 1);
+    assert_cell_rereads("tools.exec_command({/*a*/cmd: 'pwd' /*b*/, /*c*/})", 1);
+    assert_cell_rereads("tools.exec_command({cmd: /* note */ 'touch f'})", 0);
+    assert_cell_rereads(&"tools.exec_command({cmd});".repeat(2_000), 0);
+}
+
+#[test]
+fn an_uncertain_cell_still_counts_reads_but_cannot_establish_unchanged_ones() {
+    use crate::detectors::codex_tests::{exec, in_window, replay};
+    let mut d = Rereads::default();
+    let cat = "tools.exec_command({cmd: 'cat src/names.rs'}); fs.readFile('other.rs')";
+    let mixed = format!("{cat}; tools.other({{}}); {cat}");
+    replay(
+        &mut d,
+        &in_window(&[exec("a", cat), exec("b", &mixed), exec("c", cat)]),
+    );
+    assert_eq!(
+        table_cells(&d, "By agent and scope", &["reads", "unchanged_rereads"]),
+        json!([[8, 0]])
+    );
 }
 
 #[test]
