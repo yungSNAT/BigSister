@@ -133,26 +133,13 @@ fn advance_template(bytes: &[u8], mut i: usize, template_braces: &mut Vec<usize>
     bytes.len()
 }
 
-/// If `input[after_ident..]` opens a call whose first argument is a JS string literal,
+/// If a call's first argument is a JS string literal,
 /// returns `(next_cursor, Some(unescaped))` when the literal is a whole value, or
 /// `(next_cursor, None)` when it is composite or unterminated (returning `None` for
 /// interpolated template literals so the outer scanner still visits `${...}`).
-fn call_first_string_arg(input: &str, after_ident: usize) -> Option<(usize, Option<String>)> {
+fn call_first_string_arg(input: &str, args: &str) -> Option<(usize, Option<String>)> {
     let bytes = input.as_bytes();
-    let j = after_ident
-        + input[after_ident..]
-            .bytes()
-            .take_while(u8::is_ascii_whitespace)
-            .count();
-    if bytes.get(j) != Some(&b'(') {
-        return None;
-    }
-    let k = j
-        + 1
-        + input[j + 1..]
-            .bytes()
-            .take_while(u8::is_ascii_whitespace)
-            .count();
+    let k = input.len() - js_rest(args).len();
     if !matches!(bytes.get(k), Some(b'"' | b'\'' | b'`')) {
         return None;
     }
@@ -167,33 +154,203 @@ fn call_first_string_arg(input: &str, after_ident: usize) -> Option<(usize, Opti
     Some((end, val))
 }
 
-fn scan_edit_ident(
-    input: &str,
-    start: usize,
-    patches: &mut Vec<String>,
-    writes: &mut Vec<String>,
-) -> usize {
-    let bytes = input.as_bytes();
-    let mut i = start;
-    while i < bytes.len()
-        && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' || bytes[i] == b'$')
-    {
-        i += 1;
+#[derive(Default)]
+pub(crate) struct CellEdits {
+    pub patches: Vec<String>,
+    pub writes: Vec<String>,
+    pub uncertain: bool,
+}
+
+/// Skip trivia between a direct tool name, its selector and the call.
+fn js_rest(mut text: &str) -> &str {
+    loop {
+        text = text.trim_start_matches(|c: char| c.is_whitespace() || c == '\u{feff}');
+        if let Some(comment) = text.strip_prefix("/*") {
+            text = comment.split_once("*/").map_or("", |(_, tail)| tail);
+        } else if let Some(comment) = text.strip_prefix("//") {
+            text = comment
+                .split_once(['\r', '\n', '\u{2028}', '\u{2029}'])
+                .map_or("", |(_, tail)| tail);
+        } else {
+            return text;
+        }
     }
-    let name = &input[start..i];
-    if matches!(name, "apply_patch" | "writeFile" | "writeFileSync")
-        && let Some((next, val)) = call_first_string_arg(input, i)
-    {
-        if let Some(val) = val {
-            if name == "apply_patch" {
-                patches.push(val);
-            } else if is_literal_path(&val) {
-                writes.push(val);
+}
+
+// Consume the whole name so a prefix, including a Unicode combining mark,
+// cannot expose a false tool call. JavaScript also permits $ and both joiners.
+static JS_NAME: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^[$\p{ID_Continue}\u{200C}\u{200D}]+").expect("valid regex"));
+
+fn tool_use(rest: &str) -> Option<&str> {
+    let optional = rest.strip_prefix("?.");
+    let rest = js_rest(optional.unwrap_or(rest));
+    // A computed selector can also hand the tool off for a later call.
+    if rest.starts_with('[') {
+        return Some("");
+    }
+    let key = if optional.is_some() {
+        rest
+    } else {
+        js_rest(rest.strip_prefix('.')?)
+    };
+    let (name, tail) = key.split_at(JS_NAME.find(key)?.end());
+    call_args(tail).map(|_| name)
+}
+
+fn call_args(rest: &str) -> Option<&str> {
+    let rest = js_rest(rest);
+    js_rest(rest.strip_prefix("?.").unwrap_or(rest)).strip_prefix('(')
+}
+
+fn option_key(field: &str) -> Option<(&str, &str)> {
+    let (key, rest) = if field.starts_with(['"', '\'']) {
+        let end = scan_js_string(field.as_bytes(), 0)?;
+        let key = &field[1..end - 1];
+        // Decoding an escaped key could turn it into another cmd.
+        if key.contains('\\') {
+            return None;
+        }
+        (key, &field[end..])
+    } else {
+        field.split_at(JS_NAME.find(field)?.end())
+    };
+    // CMD_LITERAL only recognises whitespace between cmd and its colon.
+    let tail = if key == "cmd" {
+        rest.trim_start()
+    } else {
+        js_rest(rest)
+    };
+    Some((key, tail))
+}
+
+/// Skip a flat value or a shorthand property. CMD_LITERAL only recognises
+/// whitespace before a command string, so a comment there makes it opaque.
+fn after_option(rest: &str, cmd: bool) -> Option<&str> {
+    let Some(value) = rest.strip_prefix(':') else {
+        return (!cmd).then_some(rest);
+    };
+    if cmd {
+        let value = value.trim_start();
+        if !value.starts_with(['"', '\'', '`']) {
+            return None;
+        }
+        let end = scan_js_string(value.as_bytes(), 0)?;
+        return is_whole_lit(value, 0, end).then(|| js_rest(&value[end..]));
+    }
+    let mut tail = js_rest(value);
+    if tail.starts_with([',', '}']) {
+        return None;
+    }
+    // Skip quoted operands, grouped expressions and comments. A comma only
+    // separates options outside parentheses and brackets. Objects stay opaque.
+    let mut depth = 0_usize;
+    loop {
+        let at = tail.find([',', '}', '/', '{', '[', ']', '(', ')', '"', '\'', '`'])?;
+        let rest = &tail[at..];
+        tail = match rest.as_bytes()[0] {
+            b',' | b'}' if depth == 0 => return Some(rest),
+            b'(' | b'[' => {
+                depth += 1;
+                &rest[1..]
             }
+            b')' | b']' => {
+                depth = depth.checked_sub(1)?;
+                &rest[1..]
+            }
+            b'"' | b'\'' | b'`' => &rest[scan_js_string(rest.as_bytes(), 0)?..],
+            b'/' if matches!(rest.as_bytes().get(1), Some(b'/' | b'*')) => js_rest(rest),
+            b'/' | b',' => &rest[1..],
+            _ => return None,
+        };
+        debug_assert!(
+            tail.len() < rest.len(),
+            "a scalar token must advance the scanner"
+        );
+    }
+}
+
+/// Accept a single literal cmd in a flat options object. A spread, computed
+/// key or compound expression could replace it with another command.
+fn literal_command(args: &str) -> bool {
+    let Some(mut fields) = js_rest(args).strip_prefix('{') else {
+        return false;
+    };
+    let mut found = false;
+    while !js_rest(fields).starts_with('}') {
+        let Some((key, rest)) = option_key(js_rest(fields)) else {
+            return false;
+        };
+        let cmd = key == "cmd";
+        if cmd && found {
+            return false;
+        }
+        let Some(tail) = after_option(rest, cmd) else {
+            return false;
+        };
+        found |= cmd;
+        fields = tail;
+        let Some(rest) = fields.strip_prefix(',') else {
+            break;
+        };
+        fields = rest;
+    }
+    found
+        && js_rest(fields)
+            .strip_prefix('}')
+            .is_some_and(|tail| js_rest(tail).starts_with([',', ')']))
+}
+
+fn is_writer(name: &str) -> bool {
+    matches!(name, "apply_patch" | "writeFile" | "writeFileSync")
+}
+
+fn scan_edit_ident(input: &str, start: usize, edits: &mut CellEdits, reads: &[&str]) -> usize {
+    let text = &input[start..];
+    let Some(token) = JS_NAME.find(text) else {
+        return start + text.chars().next().expect("inside the cell").len_utf8();
+    };
+    let name = token.as_str();
+    let i = start + token.end();
+    let rest = js_rest(&input[i..]);
+    if name == "tools"
+        && let Some(tool) = tool_use(rest)
+        && tool != "exec_command"
+        && !is_writer(tool)
+    {
+        edits.uncertain |= !reads.iter().any(|t| t.eq_ignore_ascii_case(tool));
+    }
+    let Some(args) = call_args(rest) else {
+        return i;
+    };
+    if name == "exec_command" {
+        edits.uncertain = edits.uncertain || !literal_command(args);
+    } else if is_writer(name) {
+        let Some((next, val)) = call_first_string_arg(input, args) else {
+            edits.uncertain = true;
+            return i;
+        };
+        match val {
+            Some(patch) if name == "apply_patch" => edits.patches.push(patch),
+            Some(path) if is_literal_path(&path) => edits.writes.push(path),
+            _ => edits.uncertain = true,
         }
         return next;
     }
     i
+}
+
+/// A property called tools is not the execution namespace. After a spread
+/// the next name still starts an expression.
+fn after_dot(text: &str) -> &str {
+    if let Some(spread) = text.strip_prefix("..") {
+        return spread;
+    }
+    let member = js_rest(text);
+    match JS_NAME.find(member) {
+        Some(key) if key.as_str() == "tools" => &member[key.end()..],
+        _ => member,
+    }
 }
 
 /// Patch texts from `apply_patch(...)` and literal paths from `writeFile(...)` /
@@ -204,22 +361,21 @@ fn scan_edit_ident(
 /// matching the rest of this non-AST Codex cell scanner.
 #[must_use]
 pub fn codex_edit_targets(input: &str) -> (Vec<String>, Vec<String>) {
+    let edits = codex_cell_edits(input, &[]);
+    (edits.patches, edits.writes)
+}
+
+pub(crate) fn codex_cell_edits(input: &str, reads: &[&str]) -> CellEdits {
     let bytes = input.as_bytes();
-    let (mut patches, mut writes) = (Vec::new(), Vec::new());
+    let mut edits = CellEdits::default();
     let mut template_braces = Vec::new();
     let mut i = 0;
     while i < bytes.len() {
+        let start = i;
         match bytes[i] {
-            b'/' if bytes.get(i + 1) == Some(&b'/') => {
-                i = bytes[i + 2..]
-                    .iter()
-                    .position(|&b| b == b'\n')
-                    .map_or(bytes.len(), |p| i + 2 + p + 1);
-            }
-            b'/' if bytes.get(i + 1) == Some(&b'*') => {
-                i = input[i + 2..]
-                    .find("*/")
-                    .map_or(bytes.len(), |p| i + 2 + p + 2);
+            b'.' => i = bytes.len() - after_dot(&input[i + 1..]).len(),
+            b'/' if matches!(bytes.get(i + 1), Some(b'/' | b'*')) => {
+                i = bytes.len() - js_rest(&input[i..]).len();
             }
             b'"' | b'\'' => i = scan_js_string(bytes, i).unwrap_or(bytes.len()),
             b'`' => i = advance_template(bytes, i + 1, &mut template_braces),
@@ -240,13 +396,15 @@ pub fn codex_edit_targets(input: &str) -> (Vec<String>, Vec<String>) {
                 }
                 None => i += 1,
             },
-            b if b.is_ascii_alphabetic() || b == b'_' || b == b'$' => {
-                i = scan_edit_ident(input, i, &mut patches, &mut writes);
+            // Check possible names and advance whole non-ASCII characters.
+            b'a'..=b'z' | b'A'..=b'Z' | b'_' | b'$' | 0x80.. => {
+                i = scan_edit_ident(input, i, &mut edits, reads);
             }
             _ => i += 1,
         }
+        debug_assert!(i > start, "each token must advance the scanner");
     }
-    (patches, writes)
+    edits
 }
 
 /// Whether the string literal `lit` in `input` is a whole value rather than part of

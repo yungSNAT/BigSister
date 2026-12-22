@@ -353,6 +353,234 @@ fn a_codex_read_after_another_tool_call_is_not_an_unchanged_reread() {
 }
 
 #[test]
+fn codex_cells_forget_reads_only_when_an_edit_may_touch_the_file() {
+    for (cell, n) in [
+        (r#"tools.exec_command({cmd: "touch " + filename})"#, 0),
+        ("tools.exec_command(opts)", 0),
+        ("tools.exec_command\u{feff}(opts)", 0),
+        ("const kind = typeof tools\ntext(kind)", 1),
+        ("tools?.[name](opts)", 0),
+        ("tools.exec_command({cmd})", 0),
+        ("tools.exec_command({cmd: command})", 0),
+        ("tools.exec_command({cmd: `touch ${filename}`})", 0),
+        ("await tools.example_tool({})", 0),
+        ("await tools . custom_write ({})", 0),
+        ("tools[name]({})", 0),
+        ("tools[\n name /* from args[0] */\n]({})", 0),
+        ("const f = tools[name]", 0),
+        ("tools?.other({})", 0),
+        ("tools.other?.({})", 0),
+        ("tools.exec_command?.(opts)", 0),
+        ("tools.other /* note */ ({})", 0),
+        ("tools /* x */ . /* y */ other // z\n ({})", 0),
+        ("tools.exec_command /* note */ (opts)", 0),
+        ("tools.update_plan /* note */ ({})", 1),
+        ("const x = tools.other", 1),
+        ("tools.other /*", 1),
+        ("tools.other // trailing", 1),
+        ("const result = `${tools.other({})}`", 0),
+        ("tools.apply_patch(patch)", 0),
+        ("tools.apply_patch('unresolved')", 0),
+        ("tools.apply_patch('*** Add File: other.rs')", 1),
+        ("tools.writeFileSync('src/other.rs', text)", 1),
+        ("tools.writeFile('src/other.rs', text)", 1),
+        ("tools.writeFile('src/names.rs', text)", 0),
+        ("tools.writeFileSync(target, text)", 0),
+        ("fs.writeFile(path, text)", 0),
+        ("fs.writeFile('$target', text)", 0),
+        ("fs.writeFileSync('src/' + name, text)", 0),
+        ("fs.writeFileSync('src/names.rs', text)", 0),
+        ("fs.writeFileSync('src/other.rs', text)", 1),
+        ("fs.writeFile /* note */ ( /* x */ 'src/other.rs', text)", 1),
+        ("tools.view_image({path: 'image.png'})", 1),
+        ("tools.update_plan({})", 1),
+        ("const s = 'tools.example_tool({})'", 1),
+        ("// tools.example_tool({})", 1),
+        ("/* tools.example_tool({}) */", 1),
+        ("const s = `tools.example_tool({})`", 1),
+        ("tools.exec_command({cmd: 'cat other.rs'})", 1),
+        ("tools.exec_command({workdir: 'src', cmd: 'ls'})", 1),
+        (r#"tools.exec_command({"cmd": "pwd"})"#, 1),
+        ("tools.exec_command({cmd: 'pwd'}); tools.other({})", 0),
+        (
+            "tools.exec_command(opts); tools.exec_command({cmd: 'pwd'})",
+            0,
+        ),
+    ] {
+        assert_cell_rereads(cell, n);
+    }
+}
+
+fn assert_cell_rereads(cell: &str, n: u32) {
+    use crate::detectors::codex_tests::{exec, function_call, in_window, replay};
+    let cat = |id| function_call(id, "cat src/names.rs");
+    let mut d = Rereads::default();
+    replay(&mut d, &in_window(&[cat("a"), exec("b", cell), cat("c")]));
+    assert_eq!(
+        table_cells(&d, "By agent and scope", &["unchanged_rereads"]),
+        json!([[n]]),
+        "{cell}"
+    );
+}
+
+#[test]
+fn tools_must_be_a_whole_js_identifier() {
+    for cell in [
+        "_tools.other({})",
+        "$tools.other({})",
+        "mytools.other({})",
+        "πtools.other({})",
+        "a\u{301}tools.other({})",
+        "a\u{200c}tools.other({})",
+        "a\u{200d}tools.other({})",
+        "πexec_command(opts)",
+        "toolsπ.other({})",
+        "result.tools.map(x => x.name)",
+        "result?.tools.map(x => x.name)",
+        "result. /* member */ tools.map(x => x.name)",
+        "result.toolstools.map(x => x.name)",
+    ] {
+        assert_cell_rereads(cell, 1);
+    }
+    assert_cell_rereads("tools.π({})", 0);
+    assert_cell_rereads("[...tools.other({})]", 0);
+    assert_cell_rereads("\u{feff}tools.other({})", 0);
+    assert_cell_rereads("tools.exec_command({π: 1, cmd: 'pwd'})", 1);
+    assert_cell_rereads("tools.other({})", 0);
+}
+
+#[test]
+fn command_options_end_at_the_argument_boundary() {
+    assert_cell_rereads("tools.exec_command({cmd: 'pwd'} && opts)", 0);
+    assert_cell_rereads("exec_command({cmd: 'pwd', workdir} /* note */ || opts)", 0);
+    assert_cell_rereads("exec_command({cmd: 'pwd'} /* note */, signal)", 1);
+}
+
+#[test]
+fn only_the_command_needs_a_single_literal() {
+    assert_cell_rereads(
+        "tools.exec_command({cmd:'pwd', yield_time_ms: limits['shell']})",
+        1,
+    );
+    assert_cell_rereads("exec_command({dir: dirs[index], cmd:'pwd'})", 1);
+    assert_cell_rereads("exec_command({cmd:'pwd', n: limits['}'], ...opts})", 0);
+    assert_cell_rereads(
+        "tools.exec_command({cmd: 'pwd', yield_time_ms: (60000 / 2)})",
+        1,
+    );
+    assert_cell_rereads("exec_command({n: ((a, b) / 2), cmd: 'pwd'})", 1);
+    assert_cell_rereads("exec_command({cmd:'pwd', n: (a, b), ...opts})", 0);
+    assert_cell_rereads("exec_command({cmd:'pwd', n: (1})", 0);
+    assert_cell_rereads("exec_command({cmd:'pwd', n: 1)})", 0);
+    assert_cell_rereads("tools.exec_command({cmd: 'pwd', workdir: dir ?? '.'})", 1);
+    assert_cell_rereads("exec_command({workdir: 'src/' + dir, cmd: 'pwd'})", 1);
+    assert_cell_rereads("exec_command({cmd: 'pwd', dir: base ?? '})', ...opts})", 0);
+    assert_cell_rereads("exec_command({cmd: 'pwd', dir: 'broken})", 0);
+    assert_cell_rereads("exec_command({cmd: dir ?? 'pwd'})", 0);
+}
+
+#[test]
+fn comments_in_command_options_are_not_delimiters() {
+    assert_cell_rereads(
+        "tools.exec_command({cmd:'pwd', yield_time_ms: 1000 / 2})",
+        1,
+    );
+    assert_cell_rereads("tools.exec_command({cmd:'pwd', n: 10 /* } */})", 1);
+    assert_cell_rereads(
+        "tools.exec_command({cmd:'pwd', yield_time_ms: 60000 /* ms */ / 2})",
+        1,
+    );
+    assert_cell_rereads(
+        "tools.exec_command({cmd:'pwd', n: 12 / /* , } */ 2, ...opts})",
+        0,
+    );
+    assert_cell_rereads(
+        "tools.exec_command({cmd: 'pwd', yield_time_ms: 10 /* } */, ...opts})",
+        0,
+    );
+    assert_cell_rereads(
+        "tools.exec_command({cmd: 'pwd', workdir: /* root */ 'src'})",
+        1,
+    );
+    assert_cell_rereads("exec_command({n: 1 // },\n, cmd: 'pwd'})", 1);
+}
+
+#[test]
+fn quoted_keys_cannot_hide_command_overrides() {
+    assert_cell_rereads("tools.exec_command({cmd:'pwd', 'x})':0, ...opts})", 0);
+    assert_cell_rereads("tools.exec_command({cmd:'pwd', 'x})':0})", 1);
+    assert_cell_rereads(r"exec_command({cmd:'pwd', '\x63md': other})", 0);
+    assert_cell_rereads("exec_command({cmd:'pwd', 'broken})", 0);
+}
+
+#[test]
+fn line_comments_end_at_js_line_terminators() {
+    for sep in ["\r", "\n", "\r\n", "\u{2028}", "\u{2029}"] {
+        assert_cell_rereads(
+            &format!("tools.exec_command({{cmd:'pwd', n:1 // }}{sep}, ...opts\n}})"),
+            0,
+        );
+        assert_cell_rereads(&format!("// note{sep}tools.other({{}})"), 0);
+        assert_cell_rereads(
+            &format!("exec_command({{cmd:'pwd', n:1 // ignored{sep}}})"),
+            1,
+        );
+    }
+}
+
+#[test]
+fn only_a_single_whole_literal_resolves_a_codex_command() {
+    for cmd in [
+        "{cmd: 'pwd', cmd: 'ls'}",
+        "{cmd: 'pwd', ...options}",
+        "{cmd: 'pwd', [field]: replacement}",
+        "{cmd: 'pwd', env: {a: 1}, cmd: other}",
+        "{cmd: 'pwd' + flags}",
+        "{cmd: 'pwd'.trim()}",
+        "{cmd: 'pwd'",
+        "{cmd: 'pwd",
+        "{cmd: 'pwd', n: 1",
+        "{cmd: 'pwd', n: }",
+        "{cmd: 'pwd', incomplete",
+        "{cmd: 'pwd', invalid + 1}",
+        "{cmd: 'pwd', cmd}",
+        "{n: 1}",
+        "{}",
+    ] {
+        assert_cell_rereads(&format!("exec_command({cmd})"), 0);
+    }
+    assert_cell_rereads("exec_command({cmd: 'pwd', yield_time_ms: 10,})", 1);
+    assert_cell_rereads("exec_command({n: 1, cmd: 'pwd'})", 1);
+    assert_cell_rereads("tools.exec_command({cmd: 'pwd', yield_time_ms})", 1);
+    assert_cell_rereads("tools.exec_command({workdir, cmd: 'pwd'})", 1);
+    assert_cell_rereads(
+        "tools.exec_command({cmd: 'pwd', workdir /* repo root */})",
+        1,
+    );
+    assert_cell_rereads("tools.exec_command({cmd /* x */: 'touch x'})", 0);
+    assert_cell_rereads("tools.exec_command(/* note */ {cmd: 'pwd'})", 1);
+    assert_cell_rereads("tools.exec_command({/*a*/cmd: 'pwd' /*b*/, /*c*/})", 1);
+    assert_cell_rereads("tools.exec_command({cmd: /* note */ 'touch f'})", 0);
+    assert_cell_rereads(&"tools.exec_command({cmd});".repeat(2_000), 0);
+}
+
+#[test]
+fn an_uncertain_cell_still_counts_reads_but_cannot_establish_unchanged_ones() {
+    use crate::detectors::codex_tests::{exec, in_window, replay};
+    let mut d = Rereads::default();
+    let cat = "tools.exec_command({cmd: 'cat src/names.rs'}); fs.readFile('other.rs')";
+    let mixed = format!("{cat}; tools.other({{}}); {cat}");
+    replay(
+        &mut d,
+        &in_window(&[exec("a", cat), exec("b", &mixed), exec("c", cat)]),
+    );
+    assert_eq!(
+        table_cells(&d, "By agent and scope", &["reads", "unchanged_rereads"]),
+        json!([[8, 0]])
+    );
+}
+
+#[test]
 fn cd_sed_ei_case_and_dot_slash_normalisation_govern_unchanged_rereads() {
     // Changing directory clears prior relative reads; sed -Ei clears state.
     assert_eq!(

@@ -279,13 +279,18 @@ pub(super) fn claude_edit_paths(b: &Value) -> Vec<String> {
 
 /// File paths patched or written by a Codex `apply_patch` function call or `exec` cell.
 pub(super) fn codex_patch_paths(r: &Record<'_>) -> Vec<String> {
+    codex_edits(r, &[]).0
+}
+
+/// Known edit paths and whether the call could also have changed other files.
+pub(super) fn codex_edits(r: &Record<'_>, reads: &[&str]) -> (Vec<String>, bool) {
     let Some(p) = r.value.get("payload") else {
-        return Vec::new();
+        return (Vec::new(), false);
     };
     match p.get("type").and_then(Value::as_str) {
         Some("function_call") if name_of(p) == "apply_patch" => {
             let Some(raw) = p.get("arguments").and_then(Value::as_str) else {
-                return Vec::new();
+                return (Vec::new(), true);
             };
             let text = serde_json::from_str::<Value>(raw)
                 .ok()
@@ -296,19 +301,23 @@ pub(super) fn codex_patch_paths(r: &Record<'_>) -> Vec<String> {
                         .map(str::to_owned)
                 })
                 .unwrap_or_else(|| raw.to_owned());
-            patch_headers(&text)
+            let paths = patch_headers(&text);
+            let unknown = paths.is_empty();
+            (paths, unknown)
         }
         Some("custom_tool_call") if name_of(p) == "exec" => {
             let Some(input) = p.get("input").and_then(Value::as_str) else {
-                return Vec::new();
+                return (Vec::new(), true);
             };
-            let (patches, mut paths) = crate::shell::codex_edit_targets(input);
-            for text in patches {
-                paths.extend(patch_headers(&text));
+            let mut edits = crate::shell::codex_cell_edits(input, reads);
+            for text in edits.patches {
+                let paths = patch_headers(&text);
+                edits.uncertain |= paths.is_empty();
+                edits.writes.extend(paths);
             }
-            paths
+            (edits.writes, edits.uncertain)
         }
-        _ => Vec::new(),
+        _ => (Vec::new(), false),
     }
 }
 
