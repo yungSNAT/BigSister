@@ -239,13 +239,16 @@ fn input_costs_use_each_reply_price_and_cache_lifetime_before_rounding() {
     usage["cache_creation_input_tokens"] = json!(2_000_000);
     usage["cache_creation"]["ephemeral_5m_input_tokens"] = json!(1_000_000);
     usage["cache_creation"]["ephemeral_1h_input_tokens"] = json!(1_000_000);
+    let mut unpriced = cached.clone();
+    unpriced["message"]["id"] = json!("b");
+    unpriced["message"]["usage"]["cache_read_input_tokens"] = json!(2_000_000);
     file(
         &mut m,
         false,
         &[
-            (cached.clone(), Some(4.0), true),
-            (cached, Some(4.0), true),
-            (reply("b", &json!(1_000_000)), None, true),
+            (cached.clone(), Some(3.0), true),
+            (cached, Some(3.0), true),
+            (unpriced, None, true),
             (reply("c", &json!(1_000_000)), Some(10.0), false),
             // Together these add $0.008. Rounding each reply first would lose both.
             (reply("e", &json!(2_000)), Some(2.0), true),
@@ -264,22 +267,17 @@ fn input_costs_use_each_reply_price_and_cache_lifetime_before_rounding() {
             ..Opts::default()
         };
         let summary: BTreeMap<_, _> = m.section(&opts).summary.into_iter().collect();
-        [
+        let keys = [
             "uncached_input_usd_est",
             "cache_write_usd_est",
             "cache_read_usd_est",
             "replies_unpriced",
-        ]
-        .map(|key| summary[key].clone())
+            "unpriced_input_tokens",
+        ];
+        json!(keys.map(|key| &summary[key]))
     };
-    assert_eq!(
-        split(None),
-        [json!(5.01), json!(13.0), json!(0.2), json!(1)]
-    );
-    assert_eq!(
-        split(Some(2.0)),
-        [json!(5.01), json!(6.5), json!(0.1), json!(0)]
-    );
+    assert_eq!(split(None), json!([4.01, 9.75, 0.15, 1, 5_000_000]));
+    assert_eq!(split(Some(2.0)), json!([5.01, 13.0, 0.3, 0, 0]));
 }
 
 /// The ranks of subagent files `subs` after the main file `parent`.
