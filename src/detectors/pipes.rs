@@ -293,7 +293,7 @@ impl Detector for Pipes {
                     .to_owned(),
                 "Fix: set -o pipefail before the pipe, or keep the runner's own exit status."
                     .to_owned(),
-                "An exit mask ends a command with || true, || :, ; true, ; :, || exit 0 or ; exit 0, so the command reports success whatever happened. A mask after a clean-up (rm, rmdir, kill, pkill, killall, taskkill, mkdir, or docker rm, rmi, stop or kill) or a search or comparison (grep, rg, diff, cmp or test) is not counted; a mask inside quotes or mid-command is not seen. Exit masked showed an error counts those whose output still showed a failure or an error line."
+                "An exit mask can hide a failure with true, :, exit 0 or || echo, or let another command replace a runner's status after set +e. The check follows ssh and shell -c commands, including masks before later commands. It skips standalone clean-ups, searches and comparisons. Exit masked showed an error counts calls that reported success but printed a failure or an error line."
                     .to_owned(),
                 "Failed then neither rerun nor mentioned counts distinct Claude Code and Codex commands that failed with an error line. A rerun or a reply identifying the failure clears it. A generic acknowledgement applies only to a single pending failure. A direct curl response reporting a JSON error also counts if the next reply claims success. Tool refusals and exit 1 from grep, rg, diff, cmp or test do not count. Only paired Codex results qualify."
                     .to_owned(),

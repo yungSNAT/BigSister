@@ -1037,6 +1037,129 @@ fn build_and_lint_runs_and_other_filters() {
 }
 
 #[test]
+fn exit_masks_are_commands_in_shell_context() {
+    for cmd in [
+        "make lint || true; make build",
+        "make lint || echo skipped",
+        "make || true || exit 1",
+        "make || rm -f build.lock || true",
+        "make && set -e || true",
+        "make||echo skipped; make build",
+        "make || echo 'failed' >&2",
+        "make || :\nmake build",
+        "make; exit 0; echo ignored",
+        "ssh -p 2222 build-box 'make || true'",
+        "ssh build-box 'bash -lc \"make || echo failed\"'",
+        "bash -c 'make || true'",
+        "bash --norc -cx 'make || true'",
+        "bash -c -- 'make || true'",
+        "bash -c -x 'make || true'",
+        "bash -o pipefail -c 'make || true'",
+        "bash -euo pipefail -c 'make || true'",
+        "bash +e -c 'make || true'",
+        "bash +o errexit -c 'make || true'",
+        "bash --rcfile config -c 'make || true'",
+        "bash -c -o pipefail 'make || true'",
+        "sh -ec 'make || :'",
+        "set +e; make lint; make build",
+        "set -o pipefail; set +e; make | cat; echo done",
+        "set +e; make; echo $?",
+        "set +e; make; rc=$?; echo $rc",
+        "set +o errexit; make; echo done",
+        "set +e\nmake\nset -e",
+        "git branch -D stale && make clean || true",
+        "git branch --list || true",
+        "git branch feature || true",
+        "git branch -- -D name || true",
+        "git branch -D || true",
+        "git branch -D --quiet || true",
+        "git branch -D --list || true",
+        "git branch -D '' || true",
+        "git branch -D -- || true",
+        "git branch -- --delete branch || true",
+        "git status || true",
+        "cargo test && git branch -D tmp || true",
+        "make | grep ok || true",
+    ] {
+        assert!(masks_exit(cmd), "{cmd}");
+    }
+}
+
+#[test]
+fn exit_masks_ignore_literals_and_standalone_cleanups() {
+    for cmd in [
+        "echo 'make || true'",
+        "echo 'make || echo ignored'",
+        "bash script.sh 'make || true'",
+        "bash --norc 'make || true'",
+        "bash --restricted 'make || true'",
+        "bash -- 'make || true'",
+        "bash -c -- 'echo ok'; echo done",
+        "bash +c 'make || true'",
+        "bash -- -c 'make || true'",
+        "bash -c; echo ok",
+        "CI=1; echo ok",
+        "ssh -p 2222; echo ok",
+        r#"ssh host "ssh next 'sh -c \"make || true\"'""#,
+        "sh -c 'echo ok' 'make || true'",
+        "make # || true",
+        "make && true",
+        "make | true",
+        "make & true",
+        "make || echo failure; exit 1",
+        "make || echo failure && exit 1",
+        "make || true; false",
+        "make || true; return 1",
+        "git branch -d old || true",
+        "git branch -D old || true",
+        "git branch -D v || true",
+        "git branch --delete old || true",
+        "git branch --quiet -D old || true",
+        "git branch -D --quiet old || true",
+        "git branch -qD old || true",
+        "git branch --delete -- old || true",
+        "/usr/bin/git branch -d old || true",
+        "ssh build-box 'rm tmp || true'",
+        "echo ok; rm tmp || true",
+        "grep x file || echo absent",
+        "ssh build-box",
+    ] {
+        assert!(!masks_exit(cmd), "{cmd}");
+    }
+}
+
+#[test]
+fn exit_masks_need_a_replacement_status_in_the_same_shell() {
+    for cmd in [
+        "set +e",
+        "set +e; make |",
+        "set +e; make",
+        "set +e; make; rc=$?; exit $rc",
+        "set +e; make | cat; exit ${PIPESTATUS[0]}",
+        "set +e; make | cat",
+        "set +e; make | cat || recover",
+        "set +e; make & echo done",
+        "set +e; make; exit $?",
+        "set +e; make; exit 1",
+        "set +e; make; false",
+        "set +e; make && echo done",
+        "set +e; echo ok; make",
+        "set +e | cat; make; echo ok",
+        "true | set +e; make; echo ok",
+        "set +e & make; echo ok",
+        "(set +e); make; echo ok",
+        "true || set +e; make; echo ok",
+        "set +e; make || exit 1; echo ok",
+        "set +e; make || recover",
+        "set +e; grep x file; echo ok",
+        "set -e; make; echo done",
+        "set +e; set -e; make; echo done",
+    ] {
+        assert!(!masks_exit(cmd), "{cmd}");
+    }
+}
+
+#[test]
 fn exit_masks_and_error_lines() {
     for masked in [
         "./scripts/migrate.sh || true",
@@ -1053,6 +1176,7 @@ fn exit_masks_and_error_lines() {
     // No command, or one of assignments only, has no program to expect a failure of.
     assert!(!failure_expected("", 1));
     assert!(!failure_expected("CI=1", 1));
+    assert!(failure_expected("git branch -D tmp || true", 2));
     assert!(!masks_exit("echo 'a || true'"));
     for text in [
         "error[E0308]: mismatched types",
