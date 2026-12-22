@@ -229,6 +229,59 @@ fn file(m: &mut Models, subagent: bool, records: &[At]) {
     m.end(&s);
 }
 
+#[test]
+fn input_costs_use_each_reply_price_and_cache_lifetime_before_rounding() {
+    let mut m = models();
+    let mut cached = reply("a", &json!(1_000_000));
+    cached["message"]["model"] = json!("claude-sonnet-5-5");
+    let usage = &mut cached["message"]["usage"];
+    usage["cache_read_input_tokens"] = json!(1_000_000);
+    usage["cache_creation_input_tokens"] = json!(2_000_000);
+    usage["cache_creation"]["ephemeral_5m_input_tokens"] = json!(1_000_000);
+    usage["cache_creation"]["ephemeral_1h_input_tokens"] = json!(1_000_000);
+    file(
+        &mut m,
+        false,
+        &[
+            (cached.clone(), Some(4.0), true),
+            (cached, Some(4.0), true),
+            (reply("b", &json!(1_000_000)), None, true),
+            (reply("c", &json!(1_000_000)), Some(10.0), false),
+            // Together these add $0.008. Rounding each reply first would lose both.
+            (reply("e", &json!(2_000)), Some(2.0), true),
+            (reply("f", &json!(2_000)), Some(2.0), true),
+        ],
+    );
+    file(
+        &mut m,
+        true,
+        &[(reply("d", &json!(500_000)), Some(2.0), true)],
+    );
+    let split = |rate| {
+        let opts = Opts {
+            usd_per_mtok: rate,
+            limit: 1,
+            ..Opts::default()
+        };
+        let summary: BTreeMap<_, _> = m.section(&opts).summary.into_iter().collect();
+        [
+            "uncached_input_usd_est",
+            "cache_write_usd_est",
+            "cache_read_usd_est",
+            "replies_unpriced",
+        ]
+        .map(|key| summary[key].clone())
+    };
+    assert_eq!(
+        split(None),
+        [json!(5.01), json!(13.0), json!(0.2), json!(1)]
+    );
+    assert_eq!(
+        split(Some(2.0)),
+        [json!(5.01), json!(6.5), json!(0.1), json!(0)]
+    );
+}
+
 /// The ranks of subagent files `subs` after the main file `parent`.
 fn ranks(parent: &[At], subs: &[&[At]]) -> Vec<&'static str> {
     let mut m = models();
@@ -355,6 +408,13 @@ fn cost_of(prices: Prices, model: &str, cache: [u64; 2], rate: Option<f64>) -> (
     let mut m = Models::new(Rc::new(prices));
     file(&mut m, false, &[(v, Some(2.0), true)]);
     let t = m.diff_totals(rate);
+    // These cases use whole cents. The split must respect the same price
+    // source and model-specific cache rates as the total, including unpriced replies.
+    let sum: f64 = m.input_costs.iter().map(|cost| cost.usd(rate)).sum();
+    assert!(
+        (sum - t.input_usd).abs() < 1e-9,
+        "{model} {cache:?} {rate:?}"
+    );
     (t.input_usd, t.unpriced_replies)
 }
 

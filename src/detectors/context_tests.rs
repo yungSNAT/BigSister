@@ -32,6 +32,88 @@ fn apportion_splits_by_largest_remainder() {
     assert_eq!(apportion(0, &[3, 4]), [0, 0]);
 }
 
+fn segment_report() -> Section {
+    let s = Session {
+        agent: Agent::Claude,
+        subagent: false,
+    };
+    let mut d = Context::default();
+    let old = "a".repeat(64);
+    let new = "b".repeat(64);
+    let blob = |hash: &str, text: &str| {
+        json!({"type":"api-request-blob","hash":hash,
+        "message":{"role":"user","content":[{"type":"text","text":text}]}})
+    };
+    for v in [
+        json!({"type":"api-request-shape","shapeHash":"s","shape":{"system":[{"text":"ππ"}]}}),
+        blob(&old, "teacup"),
+        blob(&new, "ok"),
+        json!({"type":"api-request","id":"base","shapeHash":"s","keep":0,"tail":[old,new]}),
+        json!({"type":"api-request","id":"next","shapeHash":"s","base":"base","keep":1,"tail":[new]}),
+        json!({"type":"assistant","requestRef":"next","message":{"usage":{
+            "input_tokens":1,"cache_read_input_tokens":5,"cache_creation_input_tokens":4}}}),
+        json!({"type":"assistant","requestRef":"next","message":{"usage":{"input_tokens":99}}}),
+        json!({"type":"api-request-shape","shapeHash":"blank","shape":{}}),
+        json!({"type":"api-request","shapeHash":"blank","id":"empty","keep":0,"tail":[]}),
+        json!({"type":"assistant","requestRef":"empty","message":{"usage":{"input_tokens":7}}}),
+        json!({"type":"api-request","shapeHash":"s","id":"missing","keep":0,"tail":["c".repeat(64)]}),
+        json!({"type":"assistant","requestRef":"missing","message":{"usage":{"input_tokens":999}}}),
+    ] {
+        d.record(
+            &s,
+            &Record {
+                value: &v,
+                in_window: v["id"] != "base",
+            },
+        );
+    }
+    d.end(&s);
+    d.section(&Opts {
+        limit: 10,
+        ..Opts::default()
+    })
+}
+
+#[test]
+fn cache_boundaries_restart_for_each_request_even_with_only_one_segment() {
+    let mut context = Context::default();
+    for weights in [[3, 0, 0], [0, 3, 0], [0, 0, 3], [0, 0, 0]] {
+        context.add_segments(
+            InputUsage {
+                total: 9,
+                read: 4,
+                write: 3,
+            },
+            weights,
+        );
+    }
+    assert_eq!(context.segments, [[4, 3, 2]; 4]);
+}
+
+#[test]
+fn cache_boundaries_cross_retained_and_added_messages() {
+    let report = segment_report();
+    let table = &report.tables[3];
+    assert_eq!(
+        table.columns,
+        [
+            "segment",
+            "est_cache_read_tokens",
+            "est_cache_write_tokens",
+            "est_uncached_tokens"
+        ]
+    );
+    assert_eq!(
+        json!(table.rows),
+        json!([
+            ["system and tools", 2, 0, 0],
+            ["retained messages", 3, 3, 0],
+            ["tail messages", 0, 1, 1],
+            ["unattributed", 0, 0, 7],
+        ])
+    );
+}
+
 /// Claude Code sends text content as one text block, and consecutive user records as
 /// one message holding their blocks, up to `MAX_RUN` records; a reply ends a run.
 #[test]
