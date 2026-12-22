@@ -331,7 +331,7 @@ impl Rereads {
         let name = name_of(b);
         let clears = match name {
             "Bash" | "PowerShell" => may_write(input_str(b, "command").unwrap_or("")),
-            _ => !compaction::CLAUDE_EDIT_TOOLS.contains(&name) && !reads_only(name),
+            _ => !compaction::CLAUDE_EDIT_TOOLS.contains(&name) && !reads_only(s.agent, name),
         };
         if clears {
             self.seen.clear();
@@ -392,7 +392,7 @@ impl Rereads {
                 Some("function_call" | "custom_tool_call")
             )
         {
-            if !reads_only(name_of(p)) {
+            if !reads_only(s.agent, name_of(p)) {
                 self.seen.clear();
             }
         } else if !self.codex.record(r)
@@ -552,7 +552,21 @@ const READ_ONLY_TOOLS: [&str; 11] = [
     "view_image",
 ];
 
-fn reads_only(name: &str) -> bool {
+fn reads_only(agent: Agent, name: &str) -> bool {
+    // A built-in name on one agent can name a custom tool on another.
+    if matches!(
+        (agent, name),
+        (
+            Agent::Claude,
+            "TaskGet" | "TaskList" | "ToolSearch" | "EnterPlanMode" | "ExitPlanMode"
+        ) | (Agent::OpenCode, "list")
+            | (
+                Agent::Qwen,
+                "list_directory" | "read_many_files" | "web_fetch" | "web_search"
+            )
+    ) {
+        return true;
+    }
     READ_ONLY_TOOLS.iter().any(|t| t.eq_ignore_ascii_case(name))
 }
 

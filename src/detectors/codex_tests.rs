@@ -143,6 +143,21 @@ pub(super) fn not_paired(lines: &[(bool, String)]) -> (Value, Value) {
 }
 
 #[test]
+fn only_exec_custom_calls_run_the_embedded_commands() {
+    let input = commands(&["cargo test || true"]);
+    let preview = json!({
+        "type": "response_item",
+        "payload": {"type": "custom_tool_call", "name": "preview", "input": input, "call_id": "a"}
+    });
+    let mut d = Pipes::default();
+    replay(
+        &mut d,
+        &in_window(&[preview.to_string(), exec("b", &input)]),
+    );
+    assert_eq!(summary(&d, "exit_masked"), 1, "only the exec call ran");
+}
+
+#[test]
 fn results_printed_inside_lists_and_objects_pair_in_order() {
     let status_diff = commands(&["git status", "git diff"]);
     let lines = in_window(&[

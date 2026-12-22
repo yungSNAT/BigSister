@@ -176,6 +176,10 @@ fn reads_with_no_path_are_not_reads() {
 /// `edit <path>`, `write <path>`, `tool <name> <command>`, `compact` or a shell
 /// command.
 fn unchanged(steps: &[&str]) -> Value {
+    unchanged_for(Agent::Claude, steps)
+}
+
+fn unchanged_for(agent: Agent, steps: &[&str]) -> Value {
     let lines: Vec<(bool, String)> = steps
         .iter()
         .enumerate()
@@ -204,7 +208,7 @@ fn unchanged(steps: &[&str]) -> Value {
         })
         .collect();
     let s = Session {
-        agent: Agent::Claude,
+        agent,
         subagent: false,
     };
     let mut d = Rereads::default();
@@ -303,6 +307,28 @@ fn a_read_after_a_tool_that_may_write_is_not_an_unchanged_reread() {
         ]),
         json!([[0, 2]])
     );
+}
+
+#[test]
+fn read_only_tools_preserve_prior_reads_only_for_their_agent() {
+    let read = "read /repo/src/names.rs";
+    for (agent, tool) in [
+        (Agent::Claude, "TaskGet"),
+        (Agent::Claude, "TaskList"),
+        (Agent::Claude, "ToolSearch"),
+        (Agent::Claude, "EnterPlanMode"),
+        (Agent::Claude, "ExitPlanMode"),
+        (Agent::OpenCode, "list"),
+        (Agent::Qwen, "list_directory"),
+        (Agent::Qwen, "read_many_files"),
+        (Agent::Qwen, "web_fetch"),
+        (Agent::Qwen, "web_search"),
+    ] {
+        let call = format!("tool {tool}");
+        let steps = [read, &call, read];
+        assert_eq!(unchanged_for(agent, &steps), json!([[0, 1]]), "{tool}");
+        assert_eq!(unchanged_for(Agent::Pi, &steps), json!([[0, 0]]), "{tool}");
+    }
 }
 
 #[test]
