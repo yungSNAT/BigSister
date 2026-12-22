@@ -396,7 +396,8 @@ pub(crate) fn codex_cell_edits(input: &str, reads: &[&str]) -> CellEdits {
                 }
                 None => i += 1,
             },
-            b if b.is_ascii_alphabetic() || matches!(b, b'_' | b'$') || !b.is_ascii() => {
+            // Check possible names and advance whole non-ASCII characters.
+            b'a'..=b'z' | b'A'..=b'Z' | b'_' | b'$' | 0x80.. => {
                 i = scan_edit_ident(input, i, &mut edits, reads);
             }
             _ => i += 1,
