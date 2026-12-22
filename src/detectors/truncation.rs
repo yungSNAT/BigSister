@@ -21,6 +21,10 @@ const SCAN_WINDOW: usize = 4096;
 // over 12 KiB from either end of the UTF-8 result.
 const NOTICE_WINDOW: usize = 16 * 1024;
 
+static NOTICE_HINT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\[puritanical: | hidden: rtk recall |(?i-u:truncated)").expect("valid regex")
+});
+
 static CUT_NOTICE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
         r"^(?:\.\.\. \[puritanical: (?:elided [1-9][0-9,]* ",
@@ -28,16 +32,17 @@ static CUT_NOTICE: LazyLock<Regex> = LazyLock::new(|| {
         r"|rebound compressed output to [1-9][0-9,]* chars)\.",
         r"(?: Full output: .+ \(grep it, do not re-run\))?\] \.\.\.",
         r"|[ \t]*(?:\+[1-9][0-9]* more (?:files|in .+) )?",
-        r"\[\+[1-9][0-9]* hidden: rtk recall [0-9a-f]{16}\])$",
+        r"\[\+[1-9][0-9]* hidden: rtk recall [0-9a-f]{16}\]",
+        r"|(?i:[ \t]*(?:warning: |\.\.\. )?output (?:was )?truncated",
+        r"(?:(?:: | (?:after|at|to|from|by) )[0-9][0-9,]*",
+        r"(?: (?:chars?|characters?|lines?|tokens?|bytes?))?)?(?:[.!…]+| \.\.\.)?[ \t]*))$",
     ))
     .expect("valid regex")
 });
 
-const MARKERS: [&str; 17] = [
+const MARKERS: [&str; 15] = [
     "<persisted-output>",
     "output too long",
-    "output truncated",
-    "output was truncated",
     "[truncated",
     "[output truncated",
     "lines truncated",
@@ -253,19 +258,41 @@ fn has_bounded_notice(text: &str) -> bool {
 }
 
 fn has_cut_notice(text: &str) -> bool {
-    if !text.contains("[puritanical: ") && !text.contains(" hidden: rtk recall ") {
+    if !NOTICE_HINT.is_match(text) {
         return false;
     }
-    let mut fenced = false;
-    for line in text.lines() {
+    let mut fence = None;
+    let mut lines = text.lines().peekable();
+    while let Some(line) = lines.next() {
         let trimmed = line.trim_start();
-        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
-            fenced = !fenced;
-        } else if !fenced && CUT_NOTICE.is_match(line) {
+        if let Some((marker, width)) = fence {
+            let close = trimmed.trim_end();
+            if close.len() >= width && close.trim_start_matches(marker).is_empty() {
+                fence = None;
+            }
+        } else if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            let marker = char::from(trimmed.as_bytes()[0]);
+            let info = trimmed.trim_start_matches(marker);
+            if marker == '~' || !info.contains('`') {
+                fence = Some((marker, trimmed.len() - info.len()));
+            }
+        } else if CUT_NOTICE.is_match(line) || codex_header(line, lines.peek().copied()) {
             return true;
         }
     }
     false
+}
+
+/// Codex reports the original token and line counts on consecutive lines.
+fn codex_header(line: &str, next: Option<&str>) -> bool {
+    let count =
+        |s: &str| !s.is_empty() && !s.starts_with('0') && s.bytes().all(|b| b.is_ascii_digit());
+    line.strip_prefix("Warning: truncated output (original token count: ")
+        .and_then(|n| n.strip_suffix(')'))
+        .is_some_and(count)
+        && next
+            .and_then(|s| s.strip_prefix("Total output lines: "))
+            .is_some_and(count)
 }
 
 fn has_marker(text: &str) -> bool {
@@ -301,8 +328,33 @@ mod tests {
     }
 
     #[test]
+    fn a_codex_warning_needs_both_complete_counts() {
+        let head = "Warning: truncated output (original token count: 5332)";
+        let body = "Total output lines: 178";
+        for end in ["\n", "\r\n"] {
+            let warning = format!("{head}{end}{body}{end}");
+            assert!(text_looks_truncated(&format!("Output:{end}{warning}tail")));
+            assert!(!text_looks_truncated(&format!("~~~{end}{warning}~~~")));
+        }
+        for n in ["", "0", "-1", "1x", "12 lines"] {
+            assert!(!text_looks_truncated(&format!(
+                "{head}\nTotal output lines: {n}"
+            )));
+            let invalid = head.replace("5332", n);
+            assert!(!text_looks_truncated(&format!("{invalid}\n{body}")));
+        }
+        assert!(!text_looks_truncated(head));
+        assert!(!text_looks_truncated(&format!("{head}\n\n{body}")));
+        assert!(!text_looks_truncated(&format!("Example: {head}\n{body}")));
+    }
+
+    #[test]
     fn compressor_notices_require_the_whole_line() {
         for notice in [
+            "OUTPUT WAS TRUNCATED.",
+            "Output truncated",
+            "Warning: output truncated after 1500 characters",
+            "output truncated: 40 lines",
             "... [puritanical: elided 500 lines, kept first 60, last 40.] ...",
             "... [puritanical: elided 320 array items. Full output: saved.log (grep it, do not re-run)] ...",
             "... [puritanical: rebound compressed output to 8,000 chars.] ...",
@@ -320,6 +372,30 @@ mod tests {
             "... [puritanical: line repeated 4×] ..."
         ));
         assert!(text_looks_truncated("run recall 42 for full output"));
+    }
+
+    #[test]
+    fn only_matching_fences_end_examples() {
+        for example in [
+            "````md\n```\nOutput truncated\n```\n````",
+            "~~~md\n```\nOutput truncated\n```\n~~~",
+            "```md\n```text\nOutput truncated\n```",
+            "~~~md ```\nOutput truncated\n~~~",
+            "~~~~\n~~~\nOutput truncated\n~~~~",
+        ] {
+            assert!(!text_looks_truncated(example), "{example}");
+            assert!(text_looks_truncated(&format!(
+                "{example}\nOutput truncated"
+            )));
+        }
+        for prefix in [
+            "```use this```",
+            "~~~\n~~~~  ",
+            "  ```md\n```text\n  ```",
+            "````\n```\n`````",
+        ] {
+            assert!(text_looks_truncated(&format!("{prefix}\nOutput truncated")));
+        }
     }
 
     #[test]

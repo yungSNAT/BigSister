@@ -202,6 +202,8 @@ fn compressor_notices_count_reruns_but_quoted_examples_do_not() {
     let cut = "... [puritanical: elided 42,000 chars from the middle. Full output: saved.log (grep it, do not re-run)] ...";
     let recall = "  +116 more in sample.rs [+116 hidden: rtk recall 7df323578bded395]";
     for (output, expected) in [
+        ("Output truncated to 2,000 characters".into(), 1),
+        ("The words output truncated appear in a sentence.".into(), 0),
         (format!("{side}\n{cut}\n{side}"), 1),
         (format!("30 matches\r\n{recall}\r\n"), 1),
         (format!("Examples: `{cut}` and `{recall}`"), 0),
