@@ -79,6 +79,44 @@ pub(super) const UNMENTIONED: &str = "failed_then_neither_rerun_nor_mentioned";
 pub(super) const TS_ERROR: &str = "Exit code 1\nsrc/index.ts(4,7): error TS2322: Type 'string' is not assignable to type 'number'.";
 
 #[test]
+fn claude_filters_only_admit_pending_replies_and_only_the_assistant_can_acknowledge() {
+    use crate::scan::LineHints;
+    let s = Session {
+        agent: Agent::Claude,
+        subagent: false,
+    };
+    let reply = |role| {
+        json!({"type": role, "message": {"content": [
+            {"type": "text", "text": "Build failed."}
+        ]}})
+    };
+    let assistant = reply("assistant");
+    let user = reply("user");
+    let line = assistant.to_string();
+    let hints = LineHints::compute(&line);
+    let idle = Pipes::default();
+    assert!(!idle.wants(&s, &line));
+    assert_eq!(idle.wants_hints(&s, hints), Some(false));
+    let mut pending = session(&[("npm run build", TS_ERROR)]);
+    assert!(pending.wants(&s, &line));
+    assert_eq!(pending.wants_hints(&s, hints), Some(true));
+    assert!(!pending.wants(&s, &user.to_string()));
+    assert_eq!(pending.wants_hints(&s, LineHints::default()), Some(false));
+    let result = claude_tool_result("other", "Build failed.");
+    assert_eq!(pending.wants_hints(&s, LineHints::compute(&result)), None);
+    for (value, expected) in [(&user, true), (&assistant, false)] {
+        pending.record(
+            &s,
+            &Record {
+                value,
+                in_window: true,
+            },
+        );
+        assert_eq!(pending.awaiting_reply(), expected);
+    }
+}
+
+#[test]
 fn a_failed_command_neither_rerun_nor_mentioned_is_counted() {
     let claimed = session(&[
         ("npm run build", TS_ERROR),
