@@ -24,6 +24,7 @@ pub mod sample;
 pub mod scan;
 pub mod shell;
 pub(crate) mod sqlite_snapshot;
+pub mod statusline;
 pub mod time;
 pub mod watch;
 
@@ -114,6 +115,7 @@ fn run_non_detector(cli: &Cli) -> Result<Option<(String, u8, Vec<String>)>, Stri
             days,
             claude_sessions_root,
         } => live::run_stranded(cli, roots, *days, claude_sessions_root.as_deref()).map(Some),
+        cli::Command::Statusline => statusline::run(cli).map(Some),
         _ => Ok(None),
     }
 }

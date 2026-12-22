@@ -1,7 +1,7 @@
 //! Input-side cost of Claude replies by scope, model, reasoning effort and subagent type,
 //! and which subagent sessions ran on their parent session's highest-priced model.
 
-mod blocks;
+pub(crate) mod blocks;
 #[cfg(test)]
 mod blocks_tests;
 mod report;
@@ -498,6 +498,6 @@ impl Detector for Models {
 }
 
 /// Dollars rounded to cents.
-fn cents(usd: f64) -> f64 {
+pub(super) fn cents(usd: f64) -> f64 {
     (usd * 100.0).round() / 100.0
 }

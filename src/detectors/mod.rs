@@ -71,7 +71,7 @@ pub fn build(cmd: Command, programs: &Rc<Programs>, prices: &Rc<Prices>) -> Vec<
     if all || cmd == Command::Cache {
         v.push(Box::new(cache::Cache::new(prices)));
     }
-    if all || cmd == Command::Models {
+    if all || matches!(cmd, Command::Models | Command::Statusline) {
         v.push(Box::new(models::Models::new(Rc::clone(prices))));
     }
     if all || cmd == Command::Hooks {
