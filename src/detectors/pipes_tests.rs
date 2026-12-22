@@ -56,7 +56,10 @@ fn session_as(agent: Agent, steps: &[(&str, &str)]) -> Pipes {
                     claude_tool_use(&id, "Bash", &json!({"command": cmd})),
                     json!({"type": "user", "message": {"content": [{"type": "tool_result",
                         "tool_use_id": id, "content": b,
-                        "is_error": b.starts_with("Exit code") || b.starts_with("PreToolUse:")}]}})
+                        "is_error": b.starts_with("Exit code") || b.starts_with("PreToolUse:")
+                            || b.starts_with("<tool_use_error>")
+                            || b.starts_with("[Request interrupted")
+                            || b.starts_with("The user rejected")}]}})
                     .to_string(),
                 ],
             }
@@ -74,6 +77,44 @@ fn session_as(agent: Agent, steps: &[(&str, &str)]) -> Pipes {
 
 pub(super) const UNMENTIONED: &str = "failed_then_neither_rerun_nor_mentioned";
 pub(super) const TS_ERROR: &str = "Exit code 1\nsrc/index.ts(4,7): error TS2322: Type 'string' is not assignable to type 'number'.";
+
+#[test]
+fn claude_filters_only_admit_pending_replies_and_only_the_assistant_can_acknowledge() {
+    use crate::scan::LineHints;
+    let s = Session {
+        agent: Agent::Claude,
+        subagent: false,
+    };
+    let reply = |role| {
+        json!({"type": role, "message": {"content": [
+            {"type": "text", "text": "Build failed."}
+        ]}})
+    };
+    let assistant = reply("assistant");
+    let user = reply("user");
+    let line = assistant.to_string();
+    let hints = LineHints::compute(&line);
+    let idle = Pipes::default();
+    assert!(!idle.wants(&s, &line));
+    assert_eq!(idle.wants_hints(&s, hints), Some(false));
+    let mut pending = session(&[("npm run build", TS_ERROR)]);
+    assert!(pending.wants(&s, &line));
+    assert_eq!(pending.wants_hints(&s, hints), Some(true));
+    assert!(!pending.wants(&s, &user.to_string()));
+    assert_eq!(pending.wants_hints(&s, LineHints::default()), Some(false));
+    let result = claude_tool_result("other", "Build failed.");
+    assert_eq!(pending.wants_hints(&s, LineHints::compute(&result)), None);
+    for (value, expected) in [(&user, true), (&assistant, false)] {
+        pending.record(
+            &s,
+            &Record {
+                value,
+                in_window: true,
+            },
+        );
+        assert_eq!(pending.awaiting_reply(), expected);
+    }
+}
 
 #[test]
 fn a_failed_command_neither_rerun_nor_mentioned_is_counted() {
@@ -213,6 +254,114 @@ fn only_claude_code_transcripts_are_judged_for_unmentioned_failures() {
             "{agent:?}"
         );
     }
+}
+
+#[test]
+fn a_late_claude_failure_cannot_lend_its_name_to_another_run() {
+    for command in ["tsc", "make tsc"] {
+        let cmd = json!({"command": command});
+        let fail = |id| {
+            json!({"type": "user", "message": {"content": [{"type": "tool_result",
+        "tool_use_id": id, "is_error": true, "content": TS_ERROR}]}})
+            .to_string()
+        };
+        let lines = [
+            claude_tool_use("old", "Bash", &cmd),
+            claude_tool_use("new", "Bash", &cmd),
+            claude_tool_result("new", "ok"),
+            fail("old"),
+            claude_tool_use("build", "Bash", &json!({"command": "npm run build"})),
+            fail("build"),
+            json!({"type":"assistant","message":{"content":[{"type":"text",
+            "text":"tsc failed with TS2322."}]}})
+            .to_string(),
+        ]
+        .map(|line| (true, line));
+        let mut d = Pipes::default();
+        replay(
+            &mut d,
+            &Session {
+                agent: Agent::Claude,
+                subagent: false,
+            },
+            &lines,
+        );
+        assert_eq!(summary(&d, UNMENTIONED), 1);
+    }
+}
+
+#[test]
+fn a_late_claude_result_does_not_supersede_a_newer_run() {
+    let cmd = json!({"command": "make build"});
+    let fail = |id| {
+        json!({"type": "user", "message": {"content": [{"type": "tool_result",
+        "tool_use_id": id, "is_error": true, "content": TS_ERROR}]}})
+        .to_string()
+    };
+    for (later, earlier, n) in [
+        (fail("new"), claude_tool_result("old", "ok"), 1),
+        (claude_tool_result("new", "ok"), fail("old"), 0),
+        (fail("old"), claude_tool_result("new", "ok"), 0),
+        (claude_tool_result("old", "ok"), fail("new"), 1),
+    ] {
+        let lines = [
+            claude_tool_use("old", "Bash", &cmd),
+            claude_tool_use("new", "Bash", &cmd),
+            later,
+            earlier,
+        ]
+        .map(|line| (true, line));
+        let mut d = Pipes::default();
+        replay(
+            &mut d,
+            &Session {
+                agent: Agent::Claude,
+                subagent: false,
+            },
+            &lines,
+        );
+        assert_eq!(summary(&d, UNMENTIONED), n);
+    }
+}
+
+#[test]
+fn a_refused_retry_cannot_replace_an_api_response() {
+    let cmd = "curl https://example.invalid";
+    let d = session(&[
+        (cmd, r#"{"status":"error"}"#),
+        (cmd, "<tool_use_error>Denied"),
+        ("say", "Success."),
+    ]);
+    assert_eq!(summary(&d, UNMENTIONED), 1);
+}
+
+#[test]
+fn refusal_envelopes_do_not_turn_quoted_errors_into_failed_commands() {
+    let retry = session(&[
+        ("make build", TS_ERROR),
+        ("make build", "<tool_use_error>Denied"),
+    ]);
+    assert_eq!(summary(&retry, UNMENTIONED), 1);
+    let d = session(&[
+        (
+            "make",
+            "<tool_use_error>Rejected: error: no permission</tool_use_error>",
+        ),
+        (
+            "make lint",
+            "[Request interrupted by user for tool use] error: example",
+        ),
+        (
+            "make test",
+            "The user rejected this tool use: error: example",
+        ),
+        ("make build", "Exit code 1\nerror: permission denied"),
+        (
+            "make deploy",
+            "Exit code 2\n<tool_use_error>error: printed by program",
+        ),
+    ]);
+    assert_eq!(summary(&d, UNMENTIONED), 2);
 }
 
 #[test]
