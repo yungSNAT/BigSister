@@ -7,7 +7,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 use serde_json::Value;
 
-use super::{Arc, Pipes};
+use super::Pipes;
 use crate::shell::split;
 
 static FAILURE: LazyLock<Regex> = LazyLock::new(|| {
@@ -119,20 +119,14 @@ fn unique<'a>(mut commands: impl Iterator<Item = &'a String>) -> Option<&'a Stri
     commands.next().filter(|_| commands.next().is_none())
 }
 
-impl Pipes {
-    pub(super) fn note_diagnostics(&mut self, cmd: &str, text: &str) {
-        let owner: Arc<str> = Arc::from(cmd);
-        for code in DIAGNOSTIC.captures_iter(text) {
-            let seen = self
-                .diagnostics
-                .entry(code[1].to_ascii_lowercase())
-                .or_insert_with(|| Some(Arc::clone(&owner)));
-            if seen.as_deref() != Some(cmd) {
-                *seen = None;
-            }
-        }
-    }
+pub(super) fn diagnostics(text: &str) -> HashSet<String> {
+    DIAGNOSTIC
+        .captures_iter(text)
+        .map(|code| code[1].to_ascii_lowercase())
+        .collect()
+}
 
+impl Pipes {
     pub(super) fn awaiting_reply(&self) -> bool {
         !self.failed.is_empty() || self.curl_error.is_some()
     }
@@ -181,6 +175,7 @@ impl Pipes {
         if let Some(cmd) = self.curl_error.take()
             && success
         {
+            self.history.insert(cmd.clone(), HashSet::new());
             self.failed.insert(cmd, false);
         }
     }
@@ -203,7 +198,7 @@ impl Pipes {
             .trim_matches('\x60');
         let key = rerun_key(subject);
         let commands = self
-            .failed
+            .history
             .keys()
             .filter(|cmd| cmd.eq_ignore_ascii_case(&key));
         // A complete command names its own run even if that run was already
@@ -211,12 +206,13 @@ impl Pipes {
         if subject.contains(char::is_whitespace) {
             return unique(commands);
         }
-        let codes = self.failed.keys().filter(|cmd| {
-            clause.split(|c: char| !c.is_alphanumeric()).any(|word| {
-                self.diagnostics.get(word).and_then(Option::as_deref) == Some(cmd.as_str())
-            })
+        let codes = self.history.iter().filter_map(|(cmd, codes)| {
+            clause
+                .split(|c: char| !c.is_alphanumeric())
+                .any(|word| codes.contains(word))
+                .then_some(cmd)
         });
-        let targets = self.failed.keys().filter(|cmd| {
+        let targets = self.history.keys().filter(|cmd| {
             cmd.split_whitespace()
                 .rev()
                 .find(|w| !w.starts_with('-'))

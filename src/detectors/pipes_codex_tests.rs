@@ -163,6 +163,26 @@ fn dotted_and_numbered_targets_remain_distinct() {
 }
 
 #[test]
+fn newer_results_replace_the_diagnostics_that_can_clear_a_failure() {
+    let steps = [
+        ("make build", TS_ERROR),
+        ("make build", "ok"),
+        ("make build", "Exit code 1\nerror[E0308]: mismatched types"),
+        ("say", "Compilation failed with TS2322."),
+    ];
+    assert_eq!(both(&steps), (json!(1), json!(1)));
+    let repeat = ("say", "tsc failed with TS2322.");
+    let overlap = [
+        ("tsc", TS_ERROR),
+        ("npx tsc", TS_ERROR),
+        repeat,
+        ("tsc", "ok"),
+        repeat,
+    ];
+    assert_eq!(both(&overlap), (json!(1), json!(1)));
+}
+
+#[test]
 fn repeated_reports_cannot_reassign_a_shared_diagnostic() {
     for (cmd, report) in [
         ("tsc", "tsc failed with TS2322."),

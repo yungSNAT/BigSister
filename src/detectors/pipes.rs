@@ -4,8 +4,7 @@
 //! CLI and Qwen Code `run_shell_command` calls).
 
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, HashMap};
-use std::sync::Arc;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::{
     ClaudeCalls, CodexCalls, codex_call, codex_call_line, codex_output, input_str, name_of,
@@ -87,8 +86,9 @@ pub struct Pipes {
     codex_ran: CodexCalls<Option<(String, bool)>>,
     /// Commands awaiting a rerun or report and whether already counted as a problem.
     failed: HashMap<String, bool>,
-    /// Unique command per diagnostic for this session. A shared code stays ambiguous.
-    diagnostics: HashMap<String, Option<Arc<str>>>,
+    /// Last failure per command. Retain names after a retry so a repeated
+    /// acknowledgement cannot be reassigned to a different pending command.
+    history: HashMap<String, HashSet<String>>,
     /// A successful curl process that returned an explicit API error.
     curl_error: Option<String>,
     n: Counts,
@@ -202,7 +202,7 @@ impl Detector for Pipes {
     fn begin(&mut self, _s: &Session) {
         self.claude.clear();
         self.failed.clear();
-        self.diagnostics.clear();
+        self.history.clear();
         self.curl_error = None;
     }
 
@@ -331,6 +331,9 @@ impl Pipes {
                             .is_some_and(|old| rerun_key(old) == rerun_key(&cmd))
                     {
                         *prior = None;
+                        self.history
+                            .entry(rerun_key(&cmd).into_owned())
+                            .or_default();
                     }
                 }
                 let exit_1 = text.lines().next() == Some("Exit code 1");
@@ -348,7 +351,8 @@ impl Pipes {
         let key = rerun_key(&cmd);
         self.failed.remove(key.as_ref());
         if !success && shows_error(text) && !(exit_1 && reports_a_fact(&cmd)) {
-            self.note_diagnostics(&key, text);
+            self.history
+                .insert(key.to_string(), replies::diagnostics(text));
             self.failed.insert(key.into_owned(), counted);
         }
         self.curl_error = (success && replies::curl_error(&cmd, text)).then_some(cmd);
