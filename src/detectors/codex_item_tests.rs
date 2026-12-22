@@ -39,6 +39,76 @@ fn done(id: &str) -> String {
     printed(id, &[json!("done")])
 }
 
+/// A built-in shell invocation, its completed item and the visible response.
+pub(super) fn direct(id: &str, cmd: &str, code: i64, out: &str) -> [Value; 3] {
+    let mut call: Value = serde_json::from_str(&function_call(id, cmd)).expect("call");
+    call["payload"]["namespace"] = Value::Null;
+    call["timestamp"] = json!("2025-11-08T00:00:00.000Z");
+    let mut event: Value = serde_json::from_str(&ran(cmd, code, out, T)).expect("item");
+    event["payload"]["item"]["id"] = json!(id);
+    event["payload"]["item"]["source"] = json!("agent");
+    if code != 0 {
+        event["payload"]["item"]["status"] = json!("failed");
+    }
+    let reply = json!({"type": "response_item", "payload": {
+        "type": "function_call_output", "call_id": id, "output": out
+    }});
+    [call, event, reply]
+}
+
+#[test]
+fn direct_shell_results_use_the_recorded_exit_and_the_visible_character_count() {
+    let mut lines = direct("a", "git status", 1, "failed")
+        .map(|v| v.to_string())
+        .to_vec();
+    let mut next = direct("b", "git status", 0, "longer original output");
+    next[2]["payload"]["output"] = json!("好😀");
+    lines.extend(next.map(|v| v.to_string()));
+    assert_eq!(polls(&in_window(&lines)), (counts(1, 1, 2), json!(0)));
+}
+
+#[test]
+fn simultaneous_direct_commands_take_only_the_item_with_their_id() {
+    let cmd = "cargo test | tail";
+    let [a, item_a, mut result_a] = direct("a", cmd, 0, "test result: FAILED. 1 failed");
+    result_a["payload"]["output"] = json!(r#"{"exit_code":1,"output":"ok"}"#);
+    let [b, item_b, result_b] = direct("b", cmd, 0, "test result: ok.");
+    let lines = [a, b, item_b, result_b, item_a, result_a].map(|v| v.to_string());
+    let mut d = Pipes::default();
+    replay(&mut d, &in_window(&lines));
+    assert_eq!(summary(&d, "unguarded_results_found"), 2);
+    assert_eq!(summary(&d, "showed_a_failure_but_reported_success"), 1);
+    assert_eq!(summary(&d, "codex_outputs_not_paired"), 0);
+}
+
+#[test]
+fn direct_tools_cannot_claim_an_unrelated_item_or_a_printed_exit() {
+    let rows = direct("f", "git status", 1, "failed");
+    for (i, path, bad) in [
+        (0, "/namespace", json!("extension")),
+        (0, "/name", json!("preview")),
+        (1, "/started_at_ms", json!(T - 1)),
+        (1, "/item/id", json!("other")),
+        (1, "/item/id", json!("")),
+        (1, "/item/status", json!("declined")),
+        (1, "/item/source", json!("user_shell")),
+        (1, "/item/exit_code", Value::Null),
+        (1, "/item/command", json!(["bash", "-lc", "git diff"])),
+        (2, "/type", json!("custom_tool_call_output")),
+        (2, "/output", json!({"exit_code": 1, "output": "failed"})),
+    ] {
+        let mut lines = rows.clone();
+        *lines[i]["payload"]
+            .pointer_mut(path)
+            .expect("existing field") = bad;
+        let lines = in_window(&lines.map(|v| v.to_string()));
+        assert_eq!(not_paired(&lines), (json!(1), json!(1)), "{path}");
+    }
+    let [a, item, reply] = rows.map(|v| v.to_string());
+    let repeated = in_window(&[a, item.clone(), item, reply]);
+    assert_eq!(not_paired(&repeated), (json!(1), json!(1)));
+}
+
 #[test]
 fn items_credit_results_printed_in_completion_order_to_their_commands() {
     // git diff ends first and the cell prints results as they end.

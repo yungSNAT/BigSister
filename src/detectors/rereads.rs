@@ -305,7 +305,7 @@ impl Detector for Rereads {
                 "An unchanged re-read reads a path and range already read in the session, since its last compaction, with no call between that may have changed the file: an edit or write of that path; a Bash or PowerShell command other than a reader, ls, wc, grep, rg, pwd, stat, diff, echo or git log, status, diff, show or blame, or one that redirects output to a file; or any other tool call not known only to read, such as a subagent or an MCP tool. A range is the offset, limit and pages of a Read, or the whole command of a shell reader, so pages of a file are not re-reads. A change made by the user or a background process between 2 reads cannot be seen, so such a read still counts.".to_owned(),
                 compaction::HEALTH_NOTE.to_owned(),
                 "By compaction trigger: the trigger is the compactMetadata trigger Claude Code records on each compaction, such as auto or manual, printed as tool names are ((other) for any other text); Codex, pi, OpenCode and Qwen record none. Pre-compaction tokens are the preTokens it records, measured, not estimated: the median (by nearest rank, so the lower of 2 middle values) and largest of the row's compactions that record them; a row none of whose compactions records them shows null. A re-read, with its result, counts toward the trigger of the latest compaction before its call in its session.".to_owned(),
-                "Reread chars are the characters of text in the results of calls that re-read, each call counted once; a result holds what the tool returned, which can be more or less than the file. A Codex call's result is all the text its exec cell printed; Codex outputs not paired counts the calls in the window that re-read but were a function_call, whose output is not read, or an exec cell that had no call id, shared it with another exec cell in the session or whose output never came.".to_owned(),
+                "Reread chars count the visible result of each call that re-read a file, once per call. The result can be longer or shorter than the file. For Codex this includes the text an exec cell printed or a direct shell returned with a matching command and call ID. Codex outputs not paired counts re-read calls with no matching result.".to_owned(),
                 EST_NOTE.to_owned(),
                 prices::NOTE.to_owned(),
             ],
@@ -422,7 +422,9 @@ impl Rereads {
             if !call.exec {
                 reread = self.codex_function(s, r, call.commands().next());
             }
-            self.codex.call(r, &call, reread.then(Vec::new));
+            // A cell prints one total. A direct shell needs its command item.
+            let runs = reread.then(|| if call.exec { Vec::new() } else { vec![()] });
+            self.codex.call(r, &call, runs);
         } else if let Some(p) = r.value.get("payload")
             && matches!(
                 p.get("type").and_then(Value::as_str),
@@ -432,13 +434,20 @@ impl Rereads {
             if !reads_only(s.agent, name_of(p)) {
                 self.seen.clear();
             }
-        } else if !self.codex.record(r)
-            && let Some(out) = codex_output(r)
-            && self.codex.take(&out)
-        {
-            // Codex records no trigger, so its current one is the call's.
-            let trigger = self.trigger.clone();
-            self.returned(s, &trigger, out.chars);
+        } else {
+            let size = if let Some(out) = codex_output(r) {
+                self.codex.take(&out).then_some(out.chars)
+            } else {
+                self.codex
+                    .results(r, None)
+                    .pop()
+                    .map(|(_, p)| p.printed_chars)
+            };
+            if let Some(chars) = size {
+                // Codex records no trigger, so its current one is the call's.
+                let trigger = self.trigger.clone();
+                self.returned(s, &trigger, chars);
+            }
         }
     }
 
