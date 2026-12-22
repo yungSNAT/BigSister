@@ -171,6 +171,8 @@ fn repeated_reports_cannot_reassign_a_shared_diagnostic() {
         let repeat = ("say", report);
         let cases = [(cmd, TS_ERROR), ("npm run build", TS_ERROR), repeat, repeat];
         assert_eq!(both(&cases), (json!(1), json!(1)), "{cmd}");
+        let rerun = [cases[0], cases[1], repeat, (cmd, "ok"), repeat];
+        assert_eq!(both(&rerun), (json!(1), json!(1)), "{cmd} after rerun");
         let generic = [cases[0], cases[1], repeat, ("say", "It failed.")];
         assert_eq!(both(&generic), (json!(0), json!(0)), "{cmd}");
     }
@@ -492,7 +494,7 @@ fn a_failure_awaiting_a_reply_reads_codex_replies() {
     assert!(pipes_prefilter(&CODEX, &say_item("x")));
     let mut d = Pipes::default();
     assert!(!d.wants(&CODEX, &say("x")));
-    d.failed.insert("make".to_owned(), Failure::default());
+    d.failed.insert("make".to_owned(), false);
     assert!(d.wants(&CODEX, &say("x")));
     assert!(d.wants(&CODEX, &say_item("x")));
 }

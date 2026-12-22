@@ -5,6 +5,7 @@
 
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 use super::{
     ClaudeCalls, CodexCalls, codex_call, codex_call_line, codex_output, input_str, name_of,
@@ -18,7 +19,7 @@ use crate::shell::{
 
 #[path = "pipes_replies.rs"]
 mod replies;
-use replies::{Failure, refused, rerun_key};
+use replies::{refused, rerun_key};
 
 #[derive(Default, Debug, Clone, Copy)]
 struct Counts {
@@ -84,8 +85,10 @@ pub struct Pipes {
     /// command's text and whether it already counts as a problem run. A rerun
     /// retires the previous entry without changing its position.
     codex_ran: CodexCalls<Option<(String, bool)>>,
-    /// Keep reported commands whilst their diagnostics could identify another pending failure.
-    failed: HashMap<String, Failure>,
+    /// Commands awaiting a rerun or report and whether already counted as a problem.
+    failed: HashMap<String, bool>,
+    /// Unique command per diagnostic for this session. A shared code stays ambiguous.
+    diagnostics: HashMap<String, Option<Arc<str>>>,
     /// A successful curl process that returned an explicit API error.
     curl_error: Option<String>,
     n: Counts,
@@ -199,16 +202,16 @@ impl Detector for Pipes {
     fn begin(&mut self, _s: &Session) {
         self.claude.clear();
         self.failed.clear();
+        self.diagnostics.clear();
         self.curl_error = None;
     }
 
     fn end(&mut self, s: &Session) {
         self.codex.end();
         self.codex_ran.end();
-        self.failed.retain(|_, f| !f.reported);
         let n = self.failed.len() as u64;
         if n > 0 {
-            let uncounted = self.failed.values().filter(|f| !f.counted).count() as u64;
+            let uncounted = self.failed.values().filter(|&&counted| !counted).count() as u64;
             self.add(s.agent, |c| {
                 c.unmentioned += n;
                 c.problem_runs += uncounted;
@@ -345,8 +348,8 @@ impl Pipes {
         let key = rerun_key(&cmd);
         self.failed.remove(key.as_ref());
         if !success && shows_error(text) && !(exit_1 && reports_a_fact(&cmd)) {
-            self.failed
-                .insert(key.into_owned(), Failure::new(counted, text));
+            self.note_diagnostics(&key, text);
+            self.failed.insert(key.into_owned(), counted);
         }
         self.curl_error = (success && replies::curl_error(&cmd, text)).then_some(cmd);
     }

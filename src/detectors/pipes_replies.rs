@@ -7,7 +7,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 use serde_json::Value;
 
-use super::Pipes;
+use super::{Arc, Pipes};
 use crate::shell::split;
 
 static FAILURE: LazyLock<Regex> = LazyLock::new(|| {
@@ -49,27 +49,6 @@ static CODE_LIST: LazyLock<Regex> = LazyLock::new(|| {
 });
 static DIAGNOSTIC: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\berror[ \[]([A-Z]+\d+)\b").expect("valid regex"));
-
-#[derive(Default)]
-pub(super) struct Failure {
-    pub(super) counted: bool,
-    pub(super) reported: bool,
-    diagnostics: HashSet<String>,
-}
-
-impl Failure {
-    pub(super) fn new(counted: bool, text: &str) -> Self {
-        let diagnostics = DIAGNOSTIC
-            .captures_iter(text)
-            .map(|c| c[1].to_ascii_lowercase())
-            .collect();
-        Self {
-            counted,
-            reported: false,
-            diagnostics,
-        }
-    }
-}
 
 /// These wrappers quote the rejected input, which can itself contain error lines.
 pub(super) fn refused(text: &str) -> bool {
@@ -141,6 +120,19 @@ fn unique<'a>(mut commands: impl Iterator<Item = &'a String>) -> Option<&'a Stri
 }
 
 impl Pipes {
+    pub(super) fn note_diagnostics(&mut self, cmd: &str, text: &str) {
+        let owner: Arc<str> = Arc::from(cmd);
+        for code in DIAGNOSTIC.captures_iter(text) {
+            let seen = self
+                .diagnostics
+                .entry(code[1].to_ascii_lowercase())
+                .or_insert_with(|| Some(Arc::clone(&owner)));
+            if seen.as_deref() != Some(cmd) {
+                *seen = None;
+            }
+        }
+    }
+
     pub(super) fn awaiting_reply(&self) -> bool {
         !self.failed.is_empty() || self.curl_error.is_some()
     }
@@ -184,15 +176,12 @@ impl Pipes {
             }
         }
         for cmd in mentioned {
-            self.failed.get_mut(&cmd).expect("matched command").reported = true;
-        }
-        if self.failed.values().all(|f| f.reported) {
-            self.failed.clear();
+            self.failed.remove(&cmd);
         }
         if let Some(cmd) = self.curl_error.take()
             && success
         {
-            self.failed.insert(cmd, Failure::default());
+            self.failed.insert(cmd, false);
         }
     }
 
@@ -203,14 +192,7 @@ impl Pipes {
             return self
                 .curl_error
                 .is_none()
-                .then(|| {
-                    unique(
-                        self.failed
-                            .iter()
-                            .filter(|(_, f)| !f.reported)
-                            .map(|(cmd, _)| cmd),
-                    )
-                })
+                .then(|| unique(self.failed.keys()))
                 .flatten();
         }
         let subject = before.strip_prefix("the ").unwrap_or(before);
@@ -229,11 +211,10 @@ impl Pipes {
         if subject.contains(char::is_whitespace) {
             return unique(commands);
         }
-        let codes = self.failed.iter().filter_map(|(cmd, f)| {
-            clause
-                .split(|c: char| !c.is_alphanumeric())
-                .any(|word| f.diagnostics.contains(word))
-                .then_some(cmd)
+        let codes = self.failed.keys().filter(|cmd| {
+            clause.split(|c: char| !c.is_alphanumeric()).any(|word| {
+                self.diagnostics.get(word).and_then(Option::as_deref) == Some(cmd.as_str())
+            })
         });
         let targets = self.failed.keys().filter(|cmd| {
             cmd.split_whitespace()
