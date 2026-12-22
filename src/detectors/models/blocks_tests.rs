@@ -21,6 +21,7 @@ fn group(replies: u64, tokens: [u64; 4], cost: (f64, f64), unpriced: u64) -> Gro
             weighted_usd: cost.1,
         },
         unpriced,
+        ..Group::default()
     }
 }
 
@@ -72,6 +73,10 @@ fn rolling_blocks_groups_within_five_hours_and_splits_at_boundary() {
         Some(h0 + BLOCK_HOURS - 1),
         group(3, [400, 500, 600, 70], (500_000.0, 1_500_000.0), 2),
     );
+    hours.get_mut(&Some(h0)).unwrap().output_usd = 0.125;
+    let next = hours.get_mut(&Some(h0 + BLOCK_HOURS - 1)).unwrap();
+    next.output_usd = 0.25;
+    next.unpriced_output = 8;
     // Exactly 5 hours later starts a new block.
     hours.insert(
         Some(h0 + BLOCK_HOURS),
@@ -88,6 +93,8 @@ fn rolling_blocks_groups_within_five_hours_and_splits_at_boundary() {
     assert_eq!(blocks[0].1.write, 700);
     assert_eq!(blocks[0].1.read, 900);
     assert_eq!(blocks[0].1.output, 120);
+    assert!((blocks[0].1.output_usd - 0.375).abs() < 1e-12);
+    assert_eq!(blocks[0].1.unpriced_output, 8);
     assert_eq!(blocks[0].1.unpriced, 3);
     assert!((blocks[0].1.cost.weighted - 1_500_000.0).abs() < 1e-6);
     assert!((blocks[0].1.cost.weighted_usd - 3_500_000.0).abs() < 1e-6);

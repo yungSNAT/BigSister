@@ -6,7 +6,7 @@ BigSister and its offline maintenance command use Rust. Run the pricing comparis
 cargo run --locked --manifest-path tools/check-prices-drift/Cargo.toml -- --bundled src/prices.json --reference reference.json --json
 ```
 
-The command reads both snapshots under the supplied `--root` (defaulting to the current directory). It prints the comparison to standard output and exits 0 when the prices agree, 1 when an input cannot be read or parsed and 2 when prices differ. The separate crate keeps this command and its exact float parsing out of the distributed BigSister binary.
+The command reads both snapshots under `--root`, which defaults to the current directory. For models with an input rate it compares input and output rates, including prompt-size tiers. It prints the comparison to standard output and exits 0 when the prices agree, 1 when an input cannot be read or parsed and 2 when prices differ. The separate crate keeps this command and its exact float parsing out of the distributed BigSister binary.
 
 ## Benchmark kit
 

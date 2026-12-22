@@ -147,19 +147,19 @@ pub struct Cli {
     #[arg(long, global = true)]
     pub paths: bool,
 
-    /// Also give input-side cost by Git branch (models) and Git branch names for stranded --paths
+    /// Also give input and output costs by Git branch (models) and Git branch names for stranded --paths
     #[arg(long, global = true)]
     pub by_branch: bool,
 
-    /// Also give input-side cost by the local day of each reply (models only)
+    /// Also give input and output costs by the local day of each reply (models only)
     #[arg(long, global = true)]
     pub by_day: bool,
 
-    /// Also give input-side cost by rolling 5-hour UTC billing window (models only)
+    /// Also give input and output costs by rolling 5-hour UTC billing window (models only)
     #[arg(long, global = true)]
     pub by_block: bool,
 
-    /// Also give input-side cost by transcript folder, such as one Claude config folder for each account (models only)
+    /// Also give input and output costs by transcript folder, such as one Claude config folder for each account (models only)
     #[arg(long, global = true)]
     pub by_folder: bool,
 
@@ -294,7 +294,7 @@ pub enum Command {
     Tools,
     /// Cache writes by cause: new context, or rebuilds after an idle gap, a model switch or otherwise; sub-TTL cache busts, rebuild reasons and rebuilds abnormal against the session's prior cache reads (Claude)
     Cache,
-    /// Input-side cost by model, reasoning effort and subagent type, and subagents on their parent's top-priced model (Claude, Cursor, Copilot, Hermes, OpenClaw, OTLP)
+    /// Input and output costs by model, reasoning effort and subagent type, and subagents on their parent's top-priced model (Claude, Cursor, Copilot, Hermes, OpenClaw, OTLP)
     Models,
     /// Hook durations, cancellations and timeouts (Claude)
     Hooks,

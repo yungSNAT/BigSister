@@ -372,7 +372,7 @@ fn models_price_input_by_model_effort_and_agent_type() {
         ]
     ]);
     assert_eq!(got, want);
-    // A second block of a reply adds nothing; output is counted, not priced.
+    // A second block of a reply adds nothing to either side of the estimate.
     let tokens = [
         "replies",
         "input_tokens",
@@ -385,6 +385,9 @@ fn models_price_input_by_model_effort_and_agent_type() {
         json!([1, 1000, 100_000, 1_000_000, 5000])
     );
     assert_eq!(r[6]["unpriced_replies"], 1);
+    assert_eq!(r[1]["output_usd_est"], 0.2);
+    assert_eq!(r[1]["unpriced_output_tokens"], 0);
+    assert_eq!(r[6]["unpriced_output_tokens"], r[6]["output_tokens"]);
 }
 
 #[test]
@@ -2922,7 +2925,7 @@ fn each_estimate_is_priced_at_the_model_that_read_it() {
     assert_eq!(reread["unpriced_tokens_est"], json!(0));
     let notes = doc["detectors"]["polls"]["notes"].to_string();
     assert!(
-        notes.contains("9 December 2026") && notes.contains("not a bill"),
+        notes.contains("22 December 2026") && notes.contains("not a bill"),
         "{notes}"
     );
     assert_eq!(doc["schema_version"], 2);
@@ -3381,7 +3384,7 @@ fn a_given_rate_prices_every_estimate_and_leaves_none_unpriced() {
     }
     let notes = doc["detectors"]["polls"]["notes"].to_string();
     assert!(notes.contains("--usd-per-mtok"), "{notes}");
-    assert!(!notes.contains("9 December 2026"), "{notes}");
+    assert!(!notes.contains("22 December 2026"), "{notes}");
 }
 
 #[test]

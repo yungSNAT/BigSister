@@ -1,4 +1,4 @@
-//! Input-side cost of Claude replies by scope, model, reasoning effort and subagent type,
+//! Input and output costs by scope, model, reasoning effort and subagent type,
 //! and which subagent sessions ran on their parent session's highest-priced model.
 
 pub(crate) mod blocks;
@@ -47,13 +47,13 @@ pub(super) fn cache_rates(
 }
 
 /// Cache reads as a multiple of the uncached input price, by the unprefixed model id, from
-/// <https://platform.claude.com/docs/en/about-claude/pricing> as read on 1 December 2026.
+/// <https://platform.claude.com/docs/en/about-claude/pricing> as read on 22 December 2026.
 fn read_multiplier(model: &str) -> f64 {
     match model {
         "claude-fable-5-2" | "claude-mythos-5-2" | "claude-fable-5-1" | "claude-mythos-5-1" => {
             0.025
         }
-        "claude-opus-5-5" | "claude-sonnet-5-5" => 0.05,
+        "claude-opus-5-6" | "claude-sonnet-5-6" | "claude-opus-5-5" | "claude-sonnet-5-5" => 0.05,
         _ => 0.1,
     }
 }
@@ -102,18 +102,31 @@ struct Group {
     write: u64,
     read: u64,
     output: u64,
+    output_usd: f64,
+    unpriced_output: u64,
     cost: Cost,
     unpriced: u64,
 }
 
 impl Group {
-    fn add(&mut self, reply: &Reply<'_>, weighted: f64, price: Option<f64>) {
+    fn add(
+        &mut self,
+        reply: &Reply<'_>,
+        weighted: f64,
+        price: Option<f64>,
+        output_usd: Option<f64>,
+    ) {
         let u = &reply.usage;
         self.replies += 1;
         self.input = self.input.saturating_add(reply.input);
         self.write = self.write.saturating_add(u.write);
         self.read = self.read.saturating_add(u.read);
         self.output = self.output.saturating_add(reply.output);
+        if let Some(usd) = output_usd {
+            self.output_usd += usd;
+        } else {
+            self.unpriced_output = self.unpriced_output.saturating_add(reply.output);
+        }
         self.cost.add(weighted, price);
         self.unpriced += u64::from(price.is_none());
     }
@@ -460,21 +473,22 @@ impl Detector for Models {
                 Rank::Unknown => unknown += 1,
             }
         }
-        // A rate prices every reply.
+        let total = self.totals();
+        // A flat input rate has no effect on output pricing.
         let unpriced = if rate.is_some() {
             (0, 0)
         } else {
-            let replies: u64 = self.groups.values().map(|g| g.unpriced).sum();
-            (replies, self.unpriced_tokens)
+            (total.unpriced, self.unpriced_tokens)
         };
         let [uncached, writes, reads] = self.input_costs.map(|cost| cents(cost.usd(rate)));
-        let replies = self.groups.values().map(|g| g.replies).sum::<u64>();
         let summary = [
-            ("replies", json!(replies)),
+            ("replies", json!(total.replies)),
             ("replies_skipped", json!(self.skipped)),
             ("replies_without_split", json!(self.without_split)),
             ("replies_unpriced", json!(unpriced.0)),
             ("unpriced_input_tokens", json!(unpriced.1)),
+            ("output_usd_est", json!(output_estimate(total.output_usd))),
+            ("unpriced_output_tokens", json!(total.unpriced_output)),
             ("uncached_input_usd_est", json!(uncached)),
             ("cache_write_usd_est", json!(writes)),
             ("cache_read_usd_est", json!(reads)),
@@ -490,7 +504,7 @@ impl Detector for Models {
         ];
         Section {
             name: "models",
-            title: "input-side cost by scope, model, reasoning effort and subagent type (Claude)",
+            title: "input and output costs by scope, model, reasoning effort and subagent type",
             summary: summary
                 .into_iter()
                 .map(|(k, v)| (k.to_owned(), v))
@@ -499,6 +513,11 @@ impl Detector for Models {
             notes: notes(opts, !self.otlp_dropped.is_empty()),
         }
     }
+}
+
+/// Preserve savings as small as a single output token. Round only the final sum.
+fn output_estimate(usd: f64) -> f64 {
+    (usd * 1e8).round() / 1e8
 }
 
 /// Dollars rounded to cents.

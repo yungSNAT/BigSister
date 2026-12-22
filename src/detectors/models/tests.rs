@@ -230,6 +230,58 @@ fn file(m: &mut Models, subagent: bool, records: &[At]) {
 }
 
 #[test]
+fn output_estimates_use_each_prompt_size_and_leave_unknown_rates_out() {
+    let mut m = Models::new(Rc::new(Prices::bundled()));
+    let priced = |id: &str, model: &str, input: u64, output: u64, read: u64| {
+        let mut record = reply(id, &json!(input));
+        record["message"]["model"] = json!(model);
+        record["message"]["usage"]["output_tokens"] = json!(output);
+        record["message"]["usage"]["cache_read_input_tokens"] = json!(read);
+        record
+    };
+    let opus = priced("a", "claude-opus-5-6", 50, 1, 1_000_000);
+    file(
+        &mut m,
+        false,
+        &[
+            (opus.clone(), Some(4.0), true),
+            (opus, Some(4.0), true),
+            (
+                priced("b", "claude-haiku-5-5", 100_000, 20_000, 0),
+                Some(0.1),
+                true,
+            ),
+            (
+                priced("c", "claude-haiku-5-5", 100_000, 20_000, 1),
+                Some(0.5),
+                true,
+            ),
+            (priced("d", "unknown", 10, 133, 0), None, true),
+            (
+                priced("e", "claude-opus-5-6", 10, 1_000, 0),
+                Some(4.0),
+                false,
+            ),
+        ],
+    );
+    for rate in [None, Some(10.0)] {
+        let opts = Opts {
+            usd_per_mtok: rate,
+            limit: 1,
+            ..Opts::default()
+        };
+        let summary: BTreeMap<_, _> = m.section(&opts).summary.into_iter().collect();
+        assert_eq!(summary["replies"], 4);
+        assert_eq!(summary.get("output_usd_est"), Some(&json!(0.06002)));
+        assert_eq!(summary["unpriced_output_tokens"], 133);
+        assert_eq!(
+            summary["cache_read_usd_est"],
+            if rate.is_some() { 0.5 } else { 0.2 }
+        );
+    }
+}
+
+#[test]
 fn input_costs_use_each_reply_price_and_cache_lifetime_before_rounding() {
     let mut m = models();
     let mut cached = reply("a", &json!(1_000_000));

@@ -17,7 +17,7 @@ use std::time::{Duration, SystemTime};
 use jiff::civil::Date;
 use serde_json::value::RawValue;
 
-use super::{BASE, Price, Prices, Source, parse, tier};
+use super::{BASE, Price, Prices, Source, is_price, parse, tier};
 
 /// The only address `--prices-update` fetches: LiteLLM's price file, in the format
 /// `--prices` reads.
@@ -29,7 +29,7 @@ const CAP: u64 = 16 * 1024 * 1024;
 
 /// The day the bundled prices were read ([`super::READ`]); kept prices fetched before it
 /// are older than the bundled ones and not used.
-const READ_ON: Date = jiff::civil::date(2026, 12, 9);
+const READ_ON: Date = jiff::civil::date(2026, 12, 22);
 
 /// The most a fetched price may be, in US dollars per million tokens, as for
 /// `--usd-per-mtok`.
@@ -237,13 +237,15 @@ fn read_capped(r: impl Read, cap: u64) -> Result<Vec<u8>, String> {
 /// 10 of the bundled one, which catches a file of another shape or unit.
 fn checked(bytes: &[u8]) -> Result<HashMap<String, Price>, String> {
     let text = std::str::from_utf8(bytes).map_err(|_| "not UTF-8 text".to_owned())?;
-    let bundled = Prices::bundled().models;
+    let bundled = Prices::bundled_file();
     let mut models = parse(text, |model| !bundled.contains_key(model))?;
     let valid_rate = |usd: f64| usd > 0.0 && usd <= MOST_USD_PER_MTOK;
     models.retain(|_, p| {
         p.usd_per_mtok
             .into_iter()
             .chain(p.above.iter().map(|&(_, usd)| usd))
+            .chain(p.output.base)
+            .chain(p.output.above.iter().map(|&(_, usd)| usd))
             .chain(p.effective.iter().flat_map(|s| {
                 std::iter::once(s.usd_per_mtok).chain(s.above.iter().map(|&(_, usd)| usd))
             }))
@@ -281,6 +283,22 @@ fn check_bundled_model(model: &str, bundled: &Price, got: &Price) -> Result<(), 
     }
     let want_base = bundled.usd_per_mtok.unwrap_or(0.0);
     check_ratio(model, "", want_base, got_base)?;
+    if let (Some(want), Some(usd)) = (bundled.output.base, got.output.base) {
+        if tiers(&bundled.output.above) != tiers(&got.output.above) {
+            return Err(format!(
+                "{model} has different output prompt-size tiers from the bundle"
+            ));
+        }
+        check_ratio(model, " for output", want, usd)?;
+        for (&(most, want), &(_, usd)) in bundled.output.above.iter().zip(&got.output.above) {
+            check_ratio(
+                model,
+                &format!(" for output above {most} tokens"),
+                want,
+                usd,
+            )?;
+        }
+    }
     for (&(most, want), &(_, usd)) in bundled.above.iter().zip(&got.above) {
         check_ratio(model, &format!(" above {most} tokens"), want, usd)?;
     }
@@ -313,7 +331,7 @@ fn only_prices(bytes: &[u8], models: &HashMap<String, Price>) -> Vec<u8> {
             let entry: BTreeMap<String, Box<RawValue>> =
                 serde_json::from_str(written[model].get()).expect("a priced entry is an object");
             let fields = entry.into_iter().filter_map(|(f, v)| {
-                if f == BASE || tier(&f).is_some() {
+                if is_price(&f) {
                     Some((f, v))
                 } else if f == "effective_schedules" {
                     let raw_list: Vec<BTreeMap<String, Box<RawValue>>> =

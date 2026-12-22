@@ -56,6 +56,27 @@ fn the_cache_folder_is_absolute_and_bigsister_s_own() {
 }
 
 #[test]
+fn fetched_output_rates_are_checked_and_kept() {
+    for (key, value, reason) in [
+        ("output_cost_per_token", json!(-1), "not a number"),
+        ("output_cost_per_token", json!(0.00021), "over 10 times"),
+        (
+            "output_cost_per_token_above_1k_tokens",
+            json!(1e-5),
+            "different output",
+        ),
+    ] {
+        let raw = bundled_with(|d| d["claude-opus-5-6"][key] = value);
+        assert!(checked(&raw).unwrap_err().contains(reason));
+    }
+    let bytes = fetched();
+    let all = checked(&bytes).expect("bundled models");
+    let copy = checked(&only_prices(&bytes, &all)).expect("kept models");
+    assert_eq!(copy["claude-opus-5-6"].output.base, Some(20.0));
+    assert_eq!(copy["claude-haiku-5-5"].output.above, [(100_000, 2.5)]);
+}
+
+#[test]
 fn fetched_prices_pass_whole_or_not_at_all() {
     let models = checked(&fetched()).expect("valid");
     assert_eq!(models["claude-opus-5-5"].usd_per_mtok, Some(5.0));
@@ -110,6 +131,22 @@ fn bundled_prompt_size_tiers_must_keep_their_price_too() {
             "gpt-6.2-astra is priced above 272000 tokens at US$161 per million tokens, over 10 times off the bundled US$16"
         )
     );
+    let output = |rate| {
+        bundled_with(|d| {
+            d["claude-haiku-5-5"]["output_cost_per_token_above_100k_tokens"] = json!(rate);
+        })
+    };
+    for rate in [0.25e-6, 25e-6] {
+        checked(&output(rate)).expect("exactly tenfold is allowed");
+    }
+    for (rate, usd) in [(0.20e-6, "0.2"), (26e-6, "26")] {
+        assert_eq!(
+            checked(&output(rate)).unwrap_err(),
+            format!(
+                "claude-haiku-5-5 is priced for output above 100000 tokens at US${usd} per million tokens, over 10 times off the bundled US$2.5"
+            )
+        );
+    }
 }
 
 #[test]
@@ -304,7 +341,7 @@ fn a_fetch_keeps_only_the_price_fields_of_the_models_it_prices() {
     assert_eq!(got, want);
     assert_eq!(
         doc["claude-opus-5-5"],
-        json!({"input_cost_per_token": 4e-06})
+        json!({"input_cost_per_token": 4e-06, "output_cost_per_token": 2e-05})
     );
 
     let (later, warnings) = current(Some(dir.as_path()), NO_FETCH, || ALL_DAYS, None);
