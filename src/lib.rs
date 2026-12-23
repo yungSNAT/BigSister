@@ -789,7 +789,8 @@ mod codex_archive_tests {
     #[test]
     fn of_default_folders_inside_one_another_only_the_outer_is_read() {
         let dir = scratch_dir("nested-defaults");
-        let home = dir.to_str().unwrap();
+        // As a run gives it, with forward slashes on Windows too.
+        let home = &report::display_path(dir.to_str().unwrap(), None);
         let [outer, inner, apart] = ["a", "a/b", "ab"].map(|rel| dir.join(rel));
         std::fs::create_dir_all(&inner).unwrap();
         std::fs::create_dir_all(&apart).unwrap();
