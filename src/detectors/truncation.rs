@@ -249,14 +249,8 @@ pub(super) fn text_looks_truncated(text: &str) -> bool {
 /// Fences are followed from the start, as one can open or close between the windows. A
 /// fence still open at the end may have lost its close to the cut, so it hides nothing.
 fn has_cut_notice(text: &str) -> bool {
-    let (head, tail) = if text.len() <= NOTICE_WINDOW * 2 {
-        (text.len(), 0)
-    } else {
-        (
-            text.floor_char_boundary(NOTICE_WINDOW),
-            text.ceil_char_boundary(text.len() - NOTICE_WINDOW),
-        )
-    };
+    let head = text.floor_char_boundary(NOTICE_WINDOW);
+    let tail = text.ceil_char_boundary(text.len().saturating_sub(NOTICE_WINDOW));
     if !NOTICE_HINT.is_match(&text[..head]) && !NOTICE_HINT.is_match(&text[tail..]) {
         return false;
     }
@@ -423,6 +417,21 @@ mod tests {
             (format!("{log}Output truncated\n{log}"), false),
         ] {
             assert_eq!(text_looks_truncated(&text), cut, "{}", &text[..24]);
+        }
+    }
+
+    #[test]
+    fn a_notice_counts_only_when_it_reaches_into_an_edge() {
+        let output = |bytes: usize| format!("truncated example{}\n", "x".repeat(bytes - 18));
+        let far = output(NOTICE_WINDOW * 2);
+        for (edge, cut) in [(NOTICE_WINDOW, false), (NOTICE_WINDOW - 1, true)] {
+            let near = output(edge);
+            for text in [
+                format!("{near}Output truncated\n{far}"),
+                format!("{far}Output truncated\n{near}"),
+            ] {
+                assert_eq!(text_looks_truncated(&text), cut, "{edge}");
+            }
         }
     }
 
