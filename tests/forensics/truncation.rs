@@ -183,6 +183,51 @@ fn spaced_assistant_replies_expire_a_truncated_command() {
 }
 
 #[test]
+fn compressor_notices_count_reruns_but_quoted_examples_do_not() {
+    let dir = super::temp_dir("tr", "compressor-notices");
+    let ts = "2026-11-08T01:00:00Z";
+    let turn = |id| {
+        reply(
+            ts,
+            id,
+            "claude-opus-5-5",
+            10,
+            0,
+            0,
+            bash_use(id, "cargo test"),
+        )
+    };
+    // Puritanical's default 8,000 characters may span more than 8,000 bytes.
+    let side = "あ".repeat(4_000);
+    let cut = "... [puritanical: elided 42,000 chars from the middle. Full output: saved.log (grep it, do not re-run)] ...";
+    let recall = "  +116 more in sample.rs [+116 hidden: rtk recall 7df323578bded395]";
+    for (output, expected) in [
+        ("Output truncated to 2,000 characters".into(), 1),
+        ("The words output truncated appear in a sentence.".into(), 0),
+        (format!("{side}\n{cut}\n{side}"), 1),
+        (format!("30 matches\r\n{recall}\r\n"), 1),
+        (format!("Examples: `{cut}` and `{recall}`"), 0),
+        (format!("> {cut}\n> {recall}"), 0),
+        (format!("```text\n{cut}\n{recall}\n```"), 0),
+    ] {
+        let lines = [
+            turn("first"),
+            tool_res(ts, "first", json!(output)),
+            turn("repeat"),
+            tool_res(ts, "repeat", json!("ok")),
+        ];
+        super::write_jsonl(&dir, "proj/session.jsonl", &lines);
+        let doc = super::run_json(
+            "polls",
+            &["--agent", "claude", "--claude-root", dir.to_str().unwrap()],
+        );
+        let summary = &doc["detectors"]["polls"]["summary"];
+        assert_eq!(summary["truncated_outputs"], expected);
+        assert_eq!(summary["truncation_reruns"], expected);
+    }
+}
+
+#[test]
 fn truncation_reruns_flag_repeats_within_two_turns_only() {
     // Patrick Jane always notices when the same command repeats within 2 turns of a cut output.
     let dir = super::temp_dir("tr", "truncation");
