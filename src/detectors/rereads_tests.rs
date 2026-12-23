@@ -501,6 +501,7 @@ fn a_read_inside_the_writing_call_runs_before_the_write() {
             format!("fs.writeFileSync('b.rs', (v)); fs.writeFileSync('a.rs', f({read}))"),
             0,
         ),
+        (format!("fs.writeFileSync('a.rs', (v) + {read})"), 0),
         (format!("fs.writeFileSync('b.rs', f({read}))"), 1),
         (format!("fs.writeFileSync('a.rs', v), {read}"), 1),
     ] {
