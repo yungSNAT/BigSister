@@ -168,6 +168,18 @@ pub(super) fn tool_prefilter(s: &crate::scan::Session, line: &str) -> bool {
 /// Reads a Codex `exec` cell or a `function_call` with a `cmd` argument.
 #[must_use]
 pub fn codex_call(r: &Record<'_>) -> Option<CodexCall> {
+    codex_call_with(r, |input, call| {
+        call.steps = shell::codex_steps(input);
+        call.reads = shell::codex_read_calls(input);
+    })
+}
+
+/// A detector that needs interleaved reads and writes can parse the cell once
+/// and still supply its commands for pairing with output.
+pub(super) fn codex_call_with(
+    r: &Record<'_>,
+    cell: impl FnOnce(&str, &mut CodexCall),
+) -> Option<CodexCall> {
     if r.kind() != "response_item" {
         return None;
     }
@@ -180,12 +192,13 @@ pub fn codex_call(r: &Record<'_>) -> Option<CodexCall> {
     match p.get("type")?.as_str()? {
         "custom_tool_call" if name_of(p) == "exec" => {
             let input = p.get("input")?.as_str()?;
-            Some(CodexCall {
+            let mut call = CodexCall {
                 call_id,
                 exec: true,
-                steps: shell::codex_steps(input),
-                reads: shell::codex_read_calls(input),
-            })
+                ..CodexCall::default()
+            };
+            cell(input, &mut call);
+            Some(call)
         }
         "function_call" if name_of(p) == "apply_patch" => Some(CodexCall {
             call_id,

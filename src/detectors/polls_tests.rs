@@ -1,6 +1,33 @@
 use super::*;
 
 #[test]
+fn only_supported_codex_shell_calls_with_ids_wait_for_results() {
+    let s = Session {
+        agent: Agent::Codex,
+        subagent: false,
+    };
+    for (name, id, waiting) in [
+        ("exec_command", "c", true),
+        ("shell_command", "c", true),
+        ("shell", "", false),
+        ("preview", "c", false),
+    ] {
+        let mut d = Polls::default();
+        let value = json!({"type":"response_item", "payload":{
+            "type":"function_call", "name":name, "call_id":id, "arguments":r#"{"cmd":"git status"}"#
+        }});
+        d.codex(
+            &s,
+            &Record {
+                value: &value,
+                in_window: true,
+            },
+        );
+        assert_eq!(d.latest.contains_key("git status"), waiting, "{name}");
+    }
+}
+
+#[test]
 fn only_results_of_awaited_runs_are_parsed() {
     let s = Session {
         agent: Agent::Claude,

@@ -353,6 +353,30 @@ fn a_codex_read_after_another_tool_call_is_not_an_unchanged_reread() {
 }
 
 #[test]
+fn codex_patch_calls_keep_unrelated_reads_only_for_known_targets() {
+    use crate::detectors::codex_tests::{function_call, in_window, replay};
+    let read = |id| function_call(id, "cat a.rs");
+    for (patch, n) in [
+        ("*** Update File: a.rs", 0),
+        ("*** Update File: b.rs", 1),
+        ("unresolved", 0),
+    ] {
+        let edit = json!({"type":"response_item","payload":{"type":"function_call",
+            "name":"apply_patch","call_id":"b","arguments":json!({"input":patch}).to_string()}});
+        let mut d = Rereads::default();
+        replay(
+            &mut d,
+            &in_window(&[read("a"), edit.to_string(), read("c")]),
+        );
+        assert_eq!(
+            table_cells(&d, "By agent and scope", &["reads", "unchanged_rereads"]),
+            json!([[2, n]]),
+            "{patch}"
+        );
+    }
+}
+
+#[test]
 fn codex_cells_forget_reads_only_when_an_edit_may_touch_the_file() {
     for (cell, n) in [
         (r#"tools.exec_command({cmd: "touch " + filename})"#, 0),
@@ -368,6 +392,10 @@ fn codex_cells_forget_reads_only_when_an_edit_may_touch_the_file() {
         ("tools[name]({})", 0),
         ("tools[\n name /* from args[0] */\n]({})", 0),
         ("const f = tools[name]", 0),
+        ("const run = tools.exec_command; await run(opts)", 0),
+        ("const patch = tools?.apply_patch; patch(text)", 0),
+        ("tools.writeFile.call(null, target, s)", 0),
+        ("const plan = tools.update_plan; plan(opts)", 1),
         ("tools?.other({})", 0),
         ("tools.other?.({})", 0),
         ("tools.exec_command?.(opts)", 0),
@@ -421,6 +449,105 @@ fn assert_cell_rereads(cell: &str, n: u32) {
         json!([[n]]),
         "{cell}"
     );
+}
+
+#[test]
+fn codex_keeps_reads_and_edits_in_source_order() {
+    use crate::detectors::codex_tests::{exec, in_window, replay};
+    let read = "await fs.readFile('a.rs')";
+    let cat = "await tools.exec_command({cmd: 'cat a.rs'})";
+    for (reader, writer, before, after) in [
+        (read, "fs.writeFileSync('a.rs', v)", 0, 1),
+        (cat, "fs.writeFile('a.rs', v)", 0, 1),
+        (read, "tools.apply_patch('*** Update File: a.rs')", 0, 1),
+        (read, "tools.exec_command({cmd: 'touch a.rs'})", 0, 1),
+        (read, "fs.writeFileSync('b.rs', v)", 1, 1),
+        (cat, "fs.writeFile(target, v)", 0, 0),
+        (read, "fs.appendFile('a.rs', v)", 0, 1),
+        (cat, "fs.appendFileSync('b.rs', v)", 1, 1),
+        (read, "fs.appendFileSync(target, v)", 0, 0),
+    ] {
+        for (first, second, n) in [(reader, writer, before), (writer, reader, after)] {
+            let mut d = Rereads::default();
+            let cell = format!("{first}; {second}");
+            replay(&mut d, &in_window(&[exec("a", &cell), exec("b", reader)]));
+            assert_eq!(
+                table_cells(&d, "By agent and scope", &["reads", "unchanged_rereads"]),
+                json!([[2, n]]),
+                "{cell}"
+            );
+        }
+    }
+
+    let mut d = Rereads::default();
+    let cell = format!("{read}; fs.writeFileSync('a.rs', v); {read}; {read}");
+    replay(&mut d, &in_window(&[exec("a", &cell)]));
+    assert_eq!(
+        table_cells(&d, "By agent and scope", &["reads", "unchanged_rereads"]),
+        json!([[3, 1]])
+    );
+}
+
+#[test]
+fn a_read_inside_the_writing_call_runs_before_the_write() {
+    use crate::detectors::codex_tests::{exec, in_window, replay};
+    let read = "fs.readFileSync('a.rs', 'utf8')";
+    for (cell, n) in [
+        (
+            format!("fs.writeFileSync('a.rs', {read}.replace('(', `)`))"),
+            0,
+        ),
+        (
+            format!("fs.writeFileSync('b.rs', (v)); fs.writeFileSync('a.rs', f({read}))"),
+            0,
+        ),
+        (format!("fs.writeFileSync('a.rs', (v) + {read})"), 0),
+        (format!("fs.writeFileSync('b.rs', f({read}))"), 1),
+        (format!("fs.writeFileSync('a.rs', v), {read}"), 1),
+    ] {
+        let mut d = Rereads::default();
+        replay(&mut d, &in_window(&[exec("a", &cell), exec("b", read)]));
+        assert_eq!(
+            table_cells(&d, "By agent and scope", &["reads", "unchanged_rereads"]),
+            json!([[2, n]]),
+            "{cell}"
+        );
+    }
+}
+
+#[test]
+fn a_read_before_an_edit_counts_as_a_revert_only_in_that_order() {
+    use crate::detectors::codex_tests::{exec, in_window, replay};
+    let read = "await tools.exec_command({cmd: 'cat a.rs'})";
+    let edit = "await fs.appendFile('a.rs', text)";
+    for (first, second, cycles) in [(read, edit, 1), (edit, read, 0)] {
+        let mut d = Rereads::default();
+        let lines = [
+            exec("a", &format!("{edit}; {read}")),
+            json!({"type": "compacted"}).to_string(),
+            exec("b", &format!("{first}; {second}")),
+            json!({"type":"response_item","payload":{"type":"custom_tool_call_output",
+                "call_id":"b", "output":"abcde"}})
+            .to_string(),
+        ];
+        replay(&mut d, &in_window(&lines));
+        assert_eq!(
+            table_cells(
+                &d,
+                "Compaction health",
+                &["churn_rereads", "churn_reedits", "revert_cycles"]
+            ),
+            json!([[1, 1, cycles]])
+        );
+        assert_eq!(
+            table_cells(
+                &d,
+                "By agent and scope",
+                &["reads", "rereads", "reread_chars"]
+            ),
+            json!([[2, 1, 5]])
+        );
+    }
 }
 
 #[test]

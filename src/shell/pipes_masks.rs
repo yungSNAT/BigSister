@@ -1,14 +1,14 @@
 //! Explicit shell exit masks, including commands passed to ssh and shell -c.
 
 use super::{
-    Segment, command_words, depths, expected, fails, option_changes, program, runs_tests, scopes,
-    split, ssh_remote, status_read_after,
+    SHELL_DEPTH, Segment, command_words, depths, expected, fails, inline_script, option_changes,
+    program, runs_tests, scopes, split, ssh_remote, status_read_after,
 };
 
 /// Look through up to two execution boundaries, e.g. ssh followed by bash -lc.
 #[must_use]
 pub fn masks_exit(cmd: &str) -> bool {
-    masks(cmd, 2)
+    masks(cmd, SHELL_DEPTH)
 }
 
 fn masks(cmd: &str, remaining: u8) -> bool {
@@ -85,34 +85,10 @@ fn fallback(seg: &Segment, next: &Segment, rest: &[Segment]) -> bool {
 }
 
 fn nested(words: &[&str], remaining: u8) -> bool {
-    let Some((exe, args)) = words.split_first() else {
-        return false;
-    };
-    match program(exe).as_str() {
-        "ssh" => ssh_remote(args).is_some_and(|s| masks(&s, remaining)),
-        "sh" | "bash" | "dash" | "zsh" | "ksh" => {
-            let mut flags = args.iter();
-            let mut command = false;
-            while let Some(arg) = flags.next() {
-                match *arg {
-                    "--rcfile" | "--init-file" => {
-                        flags.next();
-                    }
-                    "--" | "-" => {
-                        return command && flags.next().is_some_and(|s| masks(s, remaining));
-                    }
-                    a if a.starts_with("--") => continue,
-                    a if a.starts_with(['-', '+']) => {
-                        command |= a.starts_with('-') && a.contains('c');
-                        if a.contains(['o', 'O']) {
-                            flags.next();
-                        }
-                    }
-                    body => return command && masks(body, remaining),
-                }
-            }
-            false
-        }
-        _ => false,
+    if let Some((exe, args)) = words.split_first()
+        && program(exe) == "ssh"
+    {
+        return ssh_remote(args).is_some_and(|s| masks(&s, remaining));
     }
+    inline_script(words).is_some_and(|(body, _)| masks(body, remaining))
 }

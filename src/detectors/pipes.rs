@@ -297,7 +297,7 @@ impl Detector for Pipes {
                     .to_owned(),
                 "Failed then neither rerun nor mentioned counts distinct Claude Code and Codex commands that failed with an error line. A rerun or a reply identifying the failure clears it. A generic acknowledgement applies only to a single pending failure. A direct curl response reporting a JSON error also counts if the next reply claims success. Tool refusals and exit 1 from grep, rg, diff, cmp or test do not count. Only paired Codex results qualify."
                     .to_owned(),
-                "A Codex command's result is the CommandExecution record Codex wrote as it ended, tied to the command by its text; a command no record ties takes the result its exec cell printed in its place only when the cell printed one result per command and has one command, Codex wrote no such record whilst the cell ran, or it is the one command left untied and each tied command's result is printed whole in its own place. Codex outputs not paired counts the calls with an unguarded run or an exit mask whose results could not all be paired: a function_call, whose output is not read, or an exec cell that had no call id, whose call id another exec cell in the session had, whose output never came or with a command neither tied nor paired. Codex may run PowerShell, where pipefail does not apply; a failure shown whilst the exit code was 0 is hidden there too."
+                "Codex pairs direct shell results by call ID and command. For an exec cell, it uses the recorded command or a printed result that can be matched by position. Codex outputs not paired counts calls with an unguarded run or exit mask and at least one unknown result. PowerShell has no pipefail setting. A failure shown with exit code 0 counts as hidden there too."
                     .to_owned(),
             ],
         }
@@ -440,27 +440,23 @@ impl Pipes {
             self.codex_ran.call(r, &call, ran);
             return;
         }
-        // Both must read every record, so `|`, not `||`.
-        if self.codex.record(r) | self.codex_ran.record(r) {
-            return;
+        let out = codex_output(r);
+        for (watch, res) in self.codex.results(r, out.as_ref()) {
+            self.judge(s.agent, watch, &res.output, res.exit_code == 0);
         }
-        if let Some(out) = codex_output(r) {
-            for (watch, res) in self.codex.pair(&out) {
-                self.judge(s.agent, watch, &res.output, res.exit_code == 0);
-            }
-            for (run, res) in self.codex_ran.pair(&out) {
-                let Some((cmd, counted)) = run else {
-                    continue;
-                };
-                self.note_result(
-                    cmd,
-                    res.exit_code == 0,
-                    res.exit_code == 1,
-                    &res.output,
-                    counted,
-                );
-            }
-        } else if self.awaiting_reply() {
+        for (run, res) in self.codex_ran.results(r, out.as_ref()) {
+            let Some((cmd, counted)) = run else {
+                continue;
+            };
+            self.note_result(
+                cmd,
+                res.exit_code == 0,
+                res.exit_code == 1,
+                &res.output,
+                counted,
+            );
+        }
+        if self.awaiting_reply() {
             self.reply(&codex_reply(r));
         }
     }

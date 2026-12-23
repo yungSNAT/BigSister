@@ -229,6 +229,95 @@ fn pipe_checks() {
 }
 
 #[test]
+fn pipe_checks_follow_inline_scripts_and_their_callers() {
+    for cmd in [
+        "bash -lc 'cargo test | tail -3'",
+        "set -o pipefail; bash -c 'make | head'",
+        "bash -o pipefail -c 'make | tail'; echo done",
+        "bash -o pipefail -c 'make | tail; echo done'",
+        "bash -o pipefail -c 'set +o pipefail; make | tail'",
+        "bash --norc -c -- 'make | tail'",
+        "bash -n +n -c 'make | tail'",
+        "bash --init-file -e -o pipefail -c 'make | tail; echo done'",
+        "bash -o pipefail +o pipefail -c 'make | tail'",
+        "set -o pipefail; bash -c 'make | tail' | head",
+        "bash -o pipefail -c 'make | tail' | head",
+        "bash -c 'make' | head",
+        r#"bash -c "sh -c 'make | tail'""#,
+        r#"ssh build-box "bash -lc 'make'" | tail"#,
+    ] {
+        let got = pipe_check(cmd);
+        assert!(
+            got.runner && got.piped && !got.guarded && !got.remote,
+            "{cmd}: {got:?}"
+        );
+    }
+    for cmd in [
+        "bash -euo pipefail -c 'npm test | head; echo done'",
+        "bash -c -o pipefail 'pytest | tail'",
+        "bash -c 'set -o pipefail; make | tail'; exit $?",
+        "bash -c 'make | tail; exit ${PIPESTATUS[0]}'",
+        "set -o pipefail; bash -c 'cargo test' | tail",
+        "set -e; bash -o pipefail -c 'make | tail'; echo done",
+    ] {
+        assert!(pipe_check(cmd).guarded, "{cmd}");
+    }
+    assert!(pipe_check("env CI=1 timeout 90 /bin/sh -ec 'pytest | grep ok'").filtered);
+    assert!(pipe_check(r#"ssh build-box "bash -lc 'cargo test | tail'""#).remote);
+    let quoted = pipe_check(r#"bash -c 'make "a | tail"'"#);
+    assert!(quoted.runner && !quoted.piped, "{quoted:?}");
+    let default = pipe_check(r#"bash -c "make ${ARGS:-a | tail -1}""#);
+    assert!(default.runner && !default.piped, "{default:?}");
+}
+
+#[test]
+fn a_status_the_outer_shell_expands_does_not_guard_an_inline_script() {
+    // The outer shell reads each `$` in double quotes before the inner one starts.
+    for (cmd, guarded) in [
+        (r#"bash -c "make | tail; exit ${PIPESTATUS[0]}""#, false),
+        (
+            r#"bash -c "make | tail; (( ${PIPESTATUS[0]} == 0 ))""#,
+            false,
+        ),
+        (r#"bash -o pipefail -c "make | tail; exit $?""#, false),
+        (r#"bash -c "make | tail; rc=$PIPESTATUS; exit $rc""#, false),
+        (r#"bash -c "make | tail; exit \${PIPESTATUS[0]}""#, true),
+        (r#"bash -c "make | tail; exit \\${PIPESTATUS[0]}""#, false),
+        (r#"bash -c 'make | tail; exit "${PIPESTATUS[0]}"'"#, true),
+        ("bash -c 'make | tail; rc=$PIPESTATUS; exit $rc'", true),
+        (r"bash -c 'make | tail; exit \${PIPESTATUS[0]}'", false),
+        (r#"bash -c "set -o pipefail; make $ARGS | tail""#, true),
+        (r#"bash -c "set -o pipefail; make $(nproc) | tail""#, true),
+    ] {
+        let got = pipe_check(cmd);
+        assert!(got.runner && got.piped, "{cmd}: {got:?}");
+        assert_eq!(got.guarded, guarded, "{cmd}: {got:?}");
+    }
+}
+
+#[test]
+fn inline_scripts_need_a_command_operand_and_a_real_runner() {
+    for cmd in [
+        "echo bash -c 'make | head'",
+        "bash --norc 'make | head'",
+        "bash script.sh -c 'make | head'",
+        "bash -nc 'make | head'",
+        "bash -o noexec -c 'make | head'",
+        "bash --help -c 'make | head'",
+        "bash --version -c 'make | head'",
+        "bash -c 'echo done' 'make | head'",
+        "bash -c 'echo cargo test | tail'",
+        "bash -c --",
+        "bash --rcfile",
+        "bash -c -o",
+        r#"bash -c "sh -c 'bash -c make'" | head"#,
+    ] {
+        assert_eq!(pipe_check(cmd), PipeCheck::default(), "{cmd}");
+    }
+    assert!(!masks_exit("bash -n -c 'make || true'"));
+}
+
+#[test]
 fn pipe_checks_guard_only_when_pipefail_is_on_or_the_status_is_read() {
     for guarded in [
         "set -o pipefail; cargo test | tail -5",
@@ -242,6 +331,7 @@ fn pipe_checks_guard_only_when_pipefail_is_on_or_the_status_is_read() {
         "cargo test | tail -5; exit ${PIPESTATUS[0]}",
         "cargo test | tail -5; exit $pipestatus[1]",
         "cargo test 2>&1 | tail -5 && exit ${PIPESTATUS[0]}",
+        r#"cargo test | tail -5; [ "'${PIPESTATUS[0]}'" = "'0'" ]"#,
         "set -eo pipefail; cargo build | tail; cargo test | tail",
         "set -o pipefail; cargo build | tail && cargo test | tail",
         "(set -o pipefail; cargo test | tail -5)",
@@ -350,6 +440,8 @@ fn pipe_checks_guard_only_when_the_status_read_hands_it_on() {
         "cargo test | tail -5; echo PIPESTATUS",
         "cargo test | tail -5; echo 'exit ${PIPESTATUS[0]}'",
         "cargo test | tail -5; exit '${PIPESTATUS[0]}'",
+        r"cargo test | tail -5; exit \${PIPESTATUS[0]}",
+        r#"cargo test | tail -5; exit "\${PIPESTATUS[0]}""#,
         r#"cargo test | tail -5; echo "exit code: ${PIPESTATUS[0]}""#,
         "cargo test | tail -5; exit $PIPESTATUS_SAVED",
         // A subshell's exit leaves the outer shell running.
@@ -718,6 +810,29 @@ fn pipe_checks_over_ssh() {
 }
 
 #[test]
+fn mixed_ssh_calls_preserve_known_local_failures() {
+    for cmd in [
+        "ssh build-box 'make | tail'; cargo test | head",
+        "cargo test | head; ssh build-box 'make | tail'",
+        "bash -c 'make | head' && ssh build-box 'make | tail'",
+        r#"bash -c "ssh build-box 'make | tail'" | head"#,
+    ] {
+        let c = pipe_check(cmd);
+        assert!(c.runner && c.piped && !c.remote && !c.guarded, "{cmd}");
+    }
+    let guarded = pipe_check(r#"set -o pipefail; bash -c "ssh build-box 'make | tail'" | head"#);
+    assert!(guarded.piped && guarded.guarded && !guarded.remote);
+    for cmd in [
+        "ssh build-box 'make | head'; bash -o pipefail -c 'make | tail'",
+        "bash -o pipefail -c 'make | head' && ssh build-box 'make | tail'",
+        "ssh build-box 'make | head'; cargo test",
+    ] {
+        let c = pipe_check(cmd);
+        assert!(c.runner && c.piped && c.remote && !c.guarded, "{cmd}");
+    }
+}
+
+#[test]
 fn failure_and_pass_markers() {
     assert!(shows_failure("test result: FAILED. 1 passed; 2 failed"));
     assert!(shows_failure("thread 'x' panicked at src/lib.rs:3"));
@@ -793,6 +908,9 @@ const s = readFile('C:\\hub\\b.md'); await tools.apply_patch(p);"#;
         codex_steps(r#"tools.exec_command({"cmd": `git status`})"#),
         vec![Step::Command("git status".to_owned())]
     );
+    let append = "fs.appendFile('a.rs', x); fs.appendFileSync('b.rs', y);";
+    assert_eq!(codex_steps(append), vec![Step::Edit, Step::Edit]);
+    assert_eq!(codex_edit_targets(append).1, ["a.rs", "b.rs"]);
 }
 
 #[test]

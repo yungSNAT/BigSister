@@ -320,6 +320,29 @@ fn a_null_result_beside_a_valid_one_leaves_one_command_unpaired() {
 }
 
 #[test]
+fn direct_shell_rereads_count_only_the_visible_response() {
+    let read = "cat /work/y.md";
+    let [call, item, reply] = super::codex_item_tests::direct("s", read, 0, "好😀");
+    let mut d = Rereads::default();
+    replay(
+        &mut d,
+        &in_window(&[
+            exec("a", &commands(&[read])),
+            output("a", &[(0, json!("first"))]),
+            compacted(),
+            call.to_string(),
+            item.to_string(),
+            reply.to_string(),
+        ]),
+    );
+    assert_eq!(
+        first_row(&d, &["rereads", "reread_chars"]),
+        vec![json!(1), json!(2)]
+    );
+    assert_eq!(summary(&d, "codex_outputs_not_paired"), 0);
+}
+
+#[test]
 fn a_call_without_an_id_is_unpaired_and_its_result_unknown() {
     let git = commands(&["git status"]);
     let lines = in_window(&[
