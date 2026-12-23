@@ -35,7 +35,8 @@ static CUT_NOTICE: LazyLock<Regex> = LazyLock::new(|| {
         r"\[\+[1-9][0-9]* hidden: rtk recall [0-9a-f]{16}\]",
         r"|(?i:[ \t]*(?:warning: |\.\.\. )?output (?:was )?truncated",
         r"(?:(?:: | (?:after|at|to|from|by) )[0-9][0-9,]*",
-        r"(?: (?:chars?|characters?|lines?|tokens?|bytes?))?)?(?:[.!…]+| \.\.\.)?[ \t]*))$",
+        r"(?: (?:chars?|characters?|lines?|tokens?|bytes?))?)?(?:[.!…]+| \.\.\.)?[ \t]*)",
+        r"|(?i:[ \t]*\(output (?:was )?truncated[^()]{0,80}\)[ \t]*))$",
     ))
     .expect("valid regex")
 });
@@ -240,47 +241,60 @@ pub(super) fn text_looks_truncated(text: &str) -> bool {
     }
     let head = &text[..text.floor_char_boundary(SCAN_WINDOW)];
     let tail = &text[text.ceil_char_boundary(text.len() - SCAN_WINDOW)..];
-    has_marker(head) || has_marker(tail) || has_bounded_notice(text)
+    has_marker(head) || has_marker(tail) || has_cut_notice(text)
 }
 
-fn has_bounded_notice(text: &str) -> bool {
-    if text.len() <= NOTICE_WINDOW * 2 {
-        return has_cut_notice(text);
-    }
-    // Never mistake a quoted fragment at a window boundary for a whole notice.
-    let head = &text[..text.floor_char_boundary(NOTICE_WINDOW)];
-    let tail = &text[text.ceil_char_boundary(text.len() - NOTICE_WINDOW)..];
-    head.rsplit_once('\n')
-        .is_some_and(|(lines, _)| has_cut_notice(lines))
-        || tail
-            .split_once('\n')
-            .is_some_and(|(_, lines)| has_cut_notice(lines))
-}
-
+/// Whether a whole line near either end is a cut notice rather than a fenced example.
+///
+/// Fences are followed from the start, as one can open or close between the windows. A
+/// fence still open at the end may have lost its close to the cut, so it hides nothing.
 fn has_cut_notice(text: &str) -> bool {
-    if !NOTICE_HINT.is_match(text) {
+    let (head, tail) = if text.len() <= NOTICE_WINDOW * 2 {
+        (text.len(), 0)
+    } else {
+        (
+            text.floor_char_boundary(NOTICE_WINDOW),
+            text.ceil_char_boundary(text.len() - NOTICE_WINDOW),
+        )
+    };
+    if !NOTICE_HINT.is_match(&text[..head]) && !NOTICE_HINT.is_match(&text[tail..]) {
         return false;
     }
     let mut fence = None;
-    let mut lines = text.lines().peekable();
-    while let Some(line) = lines.next() {
+    let mut fenced_notice = false;
+    let mut end = 0;
+    let mut lines = text.split_inclusive('\n').peekable();
+    while let Some(whole) = lines.next() {
+        let start = end;
+        end += whole.len();
+        let line = without_newline(whole);
         let trimmed = line.trim_start();
+        let notice = (start < head || end > tail)
+            && (CUT_NOTICE.is_match(line)
+                || codex_header(line, lines.peek().map(|s| without_newline(s))));
         if let Some((marker, width)) = fence {
             let close = trimmed.trim_end();
             if close.len() >= width && close.trim_start_matches(marker).is_empty() {
                 fence = None;
+                fenced_notice = false;
             }
+            fenced_notice |= notice;
         } else if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
             let marker = char::from(trimmed.as_bytes()[0]);
             let info = trimmed.trim_start_matches(marker);
             if marker == '~' || !info.contains('`') {
                 fence = Some((marker, trimmed.len() - info.len()));
             }
-        } else if CUT_NOTICE.is_match(line) || codex_header(line, lines.peek().copied()) {
+        } else if notice {
             return true;
         }
     }
-    false
+    fenced_notice
+}
+
+fn without_newline(line: &str) -> &str {
+    let line = line.strip_suffix('\n').unwrap_or(line);
+    line.strip_suffix('\r').unwrap_or(line)
 }
 
 /// Codex reports the original token and line counts on consecutive lines.
@@ -396,6 +410,38 @@ mod tests {
         ] {
             assert!(text_looks_truncated(&format!("{prefix}\nOutput truncated")));
         }
+    }
+
+    #[test]
+    fn a_fence_counts_wherever_it_opened() {
+        let log = "a line of output\n".repeat(3000);
+        assert!(log.len() > NOTICE_WINDOW * 2);
+        for (text, cut) in [
+            (format!("~~~\n{log}Output truncated\n~~~\n"), false),
+            (format!("```\n{log}```\nOutput truncated\n"), true),
+            (format!("```\nOutput truncated\n{log}```\n"), false),
+            (format!("{log}Output truncated\n{log}"), false),
+        ] {
+            assert_eq!(text_looks_truncated(&text), cut, "{}", &text[..24]);
+        }
+    }
+
+    #[test]
+    fn a_fence_the_cut_left_open_does_not_hide_the_notice() {
+        assert!(text_looks_truncated(
+            "```bash\ncargo build\nOutput truncated"
+        ));
+        assert!(!text_looks_truncated(
+            "```\nOutput truncated\n```\n```bash\ncargo build"
+        ));
+    }
+
+    #[test]
+    fn a_notice_may_give_its_reason_in_brackets() {
+        let notice = "(Output was truncated due to length limit)";
+        assert!(text_looks_truncated(&format!("log\n\n{notice}\n")));
+        assert!(!text_looks_truncated(&format!("It prints {notice}.")));
+        assert!(!text_looks_truncated("(Output truncated (see below)) here"));
     }
 
     #[test]
