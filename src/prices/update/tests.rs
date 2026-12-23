@@ -77,6 +77,47 @@ fn fetched_output_rates_are_checked_and_kept() {
 }
 
 #[test]
+fn a_model_with_free_output_keeps_its_input_price() {
+    let raw = bundled_with(|d| {
+        for (model, entry) in [
+            (
+                "free-output",
+                json!({"input_cost_per_token": 2e-6, "output_cost_per_token": 0,
+                       "output_cost_per_token_above_1k_tokens": 0}),
+            ),
+            ("no-output", json!({"input_cost_per_token": 2e-6})),
+            (
+                "free-input",
+                json!({"input_cost_per_token": 0, "output_cost_per_token": 1e-6}),
+            ),
+            (
+                "dearest-output",
+                json!({"input_cost_per_token": 2e-6, "output_cost_per_token": 1e-3}),
+            ),
+            (
+                "over-output",
+                json!({"input_cost_per_token": 2e-6, "output_cost_per_token": 1.1e-3}),
+            ),
+        ] {
+            d.insert(model.to_owned(), entry);
+        }
+    });
+    let models = checked(&raw).expect("valid");
+    assert_eq!(models["free-output"].usd_per_mtok, Some(2.0));
+    assert_eq!(models["free-output"].output.base, Some(0.0));
+    assert_eq!(models["free-output"].output.above, [(1000, 0.0)]);
+    assert_eq!(models["no-output"].output.base, None);
+    assert_eq!(models["dearest-output"].output.base, Some(1000.0));
+    assert!(!models.contains_key("free-input"));
+    assert!(!models.contains_key("over-output"));
+    let free = bundled_with(|d| d["claude-opus-5-6"]["output_cost_per_token"] = json!(0));
+    assert_eq!(
+        checked(&free).expect_err("a bundled price"),
+        "claude-opus-5-6 is priced for output at US$0 per million tokens, over 10 times off the bundled US$20"
+    );
+}
+
+#[test]
 fn fetched_prices_pass_whole_or_not_at_all() {
     let models = checked(&fetched()).expect("valid");
     assert_eq!(models["claude-opus-5-5"].usd_per_mtok, Some(5.0));

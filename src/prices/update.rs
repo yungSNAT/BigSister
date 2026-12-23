@@ -231,25 +231,29 @@ fn read_capped(r: impl Read, cap: u64) -> Result<Vec<u8>, String> {
 
 /// The models a fetched price file prices, all or nothing. It must parse as a `--prices`
 /// file does, except that a malformed entry of a model not bundled is skipped; an entry
-/// priced 0 or above [`MOST_USD_PER_MTOK`], at any prompt size, is
-/// dropped, so it reads as unpriced; and every bundled model must keep exactly its
+/// whose input is priced 0, or whose input or output is priced above
+/// [`MOST_USD_PER_MTOK`], at any prompt size, is dropped, so it reads as unpriced (output
+/// can be free, as an embedding model's is); and every bundled model must keep exactly its
 /// bundled prompt-size tiers, and a price at each, and its base price, within a factor of
 /// 10 of the bundled one, which catches a file of another shape or unit.
 fn checked(bytes: &[u8]) -> Result<HashMap<String, Price>, String> {
     let text = std::str::from_utf8(bytes).map_err(|_| "not UTF-8 text".to_owned())?;
     let bundled = Prices::bundled_file();
     let mut models = parse(text, |model| !bundled.contains_key(model))?;
-    let valid_rate = |usd: f64| usd > 0.0 && usd <= MOST_USD_PER_MTOK;
     models.retain(|_, p| {
+        let mut output = p
+            .output
+            .base
+            .into_iter()
+            .chain(p.output.above.iter().map(|&(_, usd)| usd));
         p.usd_per_mtok
             .into_iter()
             .chain(p.above.iter().map(|&(_, usd)| usd))
-            .chain(p.output.base)
-            .chain(p.output.above.iter().map(|&(_, usd)| usd))
             .chain(p.effective.iter().flat_map(|s| {
                 std::iter::once(s.usd_per_mtok).chain(s.above.iter().map(|&(_, usd)| usd))
             }))
-            .all(valid_rate)
+            .all(|usd| usd > 0.0 && usd <= MOST_USD_PER_MTOK)
+            && output.all(|usd| usd <= MOST_USD_PER_MTOK)
     });
     for (model, bundled) in bundled {
         let got = models
