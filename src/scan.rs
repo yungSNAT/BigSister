@@ -518,8 +518,7 @@ fn scan_memory_files(
             // An in-memory transcript cannot fail to read.
             let (reader, rewrite) = memory_reader(f);
             let _ = scan_file(
-                reader,
-                rewrite,
+                prep::Transcript::new(reader, rewrite),
                 Path::new(f.path),
                 &window,
                 dets,
