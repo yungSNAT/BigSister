@@ -133,6 +133,150 @@ fn a_damaged_store_counts_as_one_unreadable_file() {
 }
 
 #[test]
+fn hermes_defaults_include_reformed_usage_unless_a_root_is_given() {
+    let home = Path::new(env!("CARGO_TARGET_TMPDIR")).join("a3-reformed-defaults");
+    let _ = std::fs::remove_dir_all(&home);
+    let reformed = home.join(".reformed-agent");
+    let hermes = home.join(if cfg!(windows) {
+        "AppData/Local/hermes"
+    } else {
+        ".hermes"
+    });
+    std::fs::create_dir_all(&reformed).expect("reformed home");
+    Connection::open(reformed.join("sessions.db"))
+        .expect("open")
+        .execute_batch(
+            "CREATE TABLE request_usage (id INTEGER PRIMARY KEY, session_id TEXT, model TEXT,
+                prompt_tokens INTEGER, completion_tokens INTEGER, cache_read_tokens INTEGER,
+                cache_write_tokens INTEGER, created_at TEXT);
+             INSERT INTO request_usage VALUES (1, 'shared', 'gpt-5.5', 420, 5, 100, 20,
+                '2026-12-01T00:00:00Z');",
+        )
+        .expect("usage");
+    let report = |extra: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_bigsister"))
+            .env("HOME", &home)
+            .env("USERPROFILE", &home)
+            .args(["--agent", "hermes", "--since", "2020-01-01"])
+            .args(extra)
+            .args(["models", "--json"])
+            .output()
+            .expect("run");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice::<Value>(&out.stdout).expect("json")
+    };
+    let input = |extra: &[&str]| model_row(&report(extra), "gpt-5.5")["input_tokens"].clone();
+    assert_eq!(input(&[]), 300);
+    std::fs::create_dir_all(&hermes).expect("hermes home");
+    Connection::open(hermes.join("state.db"))
+        .expect("open")
+        .execute_batch(
+            "CREATE TABLE sessions (id TEXT PRIMARY KEY, model TEXT, started_at REAL,
+                 input_tokens INTEGER, output_tokens INTEGER, cache_read_tokens INTEGER, cache_write_tokens INTEGER);
+             INSERT INTO sessions VALUES ('shared', 'gpt-5.5', 1796083200, 77, 6, 0, 0);",
+        )
+        .expect("totals");
+    assert_eq!(input(&[]), 377);
+    assert_eq!(input(&["--hermes-root", hermes.to_str().unwrap()]), 77);
+    assert_eq!(input(&["--hermes-root", reformed.to_str().unwrap()]), 300);
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// Seeds Hermes Agent store `db` with one 77-token session for each of `ids`.
+fn seed_hermes(db: &Path, ids: &[&str]) {
+    std::fs::create_dir_all(db.parent().expect("home")).expect("mkdir");
+    let c = Connection::open(db).expect("open");
+    c.execute_batch(
+        "CREATE TABLE sessions (id TEXT PRIMARY KEY, model TEXT, started_at REAL,
+           input_tokens INTEGER, output_tokens INTEGER, cache_read_tokens INTEGER,
+           cache_write_tokens INTEGER);",
+    )
+    .expect("schema");
+    for id in ids {
+        c.execute(
+            "INSERT INTO sessions VALUES (?1, 'gpt-5.5', 1796083200, 77, 6, 0, 0)",
+            [id],
+        )
+        .expect("session");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn linked_default_homes_are_read_once_and_given_ones_still_overlap() {
+    let base = Path::new(env!("CARGO_TARGET_TMPDIR")).join("a3-linked-homes");
+    let _ = std::fs::remove_dir_all(&base);
+    for (tag, real, link) in [
+        ("reformed", ".hermes", ".reformed-agent"),
+        ("hermes", ".reformed-agent", ".hermes"),
+    ] {
+        let home = base.join(tag);
+        seed_hermes(&home.join(real).join("state.db"), &["s1"]);
+        std::os::unix::fs::symlink(home.join(real), home.join(link)).expect("link");
+        let run = |args: &[&str]| {
+            Command::new(env!("CARGO_BIN_EXE_bigsister"))
+                .env("HOME", &home)
+                .env_remove("XDG_CONFIG_HOME")
+                .args(["--since", "2020-01-01", "--json"])
+                .args(args)
+                .output()
+                .expect("run")
+        };
+        for args in [&["all"][..], &["--agent", "hermes", "models"]] {
+            let out = run(args);
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success(), "{tag} {args:?}: {err}");
+            let doc: Value = serde_json::from_slice(&out.stdout).expect("json");
+            assert_eq!(model_row(&doc, "gpt-5.5")["input_tokens"], 77, "{tag}");
+        }
+        let given = [home.join(real), home.join(link)].map(|p| p.display().to_string());
+        let out = run(&[
+            "--hermes-root",
+            &given[0],
+            "--hermes-root",
+            &given[1],
+            "models",
+        ]);
+        assert_eq!(out.status.code(), Some(1), "{tag}");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("hermes transcript folders overlap"), "{err}");
+    }
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn a_session_copied_into_another_hermes_home_counts_in_the_first_given() {
+    let base = Path::new(env!("CARGO_TARGET_TMPDIR")).join("a3-copied-homes");
+    let _ = std::fs::remove_dir_all(&base);
+    let [first, copy] = ["first", "copy"].map(|n| base.join(n));
+    seed_hermes(&first.join("state.db"), &["s1", "s2"]);
+    seed_hermes(&copy.join("state.db"), &["s1", "s2", "s3"]);
+    let files = |a: &Path, b: &Path| {
+        let json = run_bigsister(&[
+            "--hermes-root",
+            a.to_str().expect("utf8 path"),
+            "--hermes-root",
+            b.to_str().expect("utf8 path"),
+            "--agent",
+            "hermes",
+            "--since",
+            "2020-01-01",
+            "models",
+            "--json",
+        ]);
+        assert_eq!(model_row(&json, "gpt-5.5")["input_tokens"], 3 * 77);
+        [0, 1].map(|i| json["roots"][i]["files"].as_u64().expect("files"))
+    };
+    assert_eq!(files(&first, &copy), [2, 1]);
+    assert_eq!(files(&copy, &first), [3, 0]);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
 fn an_empty_home_reads_no_sessions() {
     let base = Path::new(env!("CARGO_TARGET_TMPDIR")).join("a3-empty-homes");
     let _ = std::fs::remove_dir_all(&base);

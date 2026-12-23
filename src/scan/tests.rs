@@ -174,8 +174,7 @@ fn scan_file_cline_window_excludes_undated_and_keeps_until_exclusive() {
     let mut refs: Vec<&mut (dyn Detector + 'static)> = dets.iter_mut().map(Box::as_mut).collect();
     let mut st = RootStats::new(Agent::Cline, PathBuf::new());
     scan_file(
-        reader,
-        None,
+        Transcript::new(reader, None),
         Path::new("w.messages.json"),
         &Window {
             since: parse_ts("2026-11-09T06:00:00Z"),
@@ -236,8 +235,7 @@ fn scan_file_uses_antigravity_hierarchy_subagent_flag() {
     ));
     let mut refs: [&mut (dyn Detector + 'static); 1] = [&mut det];
     scan_file(
-        reader,
-        None,
+        Transcript::new(reader, None),
         Path::new("brain/c1/.system_generated/logs/transcript.jsonl"),
         &Window {
             since: None,
@@ -811,8 +809,7 @@ fn scan_one(agent: Agent, reader: Box<dyn BufRead>) -> (u64, u64) {
     let mut dets: Vec<Box<dyn Detector>> = vec![Box::new(Count::default())];
     let mut refs: Vec<&mut (dyn Detector + 'static)> = dets.iter_mut().map(Box::as_mut).collect();
     scan_file(
-        reader,
-        None,
+        Transcript::new(reader, None),
         Path::new("s.jsonl"),
         &Window {
             until: None,
