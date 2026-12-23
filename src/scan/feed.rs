@@ -1,18 +1,17 @@
 //! Feeding one transcript's records to the detectors.
 
 use std::collections::{HashMap, HashSet};
-use std::io::{self, BufRead};
+use std::io;
 use std::path::Path;
 
 use jiff::Timestamp;
 use serde_json::Value;
 
 use super::files::Lines;
-use super::prep::{ParsedRecord, Prep, PrepareOpts, PreparedEvent};
+use super::prep::{ParsedRecord, Prep, PrepareOpts, PreparedEvent, Transcript};
 use super::prune::{CompactId, SlimAssistant, SlimRecord};
 use super::{Agent, Detector, LineHints, Prefilter, Record, RootStats, Session};
 use crate::detectors::codex_usage::TimestampProvenance;
-use crate::gemini::Rewrite;
 use crate::prices::Prices;
 use crate::time::parse_ts;
 
@@ -39,6 +38,8 @@ pub(super) struct Earlier {
     /// pi's, by session file name: a fork's header names the file it copies, whose own
     /// uuids include those it copied in turn.
     pi: HashMap<String, HashSet<CompactId>>,
+    /// Hermes Agent's session ids, all together: a copied home holds the same sessions.
+    pub(super) hermes: HashSet<String>,
 }
 
 impl Earlier {
@@ -94,15 +95,9 @@ impl Earlier {
     }
 }
 
-/// Reads a transcript from `reader`, each line through `rewrite` for an agent whose lines
-/// are rewritten into Claude Code records.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the transcript's reader, rewrite and path, and the scan's state"
-)]
+/// Streams a transcript, rewriting lines into Claude Code records where needed.
 pub(super) fn scan_file(
-    reader: Box<dyn BufRead>,
-    rewrite: Option<Rewrite>,
+    transcript: Transcript,
     path: &Path,
     window: &Window<'_>,
     dets: &mut [&mut (dyn Detector + 'static)],
@@ -110,7 +105,7 @@ pub(super) fn scan_file(
     st: &mut RootStats,
     earlier: &mut Earlier,
 ) -> io::Result<()> {
-    let mut lines = Lines::new(reader);
+    let mut lines = Lines::new(transcript.reader);
     let Some(first) = lines.next_line()? else {
         st.bad_lines += lines.over_long;
         return Ok(());
@@ -122,7 +117,7 @@ pub(super) fn scan_file(
             .as_ref()
             .is_some_and(|h| h.is_subagent_path(&st.root, path))
     } else {
-        is_subagent(agent, path, &first)
+        transcript.subagent || is_subagent(agent, path, &first)
     };
     let session = Session { agent, subagent };
     let prefilters: Option<Vec<Prefilter>> = (active.len() <= 64)
@@ -138,7 +133,7 @@ pub(super) fn scan_file(
         usize::MAX,
         usize::MAX,
     );
-    let mut prep = Prep::new(session, &opts, rewrite);
+    let mut prep = Prep::new(session, &opts, transcript.rewrite);
     let mut feed = Feed::new(session, window, earlier, dets, active, st);
     prep.drain_into(&first, &mut feed);
     let result = loop {
@@ -172,11 +167,7 @@ fn seek_window(lines: &mut Lines, feed: &mut Feed<'_, '_>, seek: bool) -> u64 {
     over_long
 }
 
-// shortcut: a Claude subagent is told apart by its `subagents` folder and a Codex one
-// by `parent_thread_id` in its first record, as both agents lay them out in November
-// 2026. A layout change makes subagents count as main sessions; a record field naming
-// the parent would be the upgrade. pi, Gemini CLI and Qwen Code sessions count as main
-// sessions: Gemini CLI's subagent header field and Qwen Code's parent record are unread.
+/// Scope signals available without indexing the file.
 pub(super) fn is_subagent(agent: Agent, path: &Path, first: &str) -> bool {
     match agent {
         Agent::Claude => path.components().any(|c| c.as_os_str() == "subagents"),

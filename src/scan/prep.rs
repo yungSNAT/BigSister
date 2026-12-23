@@ -38,22 +38,45 @@ fn open_err(e: Open) -> OpenError {
     }
 }
 
+/// The reader and metadata shared by streaming and parallel scans.
+pub(super) struct Transcript {
+    pub(super) reader: Box<dyn BufRead>,
+    pub(super) rewrite: Option<Rewrite>,
+    pub(super) subagent: bool,
+}
+
+impl Transcript {
+    pub(super) fn new(reader: Box<dyn BufRead>, rewrite: Option<Rewrite>) -> Self {
+        Self {
+            reader,
+            rewrite,
+            subagent: false,
+        }
+    }
+}
+
 pub(super) fn open_for_agent(
     root: &Path,
     path: &Path,
     agent: Agent,
-) -> Result<(Box<dyn BufRead>, Option<Rewrite>), OpenError> {
+) -> Result<Transcript, OpenError> {
     if agent == Agent::Cline {
         let (reader, mtime) = open_cline(root, path).map_err(open_err)?;
         return crate::cline::jsonl_reader(reader, mtime)
-            .map(|r| (r, None))
+            .map(|r| Transcript::new(r, None))
             .map_err(OpenError::Unreadable);
     }
     let reader = open(path).map_err(open_err)?;
     match agent {
-        Agent::Gemini => indexed(reader, path, Gemini::index)
-            .map(|(r, index)| (r, Some(Rewrite::Gemini(index))))
-            .map_err(OpenError::Unreadable),
+        Agent::Gemini => {
+            let (reader, index) =
+                indexed(reader, path, Gemini::index).map_err(OpenError::Unreadable)?;
+            return Ok(Transcript {
+                reader,
+                subagent: index.subagent,
+                rewrite: Some(Rewrite::Gemini(index)),
+            });
+        }
         Agent::Antigravity | Agent::AntigravityCli => indexed(reader, path, Antigravity::index)
             .map(|(r, index)| (r, Some(Rewrite::Antigravity(index))))
             .map_err(OpenError::Unreadable),
@@ -63,7 +86,15 @@ pub(super) fn open_for_agent(
         Agent::CopilotCli => indexed(reader, path, crate::copilot_cli::CopilotCli::index)
             .map(|(r, index)| (r, Some(Rewrite::CopilotCli(Box::new(index)))))
             .map_err(OpenError::Unreadable),
-        Agent::Qwen => Ok((reader, Some(Rewrite::Qwen))),
+        Agent::Qwen => {
+            let (reader, subagent) =
+                indexed(reader, path, crate::gemini::index_qwen).map_err(OpenError::Unreadable)?;
+            return Ok(Transcript {
+                reader,
+                subagent,
+                rewrite: Some(Rewrite::Qwen),
+            });
+        }
         Agent::Otlp if path.extension().is_some_and(|x| x == "json") => Ok((
             one_line(reader),
             Some(Rewrite::Otlp(crate::otlp::Otlp::default())),
@@ -71,6 +102,7 @@ pub(super) fn open_for_agent(
         Agent::Otlp => Ok((reader, Some(Rewrite::Otlp(crate::otlp::Otlp::default())))),
         _ => Ok((reader, None)),
     }
+    .map(|(r, rewrite)| Transcript::new(r, rewrite))
 }
 
 pub(super) fn record_open_error(st: &mut RootStats, err: &OpenError) {
@@ -250,7 +282,7 @@ impl<'a> Prep<'a> {
     fn take(&mut self, line: &str) {
         if let Some(rewrite) = self.rewrite.as_mut() {
             let mut out = Vec::new();
-            self.bad_lines += rewrite.read(line, &mut out);
+            self.bad_lines += rewrite.read_scoped(line, &mut out, &mut self.session.subagent);
             for l in &out {
                 let mut events = std::mem::take(&mut self.events);
                 self.push_line(l, &mut events);
@@ -595,6 +627,7 @@ fn prepare_plain_str(
     allow_prune: bool,
     bufs: PrepBuffers,
     text: &str,
+    known_child: bool,
 ) -> PreparedFile {
     let mut iter = text.split('\n');
     let first = iter
@@ -602,30 +635,36 @@ fn prepare_plain_str(
         .unwrap_or("")
         .trim_start_matches('\u{feff}')
         .trim_end();
-    let subagent = is_subagent(opts.agent, path, first);
+    let rewrite = (opts.agent == Agent::Qwen).then_some(Rewrite::Qwen);
     let session = Session {
         agent: opts.agent,
-        subagent,
+        subagent: known_child || is_subagent(opts.agent, path, first),
     };
-    let mut prep = Prep::with_buffers(session, opts, None, allow_prune, bufs);
+    let mut prep = Prep::with_buffers(session, opts, rewrite, allow_prune, bufs);
     prep.take(first);
+    let session = prep.session;
     for line in iter {
         if prep.over_budget() {
             return PreparedFile::TooLarge;
         }
         prep.take(line.trim_end());
+        if prep.session.subagent != session.subagent {
+            break;
+        }
     }
     if prep.over_budget() {
         return PreparedFile::TooLarge;
     }
-    if prep.has_api_request && prep.pruned_any {
+    // A late parent record can change earlier prefilter decisions. Replay once
+    // from the bounded buffer with the child's scope known from the start.
+    if prep.session.subagent != session.subagent || (prep.has_api_request && prep.pruned_any) {
         let mut reused = PrepBuffers {
             raw_buf: prep.raw_buf,
             slim: prep.slim,
             events: prep.events,
         };
         reused.reset_for_reuse();
-        return prepare_plain_str(path, opts, false, reused, text);
+        return prepare_plain_str(path, opts, false, reused, text, prep.session.subagent);
     }
     PreparedFile::Ready(ReadyFile {
         session,
@@ -644,8 +683,10 @@ fn try_read_plain_file(
     allow_prune: bool,
     bufs: PrepBuffers,
 ) -> Result<PreparedFile, PrepBuffers> {
-    if !matches!(opts.agent, Agent::Claude | Agent::Codex | Agent::Pi)
-        || path.extension().is_some_and(|x| x == "zst")
+    if !matches!(
+        opts.agent,
+        Agent::Claude | Agent::Codex | Agent::Pi | Agent::Qwen
+    ) || path.extension().is_some_and(|x| x == "zst")
     {
         return Err(bufs);
     }
@@ -675,7 +716,7 @@ fn try_read_plain_file(
             Ok(if buf.is_empty() {
                 PreparedFile::Empty(0)
             } else {
-                prepare_plain_str(path, opts, allow_prune, bufs, text)
+                prepare_plain_str(path, opts, allow_prune, bufs, text, false)
             })
         } else {
             Err(bufs)
@@ -696,11 +737,11 @@ fn prepare_file_inner(
         Ok(done) => return done,
         Err(bufs) => bufs,
     };
-    let (reader, rewrite) = match open_for_agent(opts.root, path, opts.agent) {
-        Ok(pair) => pair,
+    let transcript = match open_for_agent(opts.root, path, opts.agent) {
+        Ok(transcript) => transcript,
         Err(err) => return PreparedFile::OpenErr(err),
     };
-    let mut lines = Lines::new(reader);
+    let mut lines = Lines::new(transcript.reader);
     let first = match lines.next_line() {
         Ok(Some(line)) => line.trim_start_matches('\u{feff}').trim_end().to_owned(),
         Ok(None) => return PreparedFile::Empty(lines.over_long),
@@ -710,13 +751,13 @@ fn prepare_file_inner(
         opts.antigravity_hierarchy
             .is_some_and(|h| h.is_subagent_path(opts.root, path))
     } else {
-        is_subagent(opts.agent, path, &first)
+        transcript.subagent || is_subagent(opts.agent, path, &first)
     };
     let session = Session {
         agent: opts.agent,
         subagent,
     };
-    let mut prep = Prep::with_buffers(session, opts, rewrite, allow_prune, bufs);
+    let mut prep = Prep::with_buffers(session, opts, transcript.rewrite, allow_prune, bufs);
     prep.take(&first);
     let read_err = loop {
         if prep.over_budget() {
@@ -743,8 +784,7 @@ fn prepare_file_inner(
     })
 }
 
-/// Indexes Gemini CLI or Antigravity file `path` from `reader` with `note`
-/// ([`Gemini::index`], [`Antigravity::index`]), then opens it again for the second pass,
+/// Indexes file `path` from `reader` with `note`, then opens it again for the second pass,
 /// or says why either cannot be read.
 pub(super) fn indexed<T: Default>(
     reader: Box<dyn BufRead>,

@@ -521,8 +521,8 @@ pub(crate) fn resolve_roots(
             continue;
         }
         let given = !explicit.is_empty();
-        if agent == Agent::Cline && !given {
-            add_cline_defaults(home, cli, &mut roots, &mut skipped)?;
+        if !given && matches!(agent, Agent::Cline | Agent::Hermes) {
+            add_defaults(agent, default, home, cli, &mut roots, &mut skipped)?;
             continue;
         }
         let paths = if given {
@@ -624,9 +624,10 @@ fn add_codex_archive(home: &str, roots: &mut Vec<(Agent, PathBuf)>, skipped: &mu
     }
 }
 
-/// Checks Cline's default SDK, CLI task and VS Code extension task folders. Missing
-/// fallback locations stay silent when at least one readable folder exists.
-fn add_cline_defaults(
+/// Missing alternatives need no note when a default folder is readable.
+fn add_defaults(
+    agent: Agent,
+    default: &str,
     home: Option<&str>,
     cli: &Cli,
     roots: &mut Vec<(Agent, PathBuf)>,
@@ -634,23 +635,25 @@ fn add_cline_defaults(
 ) -> Result<(), String> {
     let all_agents = cli.agent == AgentChoice::All;
     let home = home.ok_or("cannot find the home folder")?;
-    let paths = [
-        PathBuf::from(home).join(".cline/data/sessions"),
-        PathBuf::from(home).join(".cline/data/tasks"),
-        vscode_cline_tasks_root(home),
-    ];
+    let mut paths = vec![PathBuf::from(home).join(default)];
+    if agent == Agent::Cline {
+        paths.push(PathBuf::from(home).join(".cline/data/tasks"));
+        paths.push(vscode_cline_tasks_root(home));
+    } else {
+        paths.push(PathBuf::from(home).join(".reformed-agent"));
+    }
     let mut found = false;
     let mut unreadable = Vec::new();
     let mut first_missing = None;
     for path in paths {
         match folder_problem(&path) {
             None => {
-                roots.push((Agent::Cline, path));
+                add_default(agent, path, home, roots, skipped);
                 found = true;
             }
             Some(problem) => {
                 let shown = report::display_path(&path.display().to_string(), Some(home));
-                let msg = format!("cline transcript folder {problem}: {shown}");
+                let msg = format!("{} transcript folder {problem}: {shown}", agent.name());
                 if problem == "unreadable" {
                     unreadable.push(msg);
                 } else if first_missing.is_none() {
@@ -671,6 +674,46 @@ fn add_cline_defaults(
         skipped.push(msg);
     }
     Ok(())
+}
+
+/// Adds a default folder that is there. One that links to a folder already added is left
+/// out, and of 2 where one is inside the other, only the outer is read, with a note.
+fn add_default(
+    agent: Agent,
+    path: PathBuf,
+    home: &str,
+    roots: &mut Vec<(Agent, PathBuf)>,
+    skipped: &mut Vec<String>,
+) {
+    let real = |p: &PathBuf| std::fs::canonicalize(p).unwrap_or_else(|_| p.clone());
+    let shown = |p: &PathBuf| report::display_path(&p.display().to_string(), Some(home));
+    let mut inside = |inner: &PathBuf, outer: &PathBuf| {
+        skipped.push(format!(
+            "{} transcript folder {} is inside {} and is not read separately",
+            agent.name(),
+            shown(inner),
+            shown(outer)
+        ));
+    };
+    let new = real(&path);
+    let added = roots.iter().filter(|(a, _)| *a == agent);
+    for (_, outer) in added {
+        let other = real(outer);
+        if new.starts_with(&other) {
+            if new != other {
+                inside(&path, outer);
+            }
+            return;
+        }
+    }
+    roots.retain(|(a, inner)| {
+        let keep = *a != agent || !real(inner).starts_with(&new);
+        if !keep {
+            inside(inner, &path);
+        }
+        keep
+    });
+    roots.push((agent, path));
 }
 
 fn vscode_cline_tasks_root(home: &str) -> PathBuf {
@@ -740,6 +783,40 @@ mod codex_archive_tests {
         assert_eq!(roots.len(), 1);
         assert!(roots[0].1.ends_with("session-cleanup-archive"));
         assert!(skipped.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn of_default_folders_inside_one_another_only_the_outer_is_read() {
+        let dir = scratch_dir("nested-defaults");
+        // As a run gives it, with forward slashes on Windows too.
+        let home = &report::display_path(dir.to_str().unwrap(), None);
+        let [outer, inner, apart] = ["a", "a/b", "ab"].map(|rel| dir.join(rel));
+        std::fs::create_dir_all(&inner).unwrap();
+        std::fs::create_dir_all(&apart).unwrap();
+        let other = (Agent::Cline, inner.clone());
+        let read = |paths: &[&PathBuf]| {
+            let (mut roots, mut skipped) = (vec![other.clone()], Vec::new());
+            for path in paths {
+                add_default(
+                    Agent::Hermes,
+                    (*path).clone(),
+                    home,
+                    &mut roots,
+                    &mut skipped,
+                );
+            }
+            // Another agent's folder stays, wherever it is.
+            assert_eq!(roots.remove(0), other);
+            let roots: Vec<PathBuf> = roots.into_iter().map(|(_, path)| path).collect();
+            (roots, skipped)
+        };
+        let note = "hermes transcript folder ~/a/b is inside ~/a and is not read separately";
+        let noted = || vec![note.to_owned()];
+        assert_eq!(read(&[&outer, &inner]), (vec![outer.clone()], noted()));
+        assert_eq!(read(&[&inner, &outer]), (vec![outer.clone()], noted()));
+        assert_eq!(read(&[&outer, &outer]), (vec![outer.clone()], Vec::new()));
+        assert_eq!(read(&[&outer, &apart]), (vec![outer, apart], Vec::new()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
