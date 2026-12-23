@@ -63,6 +63,44 @@ fn reports_sorted_drift_without_counting_unpriced_models() {
 }
 
 #[test]
+fn reports_output_changes_even_when_input_rates_match() {
+    let dir = fixture(
+        "pricing-output",
+        br#"{
+            "base": {"input_cost_per_token": 1, "output_cost_per_token": 2},
+            "tier": {"input_cost_per_token": 1, "output_cost_per_token": 2, "output_cost_per_token_above_2k_tokens": 3},
+            "lost": {"input_cost_per_token": 1, "output_cost_per_token": 2},
+            "same": {"input_cost_per_token": 1, "output_cost_per_token": 0},
+            "unpriced": {"output_cost_per_token": 2}
+        }"#,
+        br#"{
+            "base": {"input_cost_per_token": 1, "output_cost_per_token": 5},
+            "tier": {"input_cost_per_token": 1, "output_cost_per_token": 2, "output_cost_per_token_above_2k_tokens": 6},
+            "lost": {"input_cost_per_token": 1},
+            "same": {"input_cost_per_token": 1, "output_cost_per_token": 0, "output_cost_per_token_above_2k_requests": 9}
+        }"#,
+    );
+    let output = compare(&dir, Path::new("reference.json"), true);
+    assert_eq!(output.status.code(), Some(2));
+    let report = serde_json::from_slice::<Value>(&output.stdout).unwrap();
+    assert_eq!(report["unchanged"], 1);
+    assert_eq!(report["removed"], json!([]));
+    let changed = &report["changed"];
+    assert_eq!(changed.as_object().unwrap().len(), 3);
+    assert_eq!(changed["base"]["reference"]["output_cost_per_token"], 5.0);
+    assert_eq!(
+        changed["tier"]["reference"]["output_cost_per_token_above_2k_tokens"],
+        6.0
+    );
+    assert_eq!(changed["lost"]["bundled"]["output_cost_per_token"], 2.0);
+    assert!(
+        changed["lost"]["reference"]
+            .get("output_cost_per_token")
+            .is_none()
+    );
+}
+
+#[test]
 fn accepts_bom_and_summarises_no_drift() {
     let dir = fixture(
         "pricing-unchanged",

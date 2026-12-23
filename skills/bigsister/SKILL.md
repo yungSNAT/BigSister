@@ -43,7 +43,7 @@ The JSON holds `roots` (what was scanned, with lines skipped), `since` and `dete
 | Which MCP server costs most? | `context` | The 'By MCP server' table, by `est_input_tokens` (needs the request log recent Claude Code versions write) |
 | Which tools or skills load but are never used? | `schemas` | Rows by `idle_chars`, `idle_tokens_est` and `idle_usd_est`, against `sessions_loaded` and `sessions_called` |
 | Is my cache expiring? | `cache` | `summary.idle_rebuild_share` and `idle_rebuilds`; the table splits write tokens by `cause` and highlights sub-5-minute cache busts; the 'Cache rebuild reasons' table says why caches were rebuilt, and `abnormal_rebuilds` counts rebuilds large against the session's earlier cache reads (`median_prior_cache_read_tokens`) |
-| Which model or subagent costs most? | `models` | Input-side cost by model, effort and subagent type; `subagent_sessions_on_top_model` |
+| Which model or subagent costs most? | `models` | Input and output costs (`input_usd_est`, `output_usd_est`) by model, effort and subagent type, with `unpriced_replies` and `unpriced_output_tokens` for what has no price; `subagent_sessions_on_top_model` |
 | Which day cost most? | `models --by-day` | The by-day table, latest first |
 | Which account costs most? | `models --by-folder --claude-root A --claude-root B` | The by-folder table, one row for each account's config folder |
 | Which tool results are largest or keep erroring? | `tools` | Per tool calls, result characters, errors, cascades and retry churn |
@@ -61,7 +61,7 @@ Most sections cover Claude Code only; `bigsister --help` lists the agents each o
 
 ## Reading the numbers
 
-Fields ending `_tokens_est` are characters divided by 4; fields ending `_usd_est` price them once as uncached input at the bundled prices (`usd_basis` says which basis). They are estimates for ranking, not a bill. Say so when you report them, and quote the section and field each figure comes from.
+Fields ending `_tokens_est` are characters divided by 4; the `_usd_est` fields beside them price them once as uncached input at the bundled prices (`usd_basis` says which basis). In `cache` and `models`, `_usd_est` fields price recorded tokens instead: uncached input, cache writes and cache reads each at their own rate, and in `models` `output_usd_est` at the output rate. They are estimates for ranking, not a bill. Say so when you report them, and quote the section and field each figure comes from.
 
 ## Privacy
 

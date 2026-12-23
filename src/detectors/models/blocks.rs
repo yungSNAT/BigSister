@@ -65,6 +65,8 @@ impl Group {
         self.write = self.write.saturating_add(other.write);
         self.read = self.read.saturating_add(other.read);
         self.output = self.output.saturating_add(other.output);
+        self.output_usd += other.output_usd;
+        self.unpriced_output = self.unpriced_output.saturating_add(other.unpriced_output);
         self.cost.weighted += other.cost.weighted;
         self.cost.weighted_usd += other.cost.weighted_usd;
         self.unpriced = self.unpriced.saturating_add(other.unpriced);
@@ -143,12 +145,17 @@ pub(super) fn block_table(hours: &BTreeMap<Option<i64>, Group>, opts: &Opts) -> 
 }
 
 impl Models {
-    /// Summarises window totals and the active 5-hour UTC billing block at `now`.
-    pub(crate) fn status_snapshot(&self, rate: Option<f64>, now: Timestamp) -> StatusSnapshot {
+    pub(super) fn totals(&self) -> Group {
         let mut total = Group::default();
         for g in self.groups.values() {
             total.merge(g);
         }
+        total
+    }
+
+    /// Summarises window totals and the active 5-hour UTC billing block at `now`.
+    pub(crate) fn status_snapshot(&self, rate: Option<f64>, now: Timestamp) -> StatusSnapshot {
+        let total = self.totals();
         let total_in = total
             .input
             .saturating_add(total.write)

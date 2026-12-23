@@ -143,6 +143,55 @@ fn a2_copilot_cli_reconciles_cumulative_mixed_mode_and_unpriced_unknown() {
     assert_eq!(std::fs::read_to_string(&file).expect("read"), orig);
 }
 
+/// What a running total adds above the calls recorded one by one can span several calls,
+/// so it gives no prompt size to choose a price tier by.
+#[test]
+fn a2_copilot_cli_running_totals_leave_a_model_priced_by_prompt_size_unpriced() {
+    let base = Path::new(env!("CARGO_TARGET_TMPDIR")).join("a2-copilot-cli-tiers");
+    let _ = std::fs::remove_dir_all(&base);
+    let root = base.join("copilot-cli");
+    std::fs::create_dir_all(&root).expect("mkdir");
+    let at = "2026-12-05T00:00:01Z";
+    write_jsonl(
+        &root.join("events.jsonl"),
+        &[
+            json!({"callId":"c1","sessionId":"call","timestamp":at,"model":"gpt-6.3-astra","usage":{"inputTokens":300_000,"outputTokens":1000}}),
+            json!({"turnId":"t1","sessionId":"turn","timestamp":at,"model":"claude-haiku-5-5","totalUsage":{"inputTokens":150_000,"outputTokens":1000}}),
+            json!({"sessionId":"session","timestamp":at,"model":"claude-haiku-5-5","cumulativeUsage":{"inputTokens":150_000,"outputTokens":1000}}),
+            json!({"sessionId":"flat","timestamp":at,"model":"claude-opus-5-6","cumulativeUsage":{"inputTokens":150_000,"outputTokens":1000}}),
+        ],
+    );
+    let doc = run_json(
+        &base.join("home"),
+        &[
+            "models",
+            "--agent",
+            "copilot-cli",
+            "--copilot-cli-root",
+            root.to_str().expect("utf8"),
+            "--since",
+            SINCE,
+            "--json",
+        ],
+    );
+    let costs = |model: &str| {
+        let row = model_rows(&doc)
+            .iter()
+            .find(|r| r["model"] == model)
+            .expect("model row");
+        [
+            "input_usd_est",
+            "unpriced_replies",
+            "output_usd_est",
+            "unpriced_output_tokens",
+        ]
+        .map(|column| row[column].as_f64().expect("number"))
+    };
+    assert_eq!(costs("gpt-6.3-astra"), [4.8, 0.0, 0.06, 0.0]);
+    assert_eq!(costs("claude-haiku-5-5"), [0.0, 2.0, 0.0, 2000.0]);
+    assert_eq!(costs("claude-opus-5-6"), [0.6, 0.0, 0.02, 0.0]);
+}
+
 fn write_diff_tree(root: &Path, cur_in: u64, cop_in: u64) {
     let cur = root.join("cursor");
     let cop = root.join("copilot-cli");

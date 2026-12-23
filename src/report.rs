@@ -288,9 +288,10 @@ pub fn text(meta: &Meta<'_>, sections: &[Section]) -> String {
     out
 }
 
-/// Dollars show to the cent; every other value as [`cell`] gives it.
+/// Keep sub-cent output estimates visible. Input estimates use cents.
 fn text_cell((v, column): (&Value, &&str)) -> String {
     match v.as_f64() {
+        Some(dollars) if *column == "output_usd_est" => dollars.to_string(),
         Some(dollars) if column.ends_with("_usd_est") => format!("{dollars:.2}"),
         _ => cell(v),
     }
@@ -455,6 +456,12 @@ fn csv_field(field: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_output_token_does_not_round_to_zero_dollars() {
+        assert_eq!(text_cell((&json!(0.00002), &"output_usd_est")), "0.00002");
+        assert_eq!(text_cell((&json!(0.2), &"input_usd_est")), "0.20");
+    }
 
     /// The fewest of 0, 3, 6 or 9 fractional digits that keep the time exact.
     #[test]

@@ -144,9 +144,10 @@ fn prices(
             .into_iter()
             .filter_map(|(FieldName(bytes), value)| {
                 let key = String::from_utf8(bytes).ok()?;
-                let tier =
-                    || key.starts_with("input_cost_per_token_above_") && key.ends_with("_tokens");
-                if key != primary && !tier() {
+                let tier = key.ends_with("_tokens")
+                    && (key.starts_with("input_cost_per_token_above_")
+                        || key.starts_with("output_cost_per_token_above_"));
+                if key != primary && key != "output_cost_per_token" && !tier {
                     return None;
                 }
                 let amount = value.get().parse::<f64>().ok()?;

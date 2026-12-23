@@ -40,9 +40,10 @@ fn a3_bundled_gemini_and_grok_tier_boundaries_and_unpriced_safety() {
         prices.usd_per_mtok("gemini-3.8-flash", || Some(10_000)),
         Some(0.75)
     );
-    // Exact 200,000 vs 200,001 boundary for both tiered models.
-    for model in ["gemini-3.1-pro-preview", "grok-4.7"] {
-        assert_eq!(prices.usd_per_mtok(model, || Some(200_000)), Some(2.0));
+    // Grok reaches its long rate one token before Gemini does.
+    for (model, at_limit) in [("gemini-3.1-pro-preview", 2.0), ("grok-4.7", 4.0)] {
+        assert_eq!(prices.usd_per_mtok(model, || Some(199_999)), Some(2.0));
+        assert_eq!(prices.usd_per_mtok(model, || Some(200_000)), Some(at_limit));
         assert_eq!(prices.usd_per_mtok(model, || Some(200_001)), Some(4.0));
         assert_eq!(prices.usd_per_mtok(model, || None), None);
     }

@@ -1,4 +1,4 @@
-//! Published prices for uncached input: a table bundled with the release, a price file
+//! Published token prices: a table bundled with the release, a price file
 //! the user gives with `--prices`, or prices `--prices-update` fetched and kept (see
 //! [`update`]). Only `--prices-update` makes a network call.
 //!
@@ -6,7 +6,8 @@
 //! Claude Code's `message.model`, Codex's `turn_context` `model`. Each value is an object
 //! whose `input_cost_per_token` is the price of one uncached input token in US dollars,
 //! and whose `input_cost_per_token_above_<N>k_tokens` fields, if any, are the prices for
-//! a prompt of more than N thousand tokens. Other fields are ignored, and a model without
+//! a prompt of more than N thousand tokens. Optional output rates use the same names
+//! starting with `output_`. Other fields are ignored, and a model without
 //! `input_cost_per_token` is unpriced. These are the names LiteLLM's
 //! `model_prices_and_context_window.json` uses, so that file can be given as it is.
 
@@ -27,7 +28,7 @@ pub mod update;
 use effective::{EffectiveSchedule, parse_schedules, rate_with_tiers, select_effective_rate};
 
 /// When the bundled prices were read from Anthropic's, OpenAI's, Google's and xAI's pricing pages.
-pub const READ: &str = "9 December 2026";
+pub const READ: &str = "22 December 2026";
 
 /// The bundled prices, a price file. Read from
 /// <https://platform.claude.com/docs/en/about-claude/pricing>, for each model
@@ -41,9 +42,16 @@ const BUNDLED: &str = include_str!("prices.json");
 
 /// The note of each section whose estimates are priced at each model's price, from the
 /// bundled prices. [`Prices::note`] gives the note for the prices in use.
-pub const NOTE: &str = "Dollars (usd est) price the characters of each estimate, divided by 4, once as uncached input at the published price of the model whose reply read them, from prices bundled with this release and read on 9 December 2026: an illustration, not a bill. Cached re-sends cost less and text kept in context costs again in later turns. Unpriced tokens est are those read by a model without a bundled price, by a model priced by prompt size whose prompt size is not recorded, or by no reply, and add no dollars.";
+pub const NOTE: &str = "Dollars (usd est) price the characters of each estimate, divided by 4, once as uncached input at the published price of the model whose reply read them, from prices bundled with this release and read on 22 December 2026: an illustration, not a bill. Cached re-sends cost less and text kept in context costs again in later turns. Unpriced tokens est are those read by a model without a bundled price, by a model priced by prompt size whose prompt size is not recorded, or by no reply, and add no dollars.";
 
-/// One model's price for uncached input, in US dollars per million tokens.
+/// A base rate and its optional prompt-size tiers, in US dollars per million tokens.
+#[derive(Debug, Default, PartialEq)]
+struct Rates {
+    base: Option<f64>,
+    above: Vec<(u64, f64)>,
+}
+
+/// One model's input and output rates.
 #[derive(Debug, PartialEq)]
 struct Price {
     /// Undated base price per million tokens, if present.
@@ -52,6 +60,7 @@ struct Price {
     above: Vec<(u64, f64)>,
     /// Optional effective-dated schedules, sorted ascending by `effective_from`.
     effective: Vec<EffectiveSchedule>,
+    output: Rates,
 }
 
 /// The prices in use: the bundled ones, a price file's or fetched ones.
@@ -72,14 +81,31 @@ enum Source {
 }
 
 impl Prices {
+    /// The published file format uses exclusive `above` fields. Check a
+    /// downloaded file against those fields before applying any local rules.
+    fn bundled_file() -> HashMap<String, Price> {
+        parse(BUNDLED, |_| false).expect("the bundled prices parse")
+    }
+
     /// The prices bundled with this release.
     ///
     /// # Panics
     /// Never: a test parses the bundled file.
     #[must_use]
     pub fn bundled() -> Self {
+        let mut models = Self::bundled_file();
+        // https://docs.grok.com/developers/pricing bills the entire request
+        // at the long rate from 200,000 tokens. The lookup tests `tokens > most`.
+        for id in ["grok-4.3", "grok-4.5", "grok-4.6", "grok-4.7"] {
+            let price = models.get_mut(id).expect("bundled Grok model");
+            for (most, _) in price.above.iter_mut().chain(&mut price.output.above) {
+                if *most == 200_000 {
+                    *most = 199_999;
+                }
+            }
+        }
         Self {
-            models: parse(BUNDLED, |_| false).expect("the bundled prices parse"),
+            models,
             source: Source::Bundled,
         }
     }
@@ -143,6 +169,18 @@ impl Prices {
         self.models.get(model).and_then(|p| p.usd_per_mtok)
     }
 
+    /// The output tier follows the full prompt, including cached tokens; a model priced by
+    /// it stays unpriced when its size is not known. An input schedule has no dated output
+    /// rates, so never pair it with an undated one.
+    pub(crate) fn output_usd_per_mtok(&self, model: &str, prompt: Option<u64>) -> Option<f64> {
+        let price = self.models.get(model)?;
+        if !price.effective.is_empty() {
+            return None;
+        }
+        let rate = &price.output;
+        rate_with_tiers(rate.base?, &rate.above, || prompt)
+    }
+
     /// The prices in use as the report names them, unless they are the bundled ones.
     #[must_use]
     pub fn source(&self) -> Option<String> {
@@ -182,7 +220,7 @@ impl Prices {
         )
     }
 
-    /// Canonical SHA-256 hex digest of the effective pricing table.
+    /// Canonical SHA-256 hex digest of the input rates used by `diff`.
     #[must_use]
     pub fn fingerprint(&self) -> String {
         let mut h = Sha256::new();
@@ -224,12 +262,22 @@ impl Prices {
 
 /// The field holding the price of one uncached input token.
 const BASE: &str = "input_cost_per_token";
+const OUTPUT: &str = "output_cost_per_token";
 
 /// The `<N>k` of a tier field, `input_cost_per_token_above_<N>k_tokens`, if `field` is one.
 fn tier(field: &str) -> Option<&str> {
+    threshold(field, BASE)
+}
+
+fn threshold<'a>(field: &'a str, base: &str) -> Option<&'a str> {
     field
-        .strip_prefix("input_cost_per_token_above_")
-        .and_then(|rest| rest.strip_suffix("_tokens"))
+        .strip_prefix(base)?
+        .strip_prefix("_above_")?
+        .strip_suffix("_tokens")
+}
+
+fn is_price(field: &str) -> bool {
+    field == BASE || field == OUTPUT || tier(field).is_some() || threshold(field, OUTPUT).is_some()
 }
 
 /// The models a price file prices.
@@ -285,37 +333,43 @@ fn price(model: &str, entry: &Entry) -> Result<Option<Price>, String> {
     if let Some(repeated) = &entry.repeated {
         return Err(format!("{model}: {repeated}"));
     }
-    let mut base = None;
-    let mut above = Vec::new();
-    for (field, written) in &entry.prices {
-        let most = match tier(field) {
-            None => None,
-            Some(n) => Some(thousands(n).ok_or_else(|| {
-                format!("{model}: {field}: a tier is written input_cost_per_token_above_<N>k_tokens, N a whole number")
-            })?),
-        };
-        let usd = parse_usd_mtok(model, field, written.get())?;
-        match most {
-            None => base = Some(usd),
-            Some(most) => above.push((most, usd)),
-        }
-    }
+    let Rates { base, above } = rates(model, entry, BASE)?;
+    let output = rates(model, entry, OUTPUT)?;
     let effective = match entry.effective_schedules {
         Some(raw) => parse_schedules(model, raw)?,
         None => Vec::new(),
     };
-    if base.is_none() && !above.is_empty() {
-        return Err(format!("{model}: a tier but no {BASE}"));
-    }
     if base.is_none() && effective.is_empty() {
         return Ok(None);
     }
-    above.sort_by_key(|&(most, _)| most);
     Ok(Some(Price {
         usd_per_mtok: base,
         above,
         effective,
+        output,
     }))
+}
+
+fn rates(model: &str, entry: &Entry, key: &str) -> Result<Rates, String> {
+    let mut out = Rates::default();
+    for (field, written) in &entry.prices {
+        if field == key {
+            out.base = Some(parse_usd_mtok(model, field, written.get())?);
+        } else if let Some(n) = threshold(field, key) {
+            let most = thousands(n).ok_or_else(|| {
+                format!(
+                    "{model}: {field}: a tier is written {key}_above_<N>k_tokens, N a whole number"
+                )
+            })?;
+            out.above
+                .push((most, parse_usd_mtok(model, field, written.get())?));
+        }
+    }
+    if out.base.is_none() && !out.above.is_empty() {
+        return Err(format!("{model}: a tier but no {key}"));
+    }
+    out.above.sort_by_key(|&(most, _)| most);
+    Ok(out)
 }
 
 pub(super) fn parse_usd_mtok(label: &str, field: &str, written: &str) -> Result<f64, String> {
@@ -408,7 +462,7 @@ impl<'de> Visitor<'de> for Reader {
             if !keys.insert(key.clone()) && entry.repeated.is_none() {
                 entry.repeated = Some(format!("{key} appears twice in one object"));
             }
-            if self.0 && (key == BASE || tier(&key).is_some()) {
+            if self.0 && is_price(&key) {
                 entry.prices.insert(key, map.next_value()?);
             } else if self.0 && key == "effective_schedules" {
                 entry.effective_schedules = Some(map.next_value()?);

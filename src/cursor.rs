@@ -12,6 +12,8 @@ use std::collections::HashMap;
 
 use serde_json::{Map, Value, json};
 
+use crate::detectors::startup::SUM_OF_CALLS;
+
 pub(crate) const MAX_TRACKED_KEYS: usize = 65_536;
 
 /// Presence-aware token counters (absent counters remain `None`, never `0`).
@@ -93,6 +95,8 @@ pub(crate) struct MergedRecord {
     pub model: String,
     pub timestamp: Value,
     pub usage: TokenCounts,
+    /// Whether `usage` may sum several model calls.
+    pub sum_of_calls: bool,
     pub tool_uses: Vec<Value>,
 }
 
@@ -119,7 +123,12 @@ impl MergedRecord {
     }
 
     pub fn emit(self, id: String, session: &str, out: &mut Vec<String>) {
-        let usage = self.usage.to_usage_json();
+        let mut usage = self.usage.to_usage_json();
+        if self.sum_of_calls
+            && let Some(usage) = &mut usage
+        {
+            usage[SUM_OF_CALLS] = json!(true);
+        }
         if usage.is_none() && self.tool_uses.is_empty() {
             return;
         }

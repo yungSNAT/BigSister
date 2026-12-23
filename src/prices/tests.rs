@@ -23,6 +23,9 @@ fn the_key_check_names_what_it_expects() {
 #[test]
 fn only_listed_model_ids_have_a_price() {
     let p = Prices::bundled();
+    assert_eq!(flat(&p, "claude-opus-5-6"), Some(4.0));
+    assert_eq!(flat(&p, "claude-sonnet-5-6"), Some(2.0));
+    assert_eq!(p.usd_per_mtok("gpt-6.3-astra", || Some(272_000)), Some(8.0));
     assert_eq!(flat(&p, "claude-opus-5-5"), Some(4.0));
     assert_eq!(flat(&p, "claude-opus-4-8"), Some(5.0));
     assert_eq!(flat(&p, "claude-opus-4-5-20251101"), Some(5.0));
@@ -54,9 +57,9 @@ fn only_listed_model_ids_have_a_price() {
         p.usd_per_mtok("gemini-3.1-pro-preview", || Some(200_001)),
         Some(4.0)
     );
-    assert_eq!(p.usd_per_mtok("grok-4.7", || Some(200_000)), Some(2.0));
+    assert_eq!(p.usd_per_mtok("grok-4.7", || Some(199_999)), Some(2.0));
     assert_eq!(p.usd_per_mtok("grok-4.7", || Some(200_001)), Some(4.0));
-    assert_eq!(p.usd_per_mtok("grok-4.3", || Some(200_000)), Some(1.25));
+    assert_eq!(p.usd_per_mtok("grok-4.3", || Some(199_999)), Some(1.25));
     assert_eq!(p.usd_per_mtok("grok-4.3", || Some(200_001)), Some(2.5));
     for unpriced in [
         "claude-opus-4-5",
@@ -72,9 +75,37 @@ fn only_listed_model_ids_have_a_price() {
 }
 
 #[test]
+fn bundled_grok_reaches_the_long_price_at_the_threshold() {
+    let bundled = Prices::bundled();
+    let file = Prices::from_file(BUNDLED, "explicit").unwrap();
+    for model in ["grok-4.3", "grok-4.5", "grok-4.6", "grok-4.7"] {
+        let (input, output) = if model == "grok-4.3" {
+            (1.25, 2.5)
+        } else {
+            (2.0, 6.0)
+        };
+        assert_eq!(bundled.usd_per_mtok(model, || None), None);
+        for (tokens, multiple) in [(199_999, 1.0), (200_000, 2.0), (200_001, 2.0)] {
+            assert_eq!(
+                bundled.usd_per_mtok(model, || Some(tokens)),
+                Some(input * multiple)
+            );
+            assert_eq!(
+                bundled.output_usd_per_mtok(model, Some(tokens)),
+                Some(output * multiple)
+            );
+        }
+        // An explicit `above` field keeps the supplied file's exclusive rule.
+        assert_eq!(file.usd_per_mtok(model, || Some(200_000)), Some(input));
+        assert_eq!(file.output_usd_per_mtok(model, Some(200_000)), Some(output));
+    }
+    assert_ne!(file.fingerprint(), bundled.fingerprint());
+}
+
+#[test]
 fn the_bundled_file_prices_every_listed_model() {
     let p = Prices::bundled();
-    assert_eq!(p.models.len(), 46);
+    assert_eq!(p.models.len(), 49);
     let mut tiered: Vec<&str> = p
         .models
         .iter()
@@ -98,6 +129,7 @@ fn the_bundled_file_prices_every_listed_model() {
             "gpt-6.1-terra",
             "gpt-6.2-astra",
             "gpt-6.2-sol",
+            "gpt-6.3-astra",
             "grok-4.20-0309-non-reasoning",
             "grok-4.20-0309-reasoning",
             "grok-4.20-multi-agent-0309",
@@ -133,6 +165,49 @@ fn haiku_5_5_is_priced_by_the_prompt_that_read_it() {
     assert_eq!(haiku(Some(100_000)), Some(0.10));
     assert_eq!(haiku(Some(100_001)), Some(0.50));
     assert_eq!(haiku(None), None);
+}
+
+#[test]
+fn output_rates_follow_prompt_size_without_reusing_input_prices() {
+    let p = Prices::bundled();
+    assert_eq!(
+        p.output_usd_per_mtok("claude-opus-5-6", Some(100)),
+        Some(20.0)
+    );
+    assert_eq!(
+        p.output_usd_per_mtok("claude-sonnet-5-6", Some(100)),
+        Some(10.0)
+    );
+    assert_eq!(
+        p.output_usd_per_mtok("gpt-6.3-astra", Some(272_000)),
+        Some(40.0)
+    );
+    assert_eq!(
+        p.output_usd_per_mtok("gpt-6.3-astra", Some(272_001)),
+        Some(60.0)
+    );
+    assert_eq!(p.output_usd_per_mtok("gpt-6.3-astra", None), None);
+    assert_eq!(p.output_usd_per_mtok("claude-opus-5-6", None), Some(20.0));
+    assert_eq!(p.output_usd_per_mtok("gemini-4-argon", Some(500)), None);
+    let p = Prices::from_file(
+        r#"{
+        "x": {"input_cost_per_token": 1e-6, "output_cost_per_token": 2e-6,
+              "output_cost_per_token_above_5k_tokens": 5e-6,
+              "output_cost_per_token_above_2k_tokens": 3e-6},
+        "y": {"input_cost_per_token": 1e-6},
+        "z": {"output_cost_per_token": 1e-6, "effective_schedules": [
+            {"effective_from":"2026-01-01T00:00:00Z","input_cost_per_token":1e-6}
+        ]}
+    }"#,
+        "rates",
+    )
+    .unwrap();
+    assert_eq!(p.output_usd_per_mtok("x", Some(2_000)), Some(2.0));
+    assert_eq!(p.output_usd_per_mtok("x", Some(2_001)), Some(3.0));
+    assert_eq!(p.output_usd_per_mtok("x", Some(5_001)), Some(5.0));
+    for model in ["y", "z", "claude-opus-5-6"] {
+        assert_eq!(p.output_usd_per_mtok(model, Some(1)), None);
+    }
 }
 
 #[test]
@@ -328,6 +403,7 @@ fn fingerprint_hashes_unpriced_and_effective_tiered_models() {
         Price {
             usd_per_mtok: None,
             above: Vec::new(),
+            output: Rates::default(),
             effective: vec![EffectiveSchedule {
                 effective_from: Timestamp::UNIX_EPOCH,
                 usd_per_mtok: 3.0,
