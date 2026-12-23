@@ -23,8 +23,14 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # 4 jobs share the mutants, as a large change's do not fit one job's time limit.
   mutants:
+    name: mutants (${{ matrix.shard }}/4)
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
     timeout-minutes: 45
     defaults:
       run:
@@ -32,6 +38,7 @@ jobs:
     env:
       CARGO_PROFILE_TEST_DEBUG: '0'
       CARGO_TERM_COLOR: never
+      SHARD: ${{ matrix.shard }}/4
     steps:
       # The head commit, so the tree matches the new side of the diff.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -82,9 +89,10 @@ jobs:
           [[ $(cargo mutants --version) == "cargo-mutants 27.1.0" ]] || exit 1
           code=0
           timeout -k 30s 38m cargo mutants --no-config --no-shuffle --in-place \
+            --shard "$SHARD" --sharding round-robin \
             --in-diff "$RUNNER_TEMP/pr.diff" --cargo-arg=--locked --timeout 90 || code=$?
           {
-            echo "## Mutation testing of changed lines"
+            echo "## Mutation testing of changed lines, part $SHARD"
             echo
             echo "cargo-mutants exit code: $code"
             echo
@@ -105,7 +113,7 @@ jobs:
         if: always() && steps.diff.outputs.run == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: mutants-out-${{ github.event.pull_request.number }}-${{ github.run_attempt }}
+          name: mutants-out-${{ github.event.pull_request.number }}-${{ github.run_attempt }}-${{ matrix.shard }}
           path: mutants.out
           if-no-files-found: ignore
           retention-days: 7
