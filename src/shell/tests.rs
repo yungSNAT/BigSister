@@ -266,6 +266,8 @@ fn pipe_checks_follow_inline_scripts_and_their_callers() {
     assert!(pipe_check(r#"ssh build-box "bash -lc 'cargo test | tail'""#).remote);
     let quoted = pipe_check(r#"bash -c 'make "a | tail"'"#);
     assert!(quoted.runner && !quoted.piped, "{quoted:?}");
+    let default = pipe_check(r#"bash -c "make ${ARGS:-a | tail -1}""#);
+    assert!(default.runner && !default.piped, "{default:?}");
 }
 
 #[test]

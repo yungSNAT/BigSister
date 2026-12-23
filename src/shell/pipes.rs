@@ -943,7 +943,8 @@ fn inline_script<'a>(words: &[&'a str]) -> Option<(&'a str, ShellOpts)> {
 }
 
 /// The script a quoted operand hands to the shell it starts. This shell has already
-/// replaced each `$` value outside single quotes, so `_` stands for it here.
+/// replaced each `$` value outside single quotes, so `_` takes the place of its `$` or
+/// `${...}` here and nothing after it reads as an expansion.
 fn handed_down(raw: &str) -> String {
     let (mut single, mut double) = (false, false);
     let mut text = String::new();
@@ -957,14 +958,7 @@ fn handed_down(raw: &str) -> String {
                 text.push('_');
                 chars.by_ref().find(|c| *c == '}');
             }
-            ('$', Some('?' | 'A'..='Z' | 'a'..='z' | '_')) if !single => {
-                text.push('_');
-                chars.next();
-                while chars
-                    .next_if(|c| c.is_ascii_alphanumeric() || *c == '_')
-                    .is_some()
-                {}
-            }
+            ('$', Some('?' | 'A'..='Z' | 'a'..='z' | '_')) if !single => text.push('_'),
             _ => text.push(c),
         }
     }
