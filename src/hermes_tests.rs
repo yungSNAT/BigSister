@@ -63,7 +63,7 @@ fn a_hermes_session_becomes_one_reply_with_its_totals() {
     assert_eq!(
         v["message"]["usage"],
         json!({"input_tokens": 100, "cache_creation_input_tokens": 40,
-               "cache_read_input_tokens": 300, "output_tokens": 20})
+               "cache_read_input_tokens": 300, "output_tokens": 20, "sum_of_calls": true})
     );
     assert_eq!(v["message"]["content"], json!([]));
     assert_eq!(parsed(&sessions[1][0])["message"]["model"], "unknown");
@@ -134,7 +134,10 @@ fn a_missing_or_null_token_count_is_left_out() {
     );
     let sessions = only_ok(&dir);
     let first = parsed(&sessions[0][0]);
-    assert_eq!(first["message"]["usage"], json!({"input_tokens": 10}));
+    assert_eq!(
+        first["message"]["usage"],
+        json!({"input_tokens": 10, "sum_of_calls": true})
+    );
     assert_eq!(first["timestamp"], "2025-12-06T05:46:40.000Z");
     assert_eq!(parsed(&sessions[1][0])["timestamp"], Value::Null);
     let _ = std::fs::remove_dir_all(&dir);

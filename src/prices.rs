@@ -169,15 +169,16 @@ impl Prices {
         self.models.get(model).and_then(|p| p.usd_per_mtok)
     }
 
-    /// The output tier follows the full prompt, including cached tokens. An input
-    /// schedule has no dated output rates, so never pair it with an undated one.
-    pub(crate) fn output_usd_per_mtok(&self, model: &str, prompt: u64) -> Option<f64> {
+    /// The output tier follows the full prompt, including cached tokens; a model priced by
+    /// it stays unpriced when its size is not known. An input schedule has no dated output
+    /// rates, so never pair it with an undated one.
+    pub(crate) fn output_usd_per_mtok(&self, model: &str, prompt: Option<u64>) -> Option<f64> {
         let price = self.models.get(model)?;
         if !price.effective.is_empty() {
             return None;
         }
         let rate = &price.output;
-        rate_with_tiers(rate.base?, &rate.above, || Some(prompt))
+        rate_with_tiers(rate.base?, &rate.above, || prompt)
     }
 
     /// The prices in use as the report names them, unless they are the bundled ones.

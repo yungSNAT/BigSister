@@ -303,8 +303,14 @@ pub(super) struct InputUsage {
     pub write: u64,
 }
 
+/// The field a transcript reader adds to a `usage` that sums several model calls, or may.
+pub(crate) const SUM_OF_CALLS: &str = "sum_of_calls";
+
+/// The size of the prompt a reply read, or none when its usage does not give it: see
+/// [`input_usage`]. A sum of several calls' tokens is no one prompt's size.
 pub(crate) fn input_tokens(reply: &Value) -> Option<u64> {
-    input_usage(reply).map(|u| u.total)
+    let sum = reply.pointer("/message/usage")?.get(SUM_OF_CALLS).is_some();
+    input_usage(reply).filter(|_| !sum).map(|u| u.total)
 }
 
 /// A reply's recorded input tokens: new, cache writes and cache reads, or none when

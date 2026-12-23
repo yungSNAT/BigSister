@@ -28,6 +28,8 @@ use rusqlite::types::ValueRef;
 use rusqlite::{Connection, Row};
 use serde_json::{Map, Value, json};
 
+use crate::detectors::startup::SUM_OF_CALLS;
+
 #[cfg(test)]
 #[path = "hermes_tests.rs"]
 mod tests;
@@ -231,6 +233,9 @@ fn record(row: &Row<'_>, at: &Indexes, columns: &Columns) -> Option<(String, Str
         if let Some(n) = n {
             usage.insert((*claude).to_owned(), Value::from(n));
         }
+    }
+    if columns.row.is_none() {
+        usage.insert(SUM_OF_CALLS.to_owned(), Value::Bool(true));
     }
     let uuid = match at.row.and_then(|i| row.get_ref(i).ok()?.as_i64().ok()) {
         Some(id) => format!("{session}#{id}"),

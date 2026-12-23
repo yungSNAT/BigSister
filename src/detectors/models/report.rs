@@ -87,7 +87,7 @@ impl Models {
         let prompt = reply.input.saturating_add(u.write).saturating_add(u.read);
         let output_usd = self
             .prices
-            .output_usd_per_mtok(reply.model, prompt)
+            .output_usd_per_mtok(reply.model, reply.one_call.then_some(prompt))
             .map(|rate| output * rate / 1e6);
         for (cost, tokens) in self.input_costs.iter_mut().zip(inputs) {
             cost.add(tokens, price);

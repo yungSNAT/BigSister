@@ -91,13 +91,13 @@ fn bundled_grok_reaches_the_long_price_at_the_threshold() {
                 Some(input * multiple)
             );
             assert_eq!(
-                bundled.output_usd_per_mtok(model, tokens),
+                bundled.output_usd_per_mtok(model, Some(tokens)),
                 Some(output * multiple)
             );
         }
         // An explicit `above` field keeps the supplied file's exclusive rule.
         assert_eq!(file.usd_per_mtok(model, || Some(200_000)), Some(input));
-        assert_eq!(file.output_usd_per_mtok(model, 200_000), Some(output));
+        assert_eq!(file.output_usd_per_mtok(model, Some(200_000)), Some(output));
     }
     assert_ne!(file.fingerprint(), bundled.fingerprint());
 }
@@ -170,11 +170,25 @@ fn haiku_5_5_is_priced_by_the_prompt_that_read_it() {
 #[test]
 fn output_rates_follow_prompt_size_without_reusing_input_prices() {
     let p = Prices::bundled();
-    assert_eq!(p.output_usd_per_mtok("claude-opus-5-6", 100), Some(20.0));
-    assert_eq!(p.output_usd_per_mtok("claude-sonnet-5-6", 100), Some(10.0));
-    assert_eq!(p.output_usd_per_mtok("gpt-6.3-astra", 272_000), Some(40.0));
-    assert_eq!(p.output_usd_per_mtok("gpt-6.3-astra", 272_001), Some(60.0));
-    assert_eq!(p.output_usd_per_mtok("gemini-4-argon", 500), None);
+    assert_eq!(
+        p.output_usd_per_mtok("claude-opus-5-6", Some(100)),
+        Some(20.0)
+    );
+    assert_eq!(
+        p.output_usd_per_mtok("claude-sonnet-5-6", Some(100)),
+        Some(10.0)
+    );
+    assert_eq!(
+        p.output_usd_per_mtok("gpt-6.3-astra", Some(272_000)),
+        Some(40.0)
+    );
+    assert_eq!(
+        p.output_usd_per_mtok("gpt-6.3-astra", Some(272_001)),
+        Some(60.0)
+    );
+    assert_eq!(p.output_usd_per_mtok("gpt-6.3-astra", None), None);
+    assert_eq!(p.output_usd_per_mtok("claude-opus-5-6", None), Some(20.0));
+    assert_eq!(p.output_usd_per_mtok("gemini-4-argon", Some(500)), None);
     let p = Prices::from_file(
         r#"{
         "x": {"input_cost_per_token": 1e-6, "output_cost_per_token": 2e-6,
@@ -188,11 +202,11 @@ fn output_rates_follow_prompt_size_without_reusing_input_prices() {
         "rates",
     )
     .unwrap();
-    assert_eq!(p.output_usd_per_mtok("x", 2_000), Some(2.0));
-    assert_eq!(p.output_usd_per_mtok("x", 2_001), Some(3.0));
-    assert_eq!(p.output_usd_per_mtok("x", 5_001), Some(5.0));
+    assert_eq!(p.output_usd_per_mtok("x", Some(2_000)), Some(2.0));
+    assert_eq!(p.output_usd_per_mtok("x", Some(2_001)), Some(3.0));
+    assert_eq!(p.output_usd_per_mtok("x", Some(5_001)), Some(5.0));
     for model in ["y", "z", "claude-opus-5-6"] {
-        assert_eq!(p.output_usd_per_mtok(model, 1), None);
+        assert_eq!(p.output_usd_per_mtok(model, Some(1)), None);
     }
 }
 

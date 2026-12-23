@@ -65,6 +65,60 @@ fn hermes_e2e_prices_session_totals_without_session_text() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// A session's totals give no prompt size, so a model priced by it stays unpriced; one
+/// with a single rate, and Reformed Agent's records of single calls, are priced.
+#[test]
+fn hermes_session_totals_leave_a_model_priced_by_prompt_size_unpriced() {
+    let base = Path::new(env!("CARGO_TARGET_TMPDIR")).join("a3-hermes-tiers");
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).expect("mkdir");
+    Connection::open(base.join("state.db"))
+        .expect("open")
+        .execute_batch(
+            "CREATE TABLE sessions (id TEXT PRIMARY KEY, model TEXT, started_at REAL,
+               input_tokens INTEGER, output_tokens INTEGER, cache_read_tokens INTEGER,
+               cache_write_tokens INTEGER);
+             INSERT INTO sessions VALUES
+               ('s1', 'claude-haiku-5-5', 1796083200, 150000, 1000, 0, 0),
+               ('s2', 'claude-opus-5-6', 1796083200, 150000, 1000, 0, 0);",
+        )
+        .expect("totals");
+    Connection::open(base.join("sessions.db"))
+        .expect("open")
+        .execute_batch(
+            "CREATE TABLE request_usage (id INTEGER PRIMARY KEY, session_id TEXT, model TEXT,
+               prompt_tokens INTEGER, completion_tokens INTEGER, cache_read_tokens INTEGER,
+               cache_write_tokens INTEGER, created_at TEXT);
+             INSERT INTO request_usage VALUES (1, 'r1', 'gpt-6.3-astra', 300000, 1000, 0, 0,
+               '2026-12-01T00:00:00Z');",
+        )
+        .expect("calls");
+    let json = run_bigsister(&[
+        "--agent",
+        "hermes",
+        "--hermes-root",
+        base.to_str().expect("utf8 path"),
+        "--since",
+        "2020-01-01",
+        "models",
+        "--json",
+    ]);
+    let costs = |model: &str| {
+        let row = model_row(&json, model);
+        [
+            "input_usd_est",
+            "unpriced_replies",
+            "output_usd_est",
+            "unpriced_output_tokens",
+        ]
+        .map(|column| row[column].as_f64().expect("number"))
+    };
+    assert_eq!(costs("claude-haiku-5-5"), [0.0, 1.0, 0.0, 1000.0]);
+    assert_eq!(costs("claude-opus-5-6"), [0.6, 0.0, 0.02, 0.0]);
+    assert_eq!(costs("gpt-6.3-astra"), [4.8, 0.0, 0.06, 0.0]);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 /// OpenClaw's records keep tool inputs and results for the detectors, so the report is
 /// where session text must not reach.
 #[test]

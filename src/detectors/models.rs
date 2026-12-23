@@ -19,6 +19,7 @@ use jiff::tz::TimeZone;
 use serde_json::{Value, json};
 
 use super::cache::{Entry, Usage, count, field, object, read, read_slim_usage, read_usage};
+use super::startup::SUM_OF_CALLS;
 use super::tools::{printed, printed_str};
 use crate::prices::Prices;
 use crate::report::{Opts, Section};
@@ -236,6 +237,8 @@ struct Reply<'a> {
     input: u64,
     output: u64,
     usage: Usage,
+    /// Whether `usage` is one model call's, so that its input is the prompt's size.
+    one_call: bool,
 }
 
 /// A reply record read as a [`Reply`], or the name of a field that does not read.
@@ -252,6 +255,7 @@ fn read_reply(v: &Value) -> Result<Reply<'_>, &'static str> {
         input: field(usage, "input_tokens", count)?,
         output: field(usage, "output_tokens", count)?,
         usage: read_usage(usage)?,
+        one_call: usage.get(SUM_OF_CALLS).is_none(),
     })
 }
 
@@ -303,6 +307,8 @@ fn decode_slim_reply<'a>(
         input,
         output,
         usage,
+        // Only Claude Code's own records are read slim.
+        one_call: true,
     })
 }
 

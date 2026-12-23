@@ -363,6 +363,7 @@ fn emit_bucket(
     }
     let mut rec = MergedRecord::default();
     rec.update(n, &b.model, b.timestamp.clone(), delta, b.tools.clone());
+    rec.sum_of_calls = true;
     rec.emit(id, session, out);
 }
 
