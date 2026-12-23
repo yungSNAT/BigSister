@@ -939,10 +939,40 @@ fn inline_script<'a>(words: &[&'a str]) -> Option<(&'a str, ShellOpts)> {
     (command && !noexec).then_some((body, opts))
 }
 
-fn nested_runner(words: &[&str], remaining: u8) -> Option<PipeCheck> {
+/// The script a quoted operand hands to the shell it starts. This shell has already
+/// replaced each `$` value outside single quotes, so `_` stands for it here.
+fn handed_down(raw: &str) -> String {
+    let (mut single, mut double) = (false, false);
+    let mut text = String::new();
+    let mut chars = raw.chars().peekable();
+    while let Some(c) = chars.next() {
+        match (c, chars.peek()) {
+            ('\'', _) if !double => single = !single,
+            ('"', _) if !single => double = !double,
+            ('\\', Some('$' | '\\')) if !single => text.extend(chars.next()),
+            ('$', Some('{')) if !single => {
+                text.push('_');
+                chars.by_ref().find(|c| *c == '}');
+            }
+            ('$', Some('?' | 'A'..='Z' | 'a'..='z' | '_')) if !single => {
+                text.push('_');
+                chars.next();
+                while chars
+                    .next_if(|c| c.is_ascii_alphanumeric() || *c == '_')
+                    .is_some()
+                {}
+            }
+            _ => text.push(c),
+        }
+    }
+    text
+}
+
+fn nested_runner(words: &[&str], seg: &Segment, remaining: u8) -> Option<PipeCheck> {
     let left = remaining.checked_sub(1)?;
     if let Some((body, opts)) = inline_script(words) {
-        return Some(check_pipes(body, opts, left));
+        let at = seg.words.iter().position(|w| w == body)?;
+        return Some(check_pipes(&handed_down(&seg.raw[at]), opts, left));
     }
     let (exe, args) = words.split_first()?;
     if program(exe) != "ssh" {
@@ -953,9 +983,9 @@ fn nested_runner(words: &[&str], remaining: u8) -> Option<PipeCheck> {
     Some(inner)
 }
 
-fn classify_runner(words: &[&str], local_filter: bool, remaining: u8) -> PipeCheck {
+fn classify_runner(words: &[&str], seg: &Segment, local_filter: bool, remaining: u8) -> PipeCheck {
     let words = runner_words(words);
-    let runner = if let Some(inner) = nested_runner(words, remaining) {
+    let runner = if let Some(inner) = nested_runner(words, seg, remaining) {
         // A filter outside ssh belongs to the caller, even through a shell -c.
         if !local_filter || !inner.remote {
             return inner;
@@ -1011,7 +1041,7 @@ fn check_pipes(cmd: &str, mut opts: ShellOpts, remaining: u8) -> PipeCheck {
         };
         let (into_tail, into_filter) = piped_into(&segs, i);
         let filter = into_tail || into_filter;
-        let inner = classify_runner(&words, filter, remaining);
+        let inner = classify_runner(&words, seg, filter, remaining);
         check.runner |= inner.runner;
         check.piped |= inner.piped || (inner.runner && into_tail);
         check.filtered |= inner.filtered || (inner.runner && into_filter);

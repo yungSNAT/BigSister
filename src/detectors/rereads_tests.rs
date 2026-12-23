@@ -489,6 +489,32 @@ fn codex_keeps_reads_and_edits_in_source_order() {
 }
 
 #[test]
+fn a_read_inside_the_writing_call_runs_before_the_write() {
+    use crate::detectors::codex_tests::{exec, in_window, replay};
+    let read = "fs.readFileSync('a.rs', 'utf8')";
+    for (cell, n) in [
+        (
+            format!("fs.writeFileSync('a.rs', {read}.replace('(', `)`))"),
+            0,
+        ),
+        (
+            format!("fs.writeFileSync('b.rs', (v)); fs.writeFileSync('a.rs', f({read}))"),
+            0,
+        ),
+        (format!("fs.writeFileSync('b.rs', f({read}))"), 1),
+        (format!("fs.writeFileSync('a.rs', v), {read}"), 1),
+    ] {
+        let mut d = Rereads::default();
+        replay(&mut d, &in_window(&[exec("a", &cell), exec("b", read)]));
+        assert_eq!(
+            table_cells(&d, "By agent and scope", &["reads", "unchanged_rereads"]),
+            json!([[2, n]]),
+            "{cell}"
+        );
+    }
+}
+
+#[test]
 fn a_read_before_an_edit_counts_as_a_revert_only_in_that_order() {
     use crate::detectors::codex_tests::{exec, in_window, replay};
     let read = "await tools.exec_command({cmd: 'cat a.rs'})";

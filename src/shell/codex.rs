@@ -348,7 +348,13 @@ fn is_writer(name: &str) -> bool {
     )
 }
 
-fn scan_edit_ident(input: &str, start: usize, edits: &mut CellEdits, reads: &[&str]) -> usize {
+fn scan_edit_ident(
+    input: &str,
+    start: usize,
+    edits: &mut CellEdits,
+    calls: &mut Vec<Option<usize>>,
+    reads: &[&str],
+) -> usize {
     let text = &input[start..];
     let Some(token) = JS_NAME.find(text) else {
         return start + text.chars().next().expect("inside the cell").len_utf8();
@@ -373,11 +379,16 @@ fn scan_edit_ident(input: &str, start: usize, edits: &mut CellEdits, reads: &[&s
             edits.uncertain = true;
             return i;
         };
+        let mut write = None;
         match val {
             Some(patch) if name == "apply_patch" => edits.patches.push((start, patch)),
-            Some(path) if is_literal_path(&path) => edits.writes.push((start, path)),
+            Some(path) if is_literal_path(&path) => {
+                write = Some(edits.writes.len());
+                edits.writes.push((start, path));
+            }
             _ => edits.uncertain = true,
         }
+        calls.push(write);
         return next;
     }
     i
@@ -415,10 +426,23 @@ pub(crate) fn codex_cell_edits(input: &str, reads: &[&str]) -> CellEdits {
     let bytes = input.as_bytes();
     let mut edits = CellEdits::default();
     let mut template_braces = Vec::new();
+    // Each open `(`, with the write whose arguments it holds. Those run before the
+    // write does, so it takes the position of its closing bracket.
+    let mut calls: Vec<Option<usize>> = Vec::new();
     let mut i = 0;
     while i < bytes.len() {
         let start = i;
         match bytes[i] {
+            b'(' => {
+                calls.push(None);
+                i += 1;
+            }
+            b')' => {
+                if let Some(Some(write)) = calls.pop() {
+                    edits.writes[write].0 = i;
+                }
+                i += 1;
+            }
             b'.' => i = bytes.len() - after_dot(&input[i + 1..]).len(),
             b'/' if matches!(bytes.get(i + 1), Some(b'/' | b'*')) => {
                 i = bytes.len() - js_rest(&input[i..]).len();
@@ -444,7 +468,7 @@ pub(crate) fn codex_cell_edits(input: &str, reads: &[&str]) -> CellEdits {
             },
             // Check possible names and advance whole non-ASCII characters.
             b'a'..=b'z' | b'A'..=b'Z' | b'_' | b'$' | 0x80.. => {
-                i = scan_edit_ident(input, i, &mut edits, reads);
+                i = scan_edit_ident(input, i, &mut edits, &mut calls, reads);
             }
             _ => i += 1,
         }

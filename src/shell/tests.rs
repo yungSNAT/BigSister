@@ -267,6 +267,29 @@ fn pipe_checks_follow_inline_scripts_and_their_callers() {
 }
 
 #[test]
+fn a_status_the_outer_shell_expands_does_not_guard_an_inline_script() {
+    // The outer shell reads each `$` in double quotes before the inner one starts.
+    for (cmd, guarded) in [
+        (r#"bash -c "make | tail; exit ${PIPESTATUS[0]}""#, false),
+        (
+            r#"bash -c "make | tail; (( ${PIPESTATUS[0]} == 0 ))""#,
+            false,
+        ),
+        (r#"bash -o pipefail -c "make | tail; exit $?""#, false),
+        (r#"bash -c "make | tail; rc=$PIPESTATUS; exit $rc""#, false),
+        (r#"bash -c "make | tail; exit \${PIPESTATUS[0]}""#, true),
+        (r#"bash -c "make | tail; exit \\${PIPESTATUS[0]}""#, false),
+        (r#"bash -c 'make | tail; exit "${PIPESTATUS[0]}"'"#, true),
+        (r#"bash -c "set -o pipefail; make $ARGS | tail""#, true),
+        (r#"bash -c "set -o pipefail; make $(nproc) | tail""#, true),
+    ] {
+        let got = pipe_check(cmd);
+        assert!(got.runner && got.piped, "{cmd}: {got:?}");
+        assert_eq!(got.guarded, guarded, "{cmd}: {got:?}");
+    }
+}
+
+#[test]
 fn inline_scripts_need_a_command_operand_and_a_real_runner() {
     for cmd in [
         "echo bash -c 'make | head'",
