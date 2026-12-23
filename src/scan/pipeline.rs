@@ -428,7 +428,7 @@ pub(super) fn scan_sqlite_stores(
     earlier: &mut Earlier,
 ) {
     let stores = if agent == Agent::Hermes {
-        crate::hermes::read_root(root)
+        crate::hermes::read_root(root, &mut earlier.hermes)
     } else {
         crate::openclaw::read_root(root)
     };

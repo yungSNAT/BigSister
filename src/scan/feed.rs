@@ -38,6 +38,8 @@ pub(super) struct Earlier {
     /// pi's, by session file name: a fork's header names the file it copies, whose own
     /// uuids include those it copied in turn.
     pi: HashMap<String, HashSet<CompactId>>,
+    /// Hermes Agent's session ids, all together: a copied home holds the same sessions.
+    pub(super) hermes: HashSet<String>,
 }
 
 impl Earlier {

@@ -212,7 +212,7 @@ In `diff`, Antigravity contributes to the poll estimates. The table's turn, inpu
 | `--copilot-cli-root DIR` | `~/.copilot/session-state` | GitHub Copilot CLI sessions |
 | `--copilot-vscode-root DIR` | `~/.config/Code/User/workspaceStorage` | GitHub Copilot sessions in VS Code |
 | `--copilot-app-root DIR` | `~/.copilot/app` | GitHub Copilot App sessions |
-| `--hermes-root DIR` | `~/.hermes` (`~/AppData/Local/hermes` on Windows) and `~/.reformed-agent` | `--agent hermes` reads Hermes Agent's `state.db` and `profiles/*/state.db` and Reformed Agent's `sessions.db`. Giving a folder replaces both defaults. Repeat for each home you want to scan, including any custom `HERMES_HOME` |
+| `--hermes-root DIR` | `~/.hermes` (`~/AppData/Local/hermes` on Windows) and `~/.reformed-agent` | `--agent hermes` reads Hermes Agent's `state.db` and Reformed Agent's `sessions.db`, in the home and in each `profiles/*`. Giving a folder replaces both defaults. Repeat for each home you want to scan, including any custom `HERMES_HOME`; a Hermes Agent session copied between homes counts in the first one read |
 | `--openclaw-root DIR` | `~/.openclaw` | OpenClaw state folder, holding `agents/*/agent/openclaw-agent.sqlite`; `--agent openclaw` |
 | `--cline-root DIR` | `~/.cline/data/sessions`, `~/.cline/data/tasks` and VS Code `saoudrizwan.claude-dev/tasks` | Cline transcript folder; a given folder replaces the defaults |
 | `--otlp-root DIR` | none | Folder of OTLP/JSON trace files holding GenAI spans (`*.json`, `*.jsonl`, `*.jsonl.zst`), as a collector's file exporter writes them; read only when given |
