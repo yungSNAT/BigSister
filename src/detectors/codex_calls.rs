@@ -8,6 +8,17 @@ use super::codex::function_command;
 use super::{CodexCall, CodexOutput, CommandResult, chars, json_escaped, truncation};
 use crate::scan::Record;
 
+/// Only built-in shell tools have a command item under the function call's id.
+pub(super) fn direct_shell(r: &Record<'_>) -> bool {
+    let p = &r.value["payload"];
+    p["type"] == "function_call"
+        && p["namespace"].is_null()
+        && matches!(
+            super::name_of(p),
+            "shell" | "shell_command" | "exec_command"
+        )
+}
+
 /// A command's result as a detector reads it.
 #[derive(Debug)]
 pub struct Paired {
@@ -30,6 +41,7 @@ struct Item {
 /// A Codex call whose output has not come.
 struct Open<T> {
     id: String,
+    direct: bool,
     /// `id` as JSON writes it, to find its output's line.
     needle: String,
     /// When the call was recorded, in milliseconds since the epoch.
@@ -70,12 +82,12 @@ struct Lingering {
 /// Codex calls whose output a detector awaits, each with what the detector keeps for
 /// each of its commands, and how many in the window, and how many of their commands,
 /// could not be paired with their results: calls without an id, calls whose id
-/// another call in the session also carries, `function_call` calls, whose output is
-/// not read, calls whose output never came, and commands neither tied to an item nor
-/// paired by position.
+/// another call in the session also carries, missing outputs and unmatched commands.
+/// A direct shell tool needs a completed item with its call id and command. The
+/// output string supplies its visible size and any truncation notice.
 ///
-/// A command ties to a `CommandExecution` item Codex records as a command ends, which
-/// carries no call id, when the item's command reads as the command's text, it ended
+/// A cell command ties to a `CommandExecution` item Codex records as a command ends
+/// when the item's command reads as the command's text, it ended
 /// before the call's output, the call's record has a time no later than the item's
 /// start, and no other command could have run it: no command of another open call,
 /// including a call without an id or time, that could have started first has that
@@ -131,7 +143,8 @@ impl<T> CodexCalls<T> {
                 self.not_paired(earlier.len(), w);
             }
         }
-        let awaited = call.exec && fresh;
+        let direct = direct_shell(r);
+        let awaited = fresh && (call.exec || direct);
         let runs = match runs {
             Some(runs) if !awaited => {
                 self.not_paired(runs.len(), r.in_window);
@@ -147,6 +160,7 @@ impl<T> CodexCalls<T> {
         self.seq += 1;
         self.open.push(Open {
             id: id.to_owned(),
+            direct,
             needle: json_escaped(id),
             start: record_ms(r),
             seq: self.seq,
@@ -200,7 +214,7 @@ impl<T> CodexCalls<T> {
         match (r.kind(), p.get("type").and_then(Value::as_str)) {
             ("response_item", Some("function_call_output")) => {
                 if let Some(id) = p.get("call_id").and_then(Value::as_str) {
-                    self.close(id);
+                    self.close(id, false);
                 }
                 true
             }
@@ -219,6 +233,12 @@ impl<T> CodexCalls<T> {
             o.saw_items = true;
         }
         let item = &p["item"];
+        if let Some(id) = item["id"].as_str().filter(|s| !s.is_empty())
+            && let Some(call) = self.open.iter_mut().find(|o| o.direct && o.id == id)
+        {
+            call.direct_item(p, item);
+            return;
+        }
         let Some(key) = item.get("command").and_then(function_command) else {
             return;
         };
@@ -235,7 +255,9 @@ impl<T> CodexCalls<T> {
             .filter(|&i| could(self.open[i].start) && self.open[i].keys.contains(&key))
             .collect();
         match (calls.as_slice(), lingers, started.zip(item_result(item))) {
-            ([i], false, Some((_, result))) if self.open[*i].start.is_some() => {
+            ([i], false, Some((_, result)))
+                if !self.open[*i].direct && self.open[*i].start.is_some() =>
+            {
                 self.open[*i].items.push(Item { key, result });
             }
             _ => {
@@ -248,7 +270,7 @@ impl<T> CodexCalls<T> {
 
     /// Ends the calls with id `id`, and gives the last. Their untied commands linger
     /// whilst a call made before them is open.
-    fn close(&mut self, id: &str) -> Option<Closed<T>> {
+    fn close(&mut self, id: &str, direct: bool) -> Option<Closed<T>> {
         if id.is_empty() {
             return None;
         }
@@ -260,9 +282,15 @@ impl<T> CodexCalls<T> {
                 items,
                 ambiguous,
                 saw_items,
-                runs,
+                direct: expected,
+                mut runs,
                 ..
             } = self.open.remove(i);
+            if direct != expected
+                && let Some((lost, window)) = runs.take()
+            {
+                self.not_paired(lost.len(), window);
+            }
             let ties = ties(&keys, items, &ambiguous);
             if !self.open.is_empty() {
                 for (key, tie) in keys.into_iter().zip(&ties) {
@@ -289,18 +317,50 @@ impl<T> CodexCalls<T> {
 
     /// Whether the output's call was awaited; it is awaited no longer.
     pub fn take(&mut self, out: &CodexOutput) -> bool {
-        self.close(&out.call_id).is_some_and(|c| c.runs.is_some())
+        self.close(&out.call_id, false)
+            .is_some_and(|c| c.runs.is_some())
+    }
+
+    /// Direct tools print text, which can itself look like a result. Only the
+    /// recorded item can supply an exit code and the command's original output.
+    pub(super) fn results(
+        &mut self,
+        r: &Record<'_>,
+        cell: Option<&CodexOutput>,
+    ) -> Vec<(T, Paired)> {
+        if let Some(out) = cell {
+            return self.pair(out);
+        }
+        let p = &r.value["payload"];
+        if r.kind() == "response_item"
+            && p["type"] == "function_call_output"
+            && let (Some(id), Some(text)) = (p["call_id"].as_str(), p["output"].as_str())
+        {
+            let out = CodexOutput {
+                call_id: id.to_owned(),
+                chars: chars(text),
+                visible_truncated: truncation::text_looks_truncated(text),
+                results: Vec::new(),
+            };
+            return self.pair_output(&out, true);
+        }
+        self.record(r);
+        Vec::new()
     }
 
     /// For an awaited call's output: what the detector kept for each command that
     /// could be paired, with that command's result: from its item if tied, otherwise
     /// the result printed at its position where that is allowed (`CodexCalls`).
     pub fn pair(&mut self, out: &CodexOutput) -> Vec<(T, Paired)> {
+        self.pair_output(out, false)
+    }
+
+    fn pair_output(&mut self, out: &CodexOutput, direct: bool) -> Vec<(T, Paired)> {
         let Some(Closed {
             runs: Some((runs, in_window)),
             ties,
             saw_items,
-        }) = self.close(&out.call_id)
+        }) = self.close(&out.call_id, direct)
         else {
             return Vec::new();
         };
@@ -317,6 +377,12 @@ impl<T> CodexCalls<T> {
             .enumerate()
             .filter_map(|(k, (run, tie))| {
                 let p = match tie {
+                    Some(item) if direct => Some(Paired {
+                        exit_code: item.exit_code,
+                        output: item.output,
+                        printed_chars: out.chars,
+                        visible_truncated: out.visible_truncated,
+                    }),
                     Some(item) => Some(pair_tied(k, n, item, &shown, out)),
                     None if by_position => out.results.get(k).map(|x| Paired {
                         exit_code: x.exit_code,
@@ -347,6 +413,29 @@ impl<T> CodexCalls<T> {
         self.lingering.clear();
         self.seen.clear();
         self.seq = 0;
+    }
+}
+
+impl<T> Open<T> {
+    fn direct_item(&mut self, p: &Value, item: &Value) {
+        let started = p["started_at_ms"].as_i64();
+        if let Some(key) = function_command(&item["command"]).map(|c| command_key(&c))
+            && self.keys.contains(&key)
+            && matches!(
+                item["source"].as_str(),
+                Some("agent" | "unified_exec_startup")
+            )
+            && self
+                .start
+                .zip(started)
+                .is_some_and(|(call, start)| call <= start)
+            && matches!(item["status"].as_str(), Some("completed" | "failed"))
+            && let Some(result) = item_result(item)
+        {
+            self.items.push(Item { key, result });
+        } else {
+            self.ambiguous.extend_from_slice(&self.keys);
+        }
     }
 }
 

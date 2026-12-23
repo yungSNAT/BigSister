@@ -267,17 +267,20 @@ const LEADING_KEYWORDS: [&str; 6] = ["if", "elif", "then", "else", "do", "{"];
 /// Keywords introducing a condition whose failure does not trigger `errexit`.
 const CONDITION_KEYWORDS: [&str; 5] = ["if", "elif", "while", "until", "!"];
 
-/// A word's text outside single quotes, with the quotes dropped: what the shell
-/// expands, since `$` expands inside double quotes but not inside single ones.
+/// A word's text outside single quotes, with the quotes dropped and `_` for each
+/// character a backslash escapes: what the shell expands, since `$` expands inside
+/// double quotes but not inside single ones or after a backslash.
 fn expanded(raw: &str) -> String {
     let (mut single, mut double) = (false, false);
     let mut text = String::new();
-    for c in raw.chars() {
+    let mut chars = raw.chars();
+    while let Some(c) = chars.next() {
         match c {
             '\'' if !double => single = !single,
-            '"' if !single => double = !double,
-            _ if !single => text.push(c),
-            _ => {}
+            _ if single => {}
+            '"' => double = !double,
+            '\\' => text.extend(chars.next().map(|_| '_')),
+            _ => text.push(c),
         }
     }
     text
@@ -894,22 +897,103 @@ fn pipefail_guards(
     chain_or_exit_guards(segs, depth, end)
 }
 
-/// Classifies whether `words` runs a local or remote `ssh` test runner, recording
-/// any remote pipe into `check` when the local command is not itself piped to a filter.
-fn classify_runner(words: &[&str], locally_filtered: bool, check: &mut PipeCheck) -> bool {
-    match words.first() {
-        Some(w) if program(w) == "ssh" => match ssh_remote(&words[1..]).map(|r| pipe_check(&r)) {
-            Some(inner) if inner.runner => {
-                if !locally_filtered && (inner.piped || inner.filtered) {
-                    check.piped |= inner.piped;
-                    check.filtered |= inner.filtered;
-                    check.remote = true;
-                }
-                true
+/// Bound nested command parsing to two launches, such as ssh followed by bash -lc.
+const SHELL_DEPTH: u8 = 2;
+
+/// A shell's -c operand and its own options. Arguments after the operand are data.
+fn inline_script<'a>(words: &[&'a str]) -> Option<(&'a str, ShellOpts)> {
+    let (exe, args) = words.split_first()?;
+    if !matches!(
+        program(exe).as_str(),
+        "sh" | "bash" | "dash" | "zsh" | "ksh"
+    ) {
+        return None;
+    }
+    let mut flags = args.iter().copied();
+    let mut command = false;
+    let mut noexec = false;
+    let mut opts = ShellOpts::default();
+    let body = loop {
+        match flags.next()? {
+            "--rcfile" | "--init-file" => {
+                flags.next()?;
             }
-            _ => false,
-        },
-        _ => runs_tests(words),
+            "--" | "-" => break flags.next()?,
+            "--help" | "--version" => return None,
+            a if a.starts_with("--") => continue,
+            a if a.starts_with(['-', '+']) => {
+                let on = a.starts_with('-');
+                command |= on && a.contains('c');
+                let value = if a.contains(['o', 'O']) {
+                    flags.next()?
+                } else {
+                    ""
+                };
+                if a.contains('n') || (a.contains('o') && value == "noexec") {
+                    noexec = on;
+                }
+                let change = parse_set_options(&[a, value]);
+                opts.pipefail = change.pipefail.unwrap_or(opts.pipefail);
+                opts.errexit = change.errexit.unwrap_or(opts.errexit);
+            }
+            body => break body,
+        }
+    };
+    (command && !noexec).then_some((body, opts))
+}
+
+/// The script a quoted operand hands to the shell it starts. This shell has already
+/// replaced each `$` value outside single quotes, so `_` takes the place of its `$` or
+/// `${...}` here and nothing after it reads as an expansion.
+fn handed_down(raw: &str) -> String {
+    let (mut single, mut double) = (false, false);
+    let mut text = String::new();
+    let mut chars = raw.chars().peekable();
+    while let Some(c) = chars.next() {
+        match (c, chars.peek()) {
+            ('\'', _) if !double => single = !single,
+            ('"', _) if !single => double = !double,
+            ('\\', Some('$' | '\\')) if !single => text.extend(chars.next()),
+            ('$', Some('{')) if !single => {
+                text.push('_');
+                chars.by_ref().find(|c| *c == '}');
+            }
+            ('$', Some('?' | 'A'..='Z' | 'a'..='z' | '_')) if !single => text.push('_'),
+            _ => text.push(c),
+        }
+    }
+    text
+}
+
+fn nested_runner(words: &[&str], seg: &Segment, remaining: u8) -> Option<PipeCheck> {
+    let left = remaining.checked_sub(1)?;
+    if let Some((body, opts)) = inline_script(words) {
+        let at = seg.words.iter().position(|w| w == body)?;
+        return Some(check_pipes(&handed_down(&seg.raw[at]), opts, left));
+    }
+    let (exe, args) = words.split_first()?;
+    if program(exe) != "ssh" {
+        return None;
+    }
+    let mut inner = check_pipes(&ssh_remote(args)?, ShellOpts::default(), left);
+    inner.remote = inner.piped || inner.filtered;
+    Some(inner)
+}
+
+fn classify_runner(words: &[&str], seg: &Segment, local_filter: bool, remaining: u8) -> PipeCheck {
+    let words = runner_words(words);
+    let runner = if let Some(inner) = nested_runner(words, seg, remaining) {
+        // A filter outside ssh belongs to the caller, even through a shell -c.
+        if !local_filter || !inner.remote {
+            return inner;
+        }
+        inner.runner
+    } else {
+        RUNNER.is_match(&command_line(words))
+    };
+    PipeCheck {
+        runner,
+        ..PipeCheck::default()
     }
 }
 
@@ -922,48 +1006,63 @@ fn classify_runner(words: &[&str], locally_filtered: bool, check: &mut PipeCheck
 /// `&` runs in a subshell, and an enable after `&&` lasts only through that `&&` chain.
 #[must_use]
 pub fn pipe_check(cmd: &str) -> PipeCheck {
+    check_pipes(cmd, ShellOpts::default(), SHELL_DEPTH)
+}
+
+fn check_pipes(cmd: &str, mut opts: ShellOpts, remaining: u8) -> PipeCheck {
     let segs = split(cmd);
     let mut open = Vec::new();
     let all: Vec<Scopes> = segs.iter().map(|s| scopes(&s.raw, &mut open)).collect();
     let depth = depths(&all);
     let mut check = PipeCheck::default();
-    let (mut opts, mut chain) = (ShellOpts::default(), ShellOpts::default());
+    let mut chain = ShellOpts::default();
     let (mut outer, mut braces) = (Vec::new(), Vec::new());
     let (mut pending_fn, mut local_pipe, mut all_guarded) = (false, false, true);
     for (i, seg) in segs.iter().enumerate() {
         outer.extend(std::iter::repeat_n(opts, all[i].lead));
-        let (prev_and, prev_or) = i
+        let (and, or) = i
             .checked_sub(1)
             .map_or((false, false), |p| (segs[p].and, segs[p].or));
-        if !prev_and {
+        if !and {
             chain = ShellOpts::default();
         }
         let skip = enter_braces(&seg.raw, &mut braces, &mut pending_fn, opts);
         let words = command_words(&seg.words[skip..]);
         let in_pipeline = seg.piped || i.checked_sub(1).is_some_and(|p| segs[p].piped);
         if !(in_pipeline || seg.background) {
-            let changes = option_changes(&words);
-            apply_options(&mut opts, &mut chain, changes, prev_and, prev_or);
+            apply_options(&mut opts, &mut chain, option_changes(&words), and, or);
         }
         let effective = ShellOpts {
             pipefail: opts.pipefail || chain.pipefail,
             errexit: opts.errexit || chain.errexit,
         };
         let (into_tail, into_filter) = piped_into(&segs, i);
-        let runner = classify_runner(&words, into_tail || into_filter, &mut check);
-        check.runner |= runner;
-        if runner && (into_tail || into_filter) {
-            (check.piped, check.filtered, local_pipe) =
-                (check.piped | into_tail, check.filtered | into_filter, true);
+        let filter = into_tail || into_filter;
+        let inner = classify_runner(&words, seg, filter, remaining);
+        check.runner |= inner.runner;
+        check.piped |= inner.piped || (inner.runner && into_tail);
+        check.filtered |= inner.filtered || (inner.runner && into_filter);
+        check.remote |= inner.remote;
+        let nested = inner.piped || inner.filtered;
+        if !inner.remote && (nested || (inner.runner && filter)) {
+            local_pipe = true;
+            // Both shells must pass the failure on. An unpiped invocation already
+            // exposes the child's exit status to its caller.
+            let status = !seg.piped || effective.pipefail;
             let end = (i..segs.len()).find(|&k| !segs[k].piped);
-            all_guarded &= (effective.pipefail
-                && end.is_some_and(|e| pipefail_guards(&segs, &depth, &outer, effective, i, e)))
-                || status_read_after(&segs, &depth, i, effective.pipefail);
+            all_guarded &= (!nested || inner.guarded)
+                && ((status
+                    && end
+                        .is_some_and(|e| pipefail_guards(&segs, &depth, &outer, effective, i, e)))
+                    || status_read_after(&segs, &depth, i, status));
         }
         exit_braces(&seg.raw, &mut braces, &mut opts, &mut chain);
         opts = after_scopes(&mut outer, opts, &all[i].events);
     }
-    check.guarded = local_pipe && all_guarded;
+    // An unknown remote status cannot hide an unguarded local pipeline. If all
+    // local pipelines are guarded, the remote status is still unknown.
+    check.remote &= all_guarded;
+    check.guarded = local_pipe && all_guarded && !check.remote;
     check
 }
 
@@ -1010,11 +1109,13 @@ const WRAPPERS: [&str; 9] = [
 /// Whether a simple command runs a test runner, directly or behind wrappers with
 /// their options and numeric arguments, such as `timeout 600` or `rtk test`.
 fn runs_tests(words: &[&str]) -> bool {
+    RUNNER.is_match(&command_line(runner_words(words)))
+}
+
+/// Strip wrappers once before matching the runner or looking for a shell script.
+fn runner_words<'a>(words: &'a [&'a str]) -> &'a [&'a str] {
     let mut j = 0;
     while j < words.len() {
-        if RUNNER.is_match(&command_line(&words[j..])) {
-            return true;
-        }
         let w = words[j];
         let p = program(w.trim_start_matches('('));
         if p == "rtk"
@@ -1030,10 +1131,10 @@ fn runs_tests(words: &[&str]) -> bool {
         {
             j += 1;
         } else {
-            return false;
+            break;
         }
     }
-    false
+    &words[j..]
 }
 
 /// A number with an optional `s`, `m`, `h` or `d` suffix, such as `600` or `10m`.

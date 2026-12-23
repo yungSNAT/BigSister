@@ -3947,6 +3947,38 @@ fn gemini_and_qwen_sessions_feed_pipes_polls_and_tools() {
 }
 
 #[test]
+fn gemini_and_qwen_child_sessions_count_their_own_commands() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("child-scope");
+    let gemini = std::fs::read_to_string(
+        Path::new(GEMINI).join("proj/chats/session-2026-11-09T06-00-0c1a2b3d.jsonl"),
+    )
+    .expect("Gemini sample");
+    let qwen = std::fs::read_to_string(
+        Path::new(QWEN).join("-w-proj/chats/5e1f0000-0000-4000-8000-000000000001.jsonl"),
+    )
+    .expect("Qwen sample");
+    let parent = r#"{"type":"system","subtype":"parent_session","sessionId":"5e1f0000-0000-4000-8000-000000000001","systemPayload":{"parentSessionId":"parent"}}"#;
+    for (agent, flag, text) in [
+        (
+            "gemini",
+            "--gemini-root",
+            gemini.replacen("\"main\"", "\"subagent\"", 1),
+        ),
+        ("qwen", "--qwen-root", format!("{qwen}\n{parent}\n")),
+    ] {
+        let root = dir.join(agent);
+        std::fs::create_dir_all(&root).expect("test root");
+        std::fs::write(root.join("child.jsonl"), text).expect("session");
+        let doc = agent_report(agent, flag, root.to_str().unwrap());
+        let table = rows(&doc, "polls", 0);
+        assert_eq!(table.len(), 1, "{agent}");
+        let row = find(table, &[("scope", json!("subagent"))]);
+        assert_eq!(row["commands"], json!(3), "{agent}");
+        assert_eq!(row["polls"], json!(1), "{agent}");
+    }
+}
+
+#[test]
 fn qwen_rereads_count_only_compression_records_with_replacement_history() {
     let root = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/qwen-rereads");
     let args = [

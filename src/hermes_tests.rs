@@ -36,6 +36,10 @@ fn parsed(line: &str) -> Value {
     serde_json::from_str(line).expect("JSON record")
 }
 
+fn read_root(root: &Path) -> Vec<crate::sqlite_snapshot::Store> {
+    super::read_root(root, &mut HashSet::new())
+}
+
 fn only_ok(root: &Path) -> Vec<Vec<String>> {
     let mut read = read_root(root);
     assert_eq!(read.len(), 1, "one store");
@@ -243,6 +247,27 @@ fn reformed_calls_take_cached_input_out_in_session_order() {
 }
 
 #[test]
+fn a_reformed_profile_store_is_read_after_the_home_stores() {
+    let dir = with_shared("reformed-profile");
+    let profile = dir.join("profiles/work");
+    std::fs::create_dir_all(&profile).expect("profile");
+    Connection::open(profile.join("sessions.db"))
+        .expect("open")
+        .execute_batch(
+            "CREATE TABLE request_usage (id INTEGER PRIMARY KEY, session_id TEXT, model TEXT,
+               prompt_tokens INTEGER, created_at TEXT);
+             INSERT INTO request_usage VALUES (1, 'p1', 'gpt-5.5', 50, '2026-12-01T00:00:00Z');",
+        )
+        .expect("seed");
+    let read = read_root(&dir);
+    assert_eq!(read.len(), 2);
+    assert!(read[1].0.ends_with("profiles/work/sessions.db"));
+    let calls = read[1].1.as_ref().expect("readable");
+    assert_eq!(parsed(&calls[0][0])["sessionId"], "p1");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn no_session_text_reaches_the_records() {
     let dir = temp_dir("private");
     hermes_db(
@@ -358,6 +383,30 @@ fn a_row_sqlite_fails_to_read_makes_the_store_unreadable_without_its_text() {
     );
     let err = read_root(&dir).remove(0).1.expect_err("query error");
     assert_eq!(err, UNQUERIED);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_session_in_a_store_that_fails_part_way_counts_in_its_copy() {
+    let dir = temp_dir("failed-original");
+    // The second row fails once the first is read.
+    hermes_db(
+        &dir.join("state.db"),
+        "CREATE TABLE sessions (id TEXT, model TEXT, started_at REAL, title TEXT)",
+        "INSERT INTO sessions VALUES ('s1', 'm', 1, '$'), ('s2', 'm', 2, 'x');
+         ALTER TABLE sessions ADD COLUMN input_tokens
+           GENERATED ALWAYS AS (json_extract('{}', title));",
+    );
+    std::fs::create_dir_all(dir.join("profiles/copy")).expect("profile");
+    hermes_db(
+        &dir.join("profiles/copy/state.db"),
+        "CREATE TABLE sessions (id TEXT, model TEXT, started_at REAL)",
+        "INSERT INTO sessions VALUES ('s1', 'm', 1);",
+    );
+    let read = read_root(&dir);
+    assert_eq!(read[0].1.as_ref().expect_err("fails"), UNQUERIED);
+    let copy = read[1].1.as_ref().expect("readable");
+    assert_eq!(parsed(&copy[0][0])["sessionId"], "s1");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

@@ -307,7 +307,7 @@ fn notes() -> Vec<String> {
         "A poll repeats a command with no file edit since its last run; a rerun follows an edit. Commands are compared with each sleep, PowerShell Start-Sleep and timeout duration written as N, so a loop whose waits grow is one command. A run with a longer timeout limit than the last, whose result was read as an error, retries with a new limit and is neither.".to_owned(),
         "Edits made through shell commands are not seen, so some polls may be reruns.".to_owned(),
         "Command results count every non-blank command in the window by verb class, polled or not: results are those read, and result chars their characters of text, for Codex only what the exec cell printed of them, which is what reached the model.".to_owned(),
-        "Polls after failure repeat a command whose previous run's result was read before the repeat and marked as an error, which a hook's denial also is; poll chars are the characters of text in polls' results, for Codex only of what the exec cell printed of them. A Codex command's result is the CommandExecution record Codex wrote as it ended, tied to the command by its text; a command no record ties takes the result its exec cell printed in its place only when the cell printed one result per command and has one command, Codex wrote no such record whilst the cell ran, or it is the one command left untied and each tied command's result is printed whole in its own place; Codex marks a failure by a non-zero exit code. Codex outputs not paired counts the calls in the window whose results could not all be paired: a function_call, whose output is not read, or an exec cell that had no call id, whose call id another exec cell in the session had, whose output never came or with a command neither tied nor paired. Codex commands not paired counts those commands, whose results were not judged.".to_owned(),
+        "Polls after failure count repeats after a recorded failure or a hook denial. Poll chars count the text shown for the repeat. Codex uses a non-zero exit code to identify a failure. Direct shell calls require a matching command and call ID. An exec cell can also supply a printed result that can be matched by position. Codex outputs not paired counts calls with at least one unknown result. Codex commands not paired counts the affected commands.".to_owned(),
         truncation::TRUNCATION_NOTE.to_owned(),
         EST_NOTE.to_owned(),
         prices::NOTE.to_owned(),
@@ -491,7 +491,8 @@ impl Polls {
     fn codex(&mut self, s: &Session, r: &Record<'_>) {
         self.truncation.note_codex_turn(r);
         if let Some(call) = codex_call(r) {
-            let awaits = call.exec && !call.call_id.is_empty();
+            let awaits =
+                !call.call_id.is_empty() && (call.exec || super::codex_calls::direct_shell(r));
             let mut runs = Vec::new();
             for step in &call.steps {
                 match step {
@@ -501,10 +502,8 @@ impl Polls {
             }
             self.codex
                 .call(r, &call, (!runs.is_empty()).then_some(runs));
-        } else if !self.codex.record(r)
-            && let Some(out) = codex_output(r)
-        {
-            for (run, res) in self.codex.pair(&out) {
+        } else {
+            for (run, res) in self.codex.results(r, codex_output(r).as_ref()) {
                 if let Some(run) = run {
                     self.result(s, run, res.exit_code != 0, res.visible_truncated, || {
                         res.printed_chars

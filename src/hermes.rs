@@ -9,7 +9,9 @@
 //! (<https://github.com/yungSNAT/reformed-agent>), its Rust rewrite, keeps `sessions.db`
 //! with a `request_usage` table holding each model call's usage, with `prompt_tokens`
 //! including cached input read and written (`crates/hermes-core/src/types.rs`,
-//! `crates/hermes-agent/src/provider/anthropic.rs`).
+//! `crates/hermes-agent/src/provider/anthropic.rs`), and each profile in
+//! `profiles/<name>/sessions.db` (`crates/hermes-cli/src/profiles.rs`,
+//! `crates/hermes-agent/src/session_persistence.rs`).
 //!
 //! A Hermes session becomes one Claude `assistant` record holding its totals, and a
 //! Reformed Agent model call one such record; messages are not read, so the records hold
@@ -47,31 +49,31 @@ const SKIPPED: &str = "(Hermes Agent row that cannot be read)";
 
 /// Each session store under `root`, with its sessions as Claude Code records, one
 /// `Vec` of lines a session, or why the store cannot be read. A store not there is left
-/// out, so a folder without one gives none.
-pub fn read_root(root: &Path) -> Vec<crate::sqlite_snapshot::Store> {
-    let mut dbs = vec![root.join("state.db"), root.join("sessions.db")];
+/// out, so a folder without one gives none. `seen` holds the ids of the Hermes Agent
+/// sessions read so far in the scan: one copied into another store, here or in another
+/// home, counts in the first store read.
+pub fn read_root(root: &Path, seen: &mut HashSet<String>) -> Vec<crate::sqlite_snapshot::Store> {
+    let mut homes = vec![root.to_path_buf()];
     if let Ok(entries) = std::fs::read_dir(root.join("profiles")) {
-        let mut profiles: Vec<PathBuf> = entries
-            .flatten()
-            .map(|e| e.path().join("state.db"))
-            .collect();
+        let mut profiles: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
         profiles.sort();
-        dbs.extend(profiles);
+        homes.extend(profiles);
     }
-    // A session copied into a second Hermes store counts once.
-    let mut seen = HashSet::new();
-    dbs.into_iter()
+    homes
+        .iter()
+        .flat_map(|home| [home.join("state.db"), home.join("sessions.db")])
         .filter(|db| std::fs::symlink_metadata(db).is_ok())
         .map(|db| {
-            let read = read(&db, &mut seen);
+            let read = read(&db, seen);
             (db, read)
         })
         .collect()
 }
 
 /// The sessions in store `db`, leaving out a Hermes Agent store's sessions whose ids are
-/// in `seen` and adding theirs. A Reformed Agent store is not checked against `seen`: a
-/// session imported from Hermes Agent holds there only the calls made after the import.
+/// in `seen` and adding the rest's once the whole store reads. A Reformed Agent store is
+/// not checked against `seen`: a session imported from Hermes Agent holds there only the
+/// calls made after the import.
 ///
 /// # Errors
 /// When the database cannot be read, changed whilst it was copied, has a write-ahead log
@@ -86,10 +88,13 @@ fn read(db: &Path, seen: &mut HashSet<String>) -> Result<Vec<Vec<String>>, Strin
         "Hermes Agent"
     };
     let conn = crate::sqlite_snapshot::open_snapshot_limited(db, &TABLES, product)?;
-    let mut own = HashSet::new();
-    let seen = if reformed { &mut own } else { seen };
-    sessions(&conn, seen)
-        .map_err(|_| format!("{product}'s tables cannot be read as {product} writes them"))
+    let none = HashSet::new();
+    let (found, ids) = sessions(&conn, if reformed { &none } else { seen })
+        .map_err(|_| format!("{product}'s tables cannot be read as {product} writes them"))?;
+    if !reformed {
+        seen.extend(ids);
+    }
+    Ok(found)
 }
 
 /// The query of the store's usage table and its columns: Reformed Agent's per-call rows,
@@ -119,7 +124,11 @@ fn usage_table(conn: &Connection) -> rusqlite::Result<(&'static str, Columns)> {
     }
 }
 
-fn sessions(conn: &Connection, seen: &mut HashSet<String>) -> rusqlite::Result<Vec<Vec<String>>> {
+/// The sessions whose ids are not in `seen`, and their ids.
+fn sessions(
+    conn: &Connection,
+    seen: &HashSet<String>,
+) -> rusqlite::Result<(Vec<Vec<String>>, HashSet<String>)> {
     let (sql, columns) = usage_table(conn)?;
     let mut stmt = conn.prepare(sql)?;
     let index = |name: &str| stmt.column_index(name).ok();
@@ -131,6 +140,7 @@ fn sessions(conn: &Connection, seen: &mut HashSet<String>) -> rusqlite::Result<V
         tokens: columns.tokens.map(|(column, _)| index(column)),
     };
     let mut out: Vec<Vec<String>> = Vec::new();
+    let mut ids = HashSet::new();
     let mut current: Option<String> = None;
     let mut rows = stmt.query([])?;
     while let Some(row) = rows.next()? {
@@ -142,7 +152,7 @@ fn sessions(conn: &Connection, seen: &mut HashSet<String>) -> rusqlite::Result<V
             continue;
         };
         if current.as_deref() != Some(session.as_str()) {
-            if !seen.insert(session.clone()) {
+            if seen.contains(&session) || !ids.insert(session.clone()) {
                 current = None;
                 continue;
             }
@@ -153,7 +163,7 @@ fn sessions(conn: &Connection, seen: &mut HashSet<String>) -> rusqlite::Result<V
             s.push(line);
         }
     }
-    Ok(out)
+    Ok((out, ids))
 }
 
 /// The column names of one store's usage table.

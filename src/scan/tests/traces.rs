@@ -98,6 +98,31 @@ fn dynamic_blob_detector_receives_wanted_blobs_and_ignores_rejected_ones() {
 }
 
 #[test]
+fn qwen_scope_agrees_between_buffered_and_streaming_reads() {
+    let dir = test_dir("qwen-scope");
+    fs::create_dir_all(&dir).expect("temp folder");
+    let path = dir.join("q.jsonl");
+    let prices = Prices::bundled();
+    let message = r#"{"type":"user","uuid":"u","message":{"parts":[]}}"#;
+    let parent = r#"{"type":"system","subtype":"parent_session","sessionId":"child","systemPayload":{"parentSessionId":"parent"}}"#;
+    let escaped = parent.replace("parent_session", "parent\\u005fsession");
+    for (record, child) in [(message, false), (parent, true), (escaped.as_str(), true)] {
+        // Replaying a late parent must neither lose nor double-count malformed rows.
+        let text = format!("\u{feff}{message}\r\nbroken\r\n{record}\r\n{message}\r\n{{\r\n");
+        fs::write(&path, &text).expect("session");
+        for limit in [text.len() - 1, MAX_PREP_RAW_BYTES] {
+            let opts = PrepareOpts::simple(Agent::Qwen, None, &prices, 10, limit);
+            let PreparedFile::Ready(file) = prepare_file(&path, &opts) else {
+                panic!("Qwen preparation failed");
+            };
+            assert_eq!(file.session.subagent, child);
+            assert_eq!(file.bad_lines, 2);
+        }
+    }
+    fs::remove_dir_all(dir).expect("clean up");
+}
+
+#[test]
 fn pi_branch_events_count_toward_prep_budget() {
     let dir = test_dir("pi-budget");
     let _ = fs::remove_dir_all(&dir);
