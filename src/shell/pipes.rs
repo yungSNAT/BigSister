@@ -267,17 +267,20 @@ const LEADING_KEYWORDS: [&str; 6] = ["if", "elif", "then", "else", "do", "{"];
 /// Keywords introducing a condition whose failure does not trigger `errexit`.
 const CONDITION_KEYWORDS: [&str; 5] = ["if", "elif", "while", "until", "!"];
 
-/// A word's text outside single quotes, with the quotes dropped: what the shell
-/// expands, since `$` expands inside double quotes but not inside single ones.
+/// A word's text outside single quotes, with the quotes dropped and `_` for each
+/// character a backslash escapes: what the shell expands, since `$` expands inside
+/// double quotes but not inside single ones or after a backslash.
 fn expanded(raw: &str) -> String {
     let (mut single, mut double) = (false, false);
     let mut text = String::new();
-    for c in raw.chars() {
+    let mut chars = raw.chars();
+    while let Some(c) = chars.next() {
         match c {
             '\'' if !double => single = !single,
-            '"' if !single => double = !double,
-            _ if !single => text.push(c),
-            _ => {}
+            _ if single => {}
+            '"' => double = !double,
+            '\\' => text.extend(chars.next().map(|_| '_')),
+            _ => text.push(c),
         }
     }
     text

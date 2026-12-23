@@ -264,6 +264,8 @@ fn pipe_checks_follow_inline_scripts_and_their_callers() {
     }
     assert!(pipe_check("env CI=1 timeout 90 /bin/sh -ec 'pytest | grep ok'").filtered);
     assert!(pipe_check(r#"ssh build-box "bash -lc 'cargo test | tail'""#).remote);
+    let quoted = pipe_check(r#"bash -c 'make "a | tail"'"#);
+    assert!(quoted.runner && !quoted.piped, "{quoted:?}");
 }
 
 #[test]
@@ -280,6 +282,8 @@ fn a_status_the_outer_shell_expands_does_not_guard_an_inline_script() {
         (r#"bash -c "make | tail; exit \${PIPESTATUS[0]}""#, true),
         (r#"bash -c "make | tail; exit \\${PIPESTATUS[0]}""#, false),
         (r#"bash -c 'make | tail; exit "${PIPESTATUS[0]}"'"#, true),
+        ("bash -c 'make | tail; rc=$PIPESTATUS; exit $rc'", true),
+        (r"bash -c 'make | tail; exit \${PIPESTATUS[0]}'", false),
         (r#"bash -c "set -o pipefail; make $ARGS | tail""#, true),
         (r#"bash -c "set -o pipefail; make $(nproc) | tail""#, true),
     ] {
@@ -325,6 +329,7 @@ fn pipe_checks_guard_only_when_pipefail_is_on_or_the_status_is_read() {
         "cargo test | tail -5; exit ${PIPESTATUS[0]}",
         "cargo test | tail -5; exit $pipestatus[1]",
         "cargo test 2>&1 | tail -5 && exit ${PIPESTATUS[0]}",
+        r#"cargo test | tail -5; [ "'${PIPESTATUS[0]}'" = "'0'" ]"#,
         "set -eo pipefail; cargo build | tail; cargo test | tail",
         "set -o pipefail; cargo build | tail && cargo test | tail",
         "(set -o pipefail; cargo test | tail -5)",
@@ -433,6 +438,8 @@ fn pipe_checks_guard_only_when_the_status_read_hands_it_on() {
         "cargo test | tail -5; echo PIPESTATUS",
         "cargo test | tail -5; echo 'exit ${PIPESTATUS[0]}'",
         "cargo test | tail -5; exit '${PIPESTATUS[0]}'",
+        r"cargo test | tail -5; exit \${PIPESTATUS[0]}",
+        r#"cargo test | tail -5; exit "\${PIPESTATUS[0]}""#,
         r#"cargo test | tail -5; echo "exit code: ${PIPESTATUS[0]}""#,
         "cargo test | tail -5; exit $PIPESTATUS_SAVED",
         // A subshell's exit leaves the outer shell running.
