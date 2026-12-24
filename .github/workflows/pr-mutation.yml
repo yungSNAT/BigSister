@@ -8,7 +8,7 @@ name: Pull request mutation
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, synchronize, reopened]
     paths:
       - '**/*.rs'
       - Cargo.toml
@@ -67,13 +67,6 @@ jobs:
       - name: Install the Rust toolchain
         if: steps.diff.outputs.run == 'true'
         run: rustup toolchain install
-      # Never saves, so pull requests cannot evict main's caches. It restores
-      # nothing either: CI's check-ubuntu cache builds tests with debug info,
-      # and CARGO_PROFILE_TEST_DEBUG=0 here would rebuild every dependency.
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        if: steps.diff.outputs.run == 'true'
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         if: steps.diff.outputs.run == 'true'
         with:
