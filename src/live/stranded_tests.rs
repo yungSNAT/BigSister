@@ -234,12 +234,9 @@ fn has_unc_or_device_prefix_rejects_mixed_and_nt_prefixes() {
         r"\??\C:\nonexistent\repo\.git",
         "/??/C:/nonexistent/repo/.git",
     ] {
-        assert!(has_unc_or_device_prefix(bad, Path::new(bad)), "{bad}");
+        assert!(has_unc_or_device_prefix(bad), "{bad}");
     }
-    assert!(!has_unc_or_device_prefix(
-        "../../../../rel-wt/.git",
-        Path::new("../../../../rel-wt/.git")
-    ));
+    assert!(!has_unc_or_device_prefix("../../../../rel-wt/.git"));
 }
 
 #[test]

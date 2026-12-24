@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeSet, HashSet};
 use std::fs;
-use std::path::{Component, Path, PathBuf, Prefix};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::SystemTime;
 
@@ -166,22 +166,11 @@ fn is_git_tree(dir: &Path) -> bool {
     fs::symlink_metadata(dir.join(".git")).is_ok()
 }
 
-fn has_unc_or_device_prefix(raw: &str, path: &Path) -> bool {
+fn has_unc_or_device_prefix(raw: &str) -> bool {
     let s = raw.trim();
-    if matches!(s.as_bytes(), [b'\\' | b'/', b'\\' | b'/', ..])
+    matches!(s.as_bytes(), [b'\\' | b'/', b'\\' | b'/', ..])
         || s.starts_with("\\??\\")
         || s.starts_with("/??/")
-    {
-        return true;
-    }
-    matches!(
-        path.components().next(),
-        Some(Component::Prefix(p))
-            if matches!(
-                p.kind(),
-                Prefix::UNC(..) | Prefix::VerbatimUNC(..) | Prefix::DeviceNS(..)
-            )
-    )
 }
 
 fn linked_worktrees(tree: &Path, canon_roots: &[PathBuf]) -> Vec<PathBuf> {
@@ -198,10 +187,10 @@ fn linked_worktrees(tree: &Path, canon_roots: &[PathBuf]) -> Vec<PathBuf> {
         if trimmed.is_empty() {
             continue;
         }
-        let raw = PathBuf::from(trimmed);
-        if has_unc_or_device_prefix(trimmed, &raw) {
+        if has_unc_or_device_prefix(trimmed) {
             continue;
         }
+        let raw = PathBuf::from(trimmed);
         let gitfile = if raw.is_absolute() {
             raw
         } else {
