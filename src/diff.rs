@@ -257,7 +257,7 @@ fn parse_target(spec: &str, now: Timestamp, home: Option<&str>) -> Result<Target
         let display_label = if baseline.label.is_empty() {
             label
         } else {
-            baseline.label.clone()
+            crate::printable(&baseline.label)
         };
         return Ok(Target::Baseline {
             baseline: Box::new(baseline),

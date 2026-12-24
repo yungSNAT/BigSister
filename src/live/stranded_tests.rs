@@ -223,12 +223,16 @@ fn push_status_distinguishes_no_remote_broken_refs_unborn_and_synced() {
 }
 
 #[test]
-fn linked_worktrees_skips_unc_device_and_external_gitdir_targets() {
+fn has_unc_or_device_prefix_rejects_mixed_and_nt_prefixes() {
     for bad in [
         r"\\nonexistent.invalid\share\repo\.git",
         "//nonexistent.invalid/share/repo/.git",
+        r"\/nonexistent.invalid\share\repo\.git",
+        r"/\nonexistent.invalid/share/repo/.git",
         r"\\?\C:\nonexistent\repo\.git",
         r"\\.\pipe\nonexistent\.git",
+        r"\??\C:\nonexistent\repo\.git",
+        "/??/C:/nonexistent/repo/.git",
     ] {
         assert!(has_unc_or_device_prefix(bad, Path::new(bad)), "{bad}");
     }
@@ -236,7 +240,10 @@ fn linked_worktrees_skips_unc_device_and_external_gitdir_targets() {
         "../../../../rel-wt/.git",
         Path::new("../../../../rel-wt/.git")
     ));
+}
 
+#[test]
+fn linked_worktrees_skips_unc_device_and_external_gitdir_targets() {
     let dir = std::env::temp_dir().join(format!("bigsister-str-ext-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     let root = dir.join("root");
@@ -255,6 +262,16 @@ fn linked_worktrees_skips_unc_device_and_external_gitdir_targets() {
         ),
         ("verbatim", r"\\?\C:\nonexistent\repo\.git".to_owned()),
         ("device", r"\\.\pipe\nonexistent\.git".to_owned()),
+        (
+            "mixed_bs",
+            r"\/nonexistent.invalid\share\repo\.git".to_owned(),
+        ),
+        (
+            "mixed_fs",
+            r"/\nonexistent.invalid/share/repo/.git".to_owned(),
+        ),
+        ("nt_bs", r"\??\C:\nonexistent\repo\.git".to_owned()),
+        ("nt_fs", "/??/C:/nonexistent/repo/.git".to_owned()),
         ("empty", String::new()),
     ] {
         fs::create_dir_all(wt.join(name)).unwrap();

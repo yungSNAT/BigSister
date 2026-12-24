@@ -232,9 +232,12 @@ fn req_agent_counts(
         .ok_or_else(|| format!("missing object 'files_by_agent' in baseline {label}"))?;
     let mut out = BTreeMap::new();
     for (k, v) in map {
-        let count = v
-            .as_u64()
-            .ok_or_else(|| format!("invalid integer for files_by_agent['{k}'] in {label}"))?;
+        let count = v.as_u64().ok_or_else(|| {
+            format!(
+                "invalid integer for files_by_agent['{}'] in {label}",
+                crate::printable(k)
+            )
+        })?;
         out.insert(k.clone(), count);
     }
     Ok(out)
@@ -261,11 +264,15 @@ fn validate_files_by_agent(
     let mut sum = 0u64;
     for (name, &count) in files_by_agent {
         if agent_from_name(name).is_none() {
-            return Err(format!("unknown agent '{name}' in files_by_agent"));
+            return Err(format!(
+                "unknown agent '{}' in files_by_agent",
+                crate::printable(name)
+            ));
         }
         if !agent_matches_scope(scope, name) {
             return Err(format!(
-                "baseline files_by_agent contains '{name}' outside agent scope '{scope}'"
+                "baseline files_by_agent contains '{}' outside agent scope '{scope}'",
+                crate::printable(name)
             ));
         }
         sum = sum
@@ -302,7 +309,10 @@ fn validate_snapshot(s: &Snapshot) -> Result<(), String> {
 fn check_keys(obj: &Map<String, Value>, allowed: &[&str], label: &str) -> Result<(), String> {
     for k in obj.keys() {
         if !allowed.contains(&k.as_str()) {
-            return Err(format!("unknown field '{k}' in baseline {label}"));
+            return Err(format!(
+                "unknown field '{}' in baseline {label}",
+                crate::printable(k)
+            ));
         }
     }
     Ok(())

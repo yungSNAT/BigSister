@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeSet, HashSet};
 use std::fs;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix};
 use std::process::{Command, Stdio};
 use std::time::SystemTime;
 
@@ -164,7 +164,10 @@ fn is_git_tree(dir: &Path) -> bool {
 
 fn has_unc_or_device_prefix(raw: &str, path: &Path) -> bool {
     let s = raw.trim();
-    if s.starts_with("\\\\") || s.starts_with("//") {
+    if matches!(s.as_bytes(), [b'\\' | b'/', b'\\' | b'/', ..])
+        || s.starts_with("\\??\\")
+        || s.starts_with("/??/")
+    {
         return true;
     }
     matches!(
@@ -172,9 +175,7 @@ fn has_unc_or_device_prefix(raw: &str, path: &Path) -> bool {
         Some(Component::Prefix(p))
             if matches!(
                 p.kind(),
-                std::path::Prefix::UNC(..)
-                    | std::path::Prefix::VerbatimUNC(..)
-                    | std::path::Prefix::DeviceNS(..)
+                Prefix::UNC(..) | Prefix::VerbatimUNC(..) | Prefix::DeviceNS(..)
             )
     )
 }
