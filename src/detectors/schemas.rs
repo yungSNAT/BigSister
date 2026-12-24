@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{Value, json};
 
 use super::startup::loaded_tools;
-use super::tools::printed;
+use super::tools::{printed, printed_str};
 use super::{EST_NOTE, chars, est_tokens, input_str, name_of, tool_uses};
 use crate::prices::{self, Priced};
 use crate::report::{Opts, Section, Table, median};
@@ -90,6 +90,16 @@ pub fn group_of(tool: &str) -> String {
     {
         Some(server) => format!("mcp__{server}__*"),
         None => tool.to_owned(),
+    }
+}
+
+fn printed_group(group: &str) -> String {
+    match group
+        .strip_prefix("mcp__")
+        .and_then(|rest| rest.strip_suffix("__*"))
+    {
+        Some(server) => format!("mcp__{}__*", printed_str(server)),
+        None => printed(group),
     }
 }
 
@@ -203,7 +213,14 @@ impl Detector for Schemas {
                 g.1 += calls;
             }
         }
+        let mut by_printed: BTreeMap<String, (u64, u64, Vec<&String>)> = BTreeMap::new();
         for (name, (chars, calls, tools)) in per_group {
+            let g = by_printed.entry(printed_group(&name)).or_default();
+            g.0 += chars;
+            g.1 += calls;
+            g.2.extend(tools);
+        }
+        for (name, (chars, calls, tools)) in by_printed {
             let g = self.groups.entry((s.scope(), name)).or_default();
             g.tools.extend(tools.into_iter().cloned());
             g.sessions_loaded += 1;

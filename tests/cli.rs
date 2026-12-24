@@ -3530,10 +3530,13 @@ fn csv_quotes_every_field_and_starts_no_text_like_a_formula() {
         .filter(|r| &r[1] == "cell" && &r[4] == "tool")
         .map(|r| serde_json::from_str(&r[5]).expect("a JSON value"))
         .collect();
+    // `schemas` now sanitises tool names outside `[A-Za-z0-9_-.:]` to `(other)`.
+    assert!(tools.contains(&json!("(other)")), "{tools:?}");
+    assert!(tools.contains(&json!("-2")), "{tools:?}");
+    assert!(tools.contains(&json!("Bash")), "{tools:?}");
     for name in [
         "=SUM(1,2)",
         "+1",
-        "-2",
         "@x",
         "say \"hi\", there",
         "line\nbreak",
@@ -3542,8 +3545,8 @@ fn csv_quotes_every_field_and_starts_no_text_like_a_formula() {
         "naïve 名前",
     ] {
         assert!(
-            tools.contains(&json!(name)),
-            "{name:?} missing from {tools:?}"
+            !tools.contains(&json!(name)),
+            "{name:?} leaked into {tools:?}"
         );
     }
     // A spreadsheet reads a field starting with one of these as a formula; only a
@@ -5791,4 +5794,136 @@ fn contested_fail_on_exits_3_on_overlap_and_0_when_clean() {
         "contested=0",
     ]);
     assert_eq!(code, 0, "stderr: {stderr}");
+}
+
+fn write_hostile_name_fixture(dir: &Path) {
+    let proj = dir.join("proj");
+    std::fs::create_dir_all(&proj).expect("folder");
+    let hostile = "SENTINEL name\n\u{1b}[31m";
+    let lines = [
+        json!({
+            "type": "api-request-shape",
+            "timestamp": "2026-11-08T01:00:00Z",
+            "shape": {
+                "tools": [
+                    {"name": hostile, "description": "x"},
+                    {"name": format!("mcp__{hostile}__call"), "description": "y"}
+                ]
+            }
+        }),
+        json!({
+            "type": "attachment",
+            "timestamp": "2026-11-08T01:00:01Z",
+            "attachment": {
+                "type": "mcp_instructions_delta",
+                "addedNames": [hostile],
+                "addedBlocks": ["hello"]
+            }
+        }),
+        json!({
+            "type": "assistant",
+            "timestamp": "2026-11-08T01:00:02Z",
+            "message": {
+                "model": "claude-sonnet-4-5-20250929",
+                "usage": {"input_tokens": 10},
+                "content": [
+                    {"type": "tool_use", "id": "t1", "name": hostile, "input": {}}
+                ]
+            }
+        }),
+    ];
+    let body: String = lines.iter().map(|v| format!("{v}\n")).collect();
+    std::fs::write(proj.join("s.jsonl"), body).expect("write session");
+}
+
+#[test]
+fn schemas_and_startup_sanitise_raw_tool_and_mcp_server_names() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("sanitise-names");
+    let _ = std::fs::remove_dir_all(&dir);
+    write_hostile_name_fixture(&dir);
+    let root = dir.to_str().expect("UTF-8 path");
+
+    for cmd in ["schemas", "startup"] {
+        for flag in [
+            &[][..],
+            &["--json"][..],
+            &["--csv"][..],
+            &["--markdown"][..],
+            &["--html"][..],
+            &["--share"][..],
+        ] {
+            let mut args = vec![cmd, "--claude-root", root, "--since", SINCE];
+            args.extend_from_slice(flag);
+            let (code, stdout, stderr) = run(&args);
+            assert_eq!(code, 0, "{cmd} {flag:?}: {stderr}");
+            assert!(
+                !stdout.to_ascii_lowercase().contains("sentinel")
+                    && !stderr.to_ascii_lowercase().contains("sentinel"),
+                "{cmd} {flag:?}: leaked sentinel:\n{stdout}\n{stderr}"
+            );
+            assert!(
+                !stdout.contains('\u{1b}') && !stderr.contains('\u{1b}'),
+                "{cmd} {flag:?}: leaked ESC:\n{stdout:?}\n{stderr:?}"
+            );
+            if flag == ["--json"] {
+                let doc: Value = serde_json::from_str(&stdout).expect("valid JSON");
+                if cmd == "schemas" {
+                    let r = rows(&doc, "schemas", 0);
+                    assert!(r.iter().any(|row| row["tool"] == "(other)"), "{r:?}");
+                    assert!(
+                        r.iter().any(|row| row["tool"] == "mcp__(other)__*"),
+                        "{r:?}"
+                    );
+                } else {
+                    let r = rows(&doc, "startup", 0);
+                    assert!(
+                        r.iter()
+                            .any(|row| row["piece"] == "mcp instructions: (other)"),
+                        "{r:?}"
+                    );
+                }
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn baseline_save_with_out_of_range_since_records_zero_files() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("baseline-future-since");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("folder");
+    let out = dir.join("future.json");
+    let (code, _stdout, stderr) = run(&[
+        "baseline",
+        "save",
+        out.to_str().expect("UTF-8 path"),
+        "--claude-root",
+        CLAUDE,
+        "--since",
+        "9999-12-31",
+    ]);
+    assert_eq!(code, 0, "stderr: {stderr}");
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&out).expect("read baseline"))
+        .expect("valid JSON");
+    assert_eq!(saved["files_with_records"], json!(0), "{saved}");
+
+    let (code, stdout, stderr) = run(&[
+        "all",
+        "--claude-root",
+        CLAUDE,
+        "--since",
+        "9999-12-31",
+        "--json",
+    ]);
+    assert_eq!(code, 0, "stderr: {stderr}");
+    let doc: Value = serde_json::from_str(&stdout).expect("valid JSON");
+    let total_files: u64 = doc["roots"]
+        .as_array()
+        .expect("roots array")
+        .iter()
+        .filter_map(|r| r["files_with_records"].as_u64())
+        .sum();
+    assert_eq!(saved["files_with_records"], json!(total_files));
+    let _ = std::fs::remove_dir_all(&dir);
 }

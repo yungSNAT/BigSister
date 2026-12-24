@@ -493,3 +493,83 @@ fn pipeline_propagates_worker_panic_without_hanging() {
         PreparedFile::Empty(0)
     });
 }
+
+struct PanicOnBegin;
+
+impl Detector for PanicOnBegin {
+    fn agents(&self) -> &'static [Agent] {
+        &[Agent::Claude]
+    }
+    fn wants(&self, _s: &Session, _line: &str) -> bool {
+        false
+    }
+    fn begin(&mut self, _s: &Session) {
+        panic!("apply boom");
+    }
+    fn record(&mut self, _s: &Session, _r: &Record<'_>) {}
+    fn section(&self, _opts: &Opts) -> Section {
+        Section::default()
+    }
+}
+
+fn empty_ready_file() -> PreparedFile {
+    PreparedFile::Ready(ReadyFile {
+        session: Session {
+            agent: Agent::Claude,
+            subagent: false,
+        },
+        bad_lines: 0,
+        raw_buf: String::new(),
+        slim: Vec::new(),
+        events: Vec::new(),
+        read_err: None,
+        has_api_request: false,
+    })
+}
+
+#[test]
+fn pipeline_propagates_main_thread_apply_panic_without_hanging() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let (tx, rx) = mpsc::channel();
+    let handle = std::thread::spawn(move || {
+        let dir = test_dir("pipe-apply-panic");
+        let _ = fs::remove_dir_all(&dir);
+        let files: Vec<PathBuf> = (0..4).map(|i| dir.join(format!("a{i}.jsonl"))).collect();
+        let prices = Prices::bundled();
+        let window = Window {
+            since: Some(Timestamp::MIN),
+            until: None,
+            prices: &prices,
+        };
+        let mut panic_det = PanicOnBegin;
+        let mut dets: Vec<&mut (dyn Detector + 'static)> = vec![&mut panic_det];
+        let mut st = RootStats::new(Agent::Claude, dir);
+        let mut earlier = Earlier::default();
+        let mut ctx = ApplyCtx {
+            window: &window,
+            dets: &mut dets,
+            active: &[0],
+            st: &mut st,
+            earlier: &mut earlier,
+            uuids: std::collections::HashSet::new(),
+            replies: std::collections::HashSet::new(),
+        };
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            run_pipeline_with(&files, &mut ctx, 2, |_, _| empty_ready_file());
+        }));
+        let _ = tx.send(res);
+    });
+    let res = rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("pipeline deadlocked after apply panic");
+    handle.join().expect("thread join");
+    let err = res.expect_err("expected apply panic to propagate");
+    let msg = err
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| err.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("");
+    assert!(msg.contains("apply boom"), "{msg:?}");
+}

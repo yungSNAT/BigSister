@@ -221,3 +221,47 @@ fn push_status_distinguishes_no_remote_broken_refs_unborn_and_synced() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn linked_worktrees_skips_unc_device_and_external_gitdir_targets() {
+    for bad in [
+        r"\\nonexistent.invalid\share\repo\.git",
+        "//nonexistent.invalid/share/repo/.git",
+        r"\\?\C:\nonexistent\repo\.git",
+        r"\\.\pipe\nonexistent\.git",
+    ] {
+        assert!(has_unc_or_device_prefix(bad, Path::new(bad)), "{bad}");
+    }
+    assert!(!has_unc_or_device_prefix(
+        "../../../../rel-wt/.git",
+        Path::new("../../../../rel-wt/.git")
+    ));
+
+    let dir = std::env::temp_dir().join(format!("bigsister-str-ext-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let root = dir.join("root");
+    let repo1 = root.join("repo1");
+    let repo2 = dir.join("outside").join("repo2");
+    init_committed(&repo1, "main");
+    init_committed(&repo2, "secret");
+
+    let wt = repo1.join(".git/worktrees");
+    for (name, target) in [
+        ("ext", repo2.join(".git").display().to_string()),
+        ("unc", r"\\nonexistent.invalid\share\repo\.git".to_owned()),
+        (
+            "unc_slash",
+            "//nonexistent.invalid/share/repo/.git".to_owned(),
+        ),
+        ("verbatim", r"\\?\C:\nonexistent\repo\.git".to_owned()),
+        ("device", r"\\.\pipe\nonexistent\.git".to_owned()),
+        ("empty", String::new()),
+    ] {
+        fs::create_dir_all(wt.join(name)).unwrap();
+        fs::write(wt.join(name).join("gitdir"), format!("{target}\n")).unwrap();
+    }
+
+    let discovered = discover(&[root]);
+    assert_eq!(discovered, vec![repo1]);
+    let _ = fs::remove_dir_all(&dir);
+}

@@ -286,6 +286,9 @@ pub(super) fn run_pipeline_with<F>(
     }
     let mut worker_panic = None;
     rayon::in_place_scope(|s| {
+        // Move `work_tx` into the scope closure so unwinding drops it before
+        // `in_place_scope` waits for workers blocked on `rx.recv()`.
+        let work_tx = work_tx;
         for _ in 0..workers {
             let (tx, rx, prep) = (done_tx.clone(), &work_rx, &prepare);
             s.spawn(move |_| worker_loop(files, prep, rx, &tx));

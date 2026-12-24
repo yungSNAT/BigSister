@@ -334,3 +334,47 @@ fn agent_from_name_maps_all_known_agents() {
     }
     assert!(agent_from_name("unknown").is_none());
 }
+
+#[test]
+fn baseline_validates_saved_at_basis_and_sanitises_labels() {
+    let dir = temp_dir("sanitise");
+    let fp = Some("a".repeat(64));
+    let mut b = sample_baseline(1, 0, 1, "all", "bundled", None, fp);
+    b.label = "bad\u{1b}[2Jlabel\nline".into();
+
+    let bad_basis_path = dir.join("bad-basis.json");
+    let mut raw_basis = b.to_json().unwrap();
+    raw_basis["basis"] = json!("free text\u{1b}[31m");
+    std::fs::write(&bad_basis_path, raw_basis.to_string()).unwrap();
+    let err = load_baseline(&bad_basis_path, "bad-basis").expect_err("free-text basis");
+    assert!(err.contains("unknown baseline basis"), "{err}");
+    assert!(!err.contains('\u{1b}'), "{err}");
+
+    let bad_ts_path = dir.join("bad-ts.json");
+    let mut raw_ts = b.to_json().unwrap();
+    raw_ts["saved_at"] = json!("yesterday");
+    std::fs::write(&bad_ts_path, raw_ts.to_string()).unwrap();
+    let err = load_baseline(&bad_ts_path, "bad-ts").expect_err("invalid saved_at");
+    assert!(err.contains("RFC 3339"), "{err}");
+
+    let esc_label_path = dir.join("esc-label.json");
+    write_baseline(&esc_label_path, &b).unwrap();
+    let esc_path = esc_label_path.to_str().unwrap();
+    for (args, expected) in [
+        (
+            vec!["bigsister", "diff", esc_path, esc_path],
+            "bad?[2Jlabel?line",
+        ),
+        (
+            vec!["bigsister", "diff", esc_path, esc_path, "--markdown"],
+            r"bad\?\[2Jlabel\?line",
+        ),
+    ] {
+        let (rendered, code, _) = crate::run(&Cli::parse_from(args)).unwrap();
+        assert_eq!(code, 0);
+        assert!(!rendered.contains('\u{1b}'), "{rendered}");
+        assert!(!rendered.contains("label\nline"), "{rendered}");
+        assert!(rendered.contains(expected), "{rendered}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

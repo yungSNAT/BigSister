@@ -1,7 +1,6 @@
 //! Reading transcripts ahead in parallel batches, and the in-memory and OpenCode scans.
 
 use std::cell::RefCell;
-use std::fs::File;
 use std::io::{BufRead, Read};
 use std::path::Path;
 
@@ -690,13 +689,9 @@ fn try_read_plain_file(
     {
         return Err(bufs);
     }
-    let mut file = match File::open(path) {
+    let mut file = match super::files::open_file_nonblock(path) {
         Ok(f) => f,
-        Err(e) => {
-            return Ok(PreparedFile::OpenErr(OpenError::Unreadable(format!(
-                "a file cannot be opened: {e}"
-            ))));
-        }
+        Err(err) => return Ok(PreparedFile::OpenErr(open_err(err))),
     };
     let max_file = opts.max_raw_bytes.min(crate::scan::MAX_LINE as usize - 1);
     let meta = match file.metadata() {

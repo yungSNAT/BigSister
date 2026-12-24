@@ -114,7 +114,7 @@ fn make_stranded_fixture(tag: &str) -> (PathBuf, PathBuf, PathBuf) {
     let (dirty, unpushed, attended) = seed_remote_clones(&remote, &work_root);
     git(&dirty, &["checkout", "-b", "dirty-no-upstream"]);
     fs::write(dirty.join("dirty.txt"), "uncommitted\n").expect("write");
-    let linked = dir.join("linked-beta");
+    let linked = work_root.join("linked-beta");
     git(
         &unpushed,
         &[

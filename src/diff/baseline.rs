@@ -37,6 +37,8 @@ const VALID_AGENTS: &[&str] = &[
     "otlp",
 ];
 
+const VALID_BASES: &[&str] = &["bundled", "usd_per_mtok", "prices_file", "prices_update"];
+
 /// Content-free persisted aggregate snapshot so comparisons survive transcript pruning.
 #[derive(Debug, Clone)]
 pub(super) struct SavedBaseline {
@@ -60,8 +62,20 @@ impl SavedBaseline {
                 self.schema_version
             ));
         }
+        if crate::time::parse_ts(&self.saved_at).is_none() {
+            return Err("baseline saved_at must be an RFC 3339 timestamp".to_owned());
+        }
         if !VALID_AGENTS.contains(&self.agent.as_str()) {
-            return Err(format!("unknown baseline agent '{}'", self.agent));
+            return Err(format!(
+                "unknown baseline agent '{}'",
+                crate::printable(&self.agent)
+            ));
+        }
+        if !VALID_BASES.contains(&self.basis.as_str()) {
+            return Err(format!(
+                "unknown baseline basis '{}'",
+                crate::printable(&self.basis)
+            ));
         }
         validate_files_by_agent(&self.agent, &self.files_by_agent, self.files_with_records)?;
         if let Some(rate) = self.usd_per_mtok {
@@ -172,7 +186,7 @@ impl SavedBaseline {
                 let agent = agent_from_name(name)?;
                 Some(RootStats {
                     agent,
-                    root: PathBuf::from(&self.label),
+                    root: PathBuf::from(crate::printable(&self.label)),
                     files,
                     unreadable: 0,
                     bad_lines: 0,
