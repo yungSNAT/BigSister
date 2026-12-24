@@ -270,7 +270,7 @@ fn add_attachment(pieces: &mut BTreeMap<String, u64>, a: &Value, programs: &Prog
         }
         "mcp_instructions_delta" => {
             for (n, b) in items(field("addedNames")).zip(items(field("addedBlocks"))) {
-                let name = n.as_str().unwrap_or("?");
+                let name = super::tools::printed(n.as_str().unwrap_or("?"));
                 add(format!("mcp instructions: {name}"), json_chars(b));
             }
         }

@@ -55,9 +55,9 @@ pub(super) fn build_section(
         name: "diff",
         title: "before vs after comparison of tokens, cache hit %, cost, turns, compactions and waste",
         summary: vec![
-            ("before".to_owned(), json!(before_label)),
-            ("after".to_owned(), json!(after_label)),
-            ("usd_basis".to_owned(), json!(basis)),
+            ("before".to_owned(), json!(crate::printable(before_label))),
+            ("after".to_owned(), json!(crate::printable(after_label))),
+            ("usd_basis".to_owned(), json!(crate::printable(basis))),
             (
                 "before_unpriced_replies".to_owned(),
                 json!(a.unpriced_replies),

@@ -370,7 +370,7 @@ const WARNING_CHARS: usize = 300;
 /// overrides and isolates, zero-width and invisible characters, line and paragraph
 /// separators, the deprecated format characters, the byte order mark), as `?`, and at most
 /// [`WARNING_CHARS`] characters, then `...`.
-fn printable(warning: &str) -> String {
+pub(crate) fn printable(warning: &str) -> String {
     let hidden = |c: char| {
         c.is_control()
             || matches!(c, '\u{061C}' | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{FEFF}')

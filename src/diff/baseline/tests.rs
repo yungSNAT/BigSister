@@ -334,3 +334,82 @@ fn agent_from_name_maps_all_known_agents() {
     }
     assert!(agent_from_name("unknown").is_none());
 }
+
+#[test]
+fn baseline_validates_saved_at_basis_and_sanitises_labels() {
+    let dir = temp_dir("sanitise");
+    let fp = Some("a".repeat(64));
+    let mut b = sample_baseline(1, 0, 1, "all", "bundled", None, fp);
+    b.label = "bad\u{1b}[2Jlabel\nline".into();
+
+    let bad_basis_path = dir.join("bad-basis.json");
+    let mut raw_basis = b.to_json().unwrap();
+    raw_basis["basis"] = json!("free text\u{1b}[31m");
+    std::fs::write(&bad_basis_path, raw_basis.to_string()).unwrap();
+    let err = load_baseline(&bad_basis_path, "bad-basis").expect_err("free-text basis");
+    assert!(err.contains("unknown baseline basis"), "{err}");
+    assert!(!err.contains('\u{1b}'), "{err}");
+
+    let bad_ts_path = dir.join("bad-ts.json");
+    let mut raw_ts = b.to_json().unwrap();
+    raw_ts["saved_at"] = json!("yesterday");
+    std::fs::write(&bad_ts_path, raw_ts.to_string()).unwrap();
+    let err = load_baseline(&bad_ts_path, "bad-ts").expect_err("invalid saved_at");
+    assert!(err.contains("RFC 3339"), "{err}");
+
+    let esc_label_path = dir.join("esc-label.json");
+    write_baseline(&esc_label_path, &b).unwrap();
+    let esc_path = esc_label_path.to_str().unwrap();
+    for (args, expected) in [
+        (
+            vec!["bigsister", "diff", esc_path, esc_path],
+            "bad?[2Jlabel?line",
+        ),
+        (
+            vec!["bigsister", "diff", esc_path, esc_path, "--markdown"],
+            r"bad\?\[2Jlabel\?line",
+        ),
+    ] {
+        let (rendered, code, _) = crate::run(&Cli::parse_from(args)).unwrap();
+        assert_eq!(code, 0);
+        assert!(!rendered.contains('\u{1b}'), "{rendered}");
+        assert!(!rendered.contains("label\nline"), "{rendered}");
+        assert!(rendered.contains(expected), "{rendered}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn baseline_sanitises_empty_label_and_json_keys() {
+    let dir = temp_dir("sanitise-keys");
+    let b = sample_baseline(1, 0, 1, "all", "bundled", None, Some("a".repeat(64)));
+
+    let mut empty_esc = sample_baseline(0, 0, 0, "all", "bundled", None, Some("a".repeat(64)));
+    empty_esc.label = "bad\u{1b}[2Jempty\nline".into();
+    let empty_esc_path = dir.join("esc-empty.json");
+    write_baseline(&empty_esc_path, &empty_esc).unwrap();
+    let ep = empty_esc_path.to_str().unwrap();
+    let (rendered, code, _) = crate::run(&Cli::parse_from(["bigsister", "diff", ep, ep])).unwrap();
+    assert_eq!(code, 0);
+    assert!(!rendered.contains('\u{1b}'), "{rendered}");
+    assert!(!rendered.contains("empty\nline"), "{rendered}");
+    assert!(rendered.contains("bad?[2Jempty?line"), "{rendered}");
+
+    let bad_key = "k\u{1b}[31m\nx";
+    let mut raw_bad_count = b.to_json().unwrap();
+    raw_bad_count["files_by_agent"] = json!({ bad_key: "nope" });
+    let err = SavedBaseline::from_json(&raw_bad_count, "bad-count").unwrap_err();
+    assert!(!err.contains('\u{1b}') && !err.contains('\n'), "{err}");
+
+    let mut raw_bad_agent = b.to_json().unwrap();
+    raw_bad_agent["files_by_agent"] = json!({ bad_key: 1 });
+    let err = SavedBaseline::from_json(&raw_bad_agent, "bad-agent").unwrap_err();
+    assert!(!err.contains('\u{1b}') && !err.contains('\n'), "{err}");
+
+    let mut raw_bad_field = b.to_json().unwrap();
+    raw_bad_field[bad_key] = json!(1);
+    let err = SavedBaseline::from_json(&raw_bad_field, "bad-field").unwrap_err();
+    assert!(!err.contains('\u{1b}') && !err.contains('\n'), "{err}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

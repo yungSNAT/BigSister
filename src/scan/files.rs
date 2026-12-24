@@ -76,7 +76,7 @@ pub(super) fn cline_logs(root: &Path, cutoff: SystemTime, st: &mut RootStats) ->
                     st.readable(fs::symlink_metadata(&path), "a file cannot be opened")
             {
                 if is_regular_file(&meta) {
-                    keep_recent(path, meta.modified(), cutoff, &mut out, st);
+                    keep_recent(path, Ok(meta), cutoff, &mut out, st);
                 } else {
                     st.count_unreadable("a Cline transcript is not a regular file".to_owned());
                 }
@@ -140,8 +140,7 @@ fn walk_files(
             if ft.is_dir() {
                 stack.push(path);
             } else if matches(&path) {
-                let modified = entry.metadata().and_then(|m| m.modified());
-                keep_recent(path, modified, cutoff, &mut out, st);
+                keep_recent(path, entry.metadata(), cutoff, &mut out, st);
             }
         }
     }
@@ -149,17 +148,24 @@ fn walk_files(
     out
 }
 
-/// Adds `path` to `out` when it was `modified` at or after `cutoff`, or counts why its
-/// time cannot be read.
+/// Adds `path` to `out` when it is a regular file (or symlink to be checked on open)
+/// modified at or after `cutoff`, or counts why it cannot be read.
 fn keep_recent(
     path: PathBuf,
-    modified: io::Result<SystemTime>,
+    meta: io::Result<fs::Metadata>,
     cutoff: SystemTime,
     out: &mut Vec<PathBuf>,
     st: &mut RootStats,
 ) {
-    match modified {
-        Ok(m) if m >= cutoff => out.push(path),
+    if let Ok(m) = &meta {
+        let ft = m.file_type();
+        if !ft.is_file() && !ft.is_symlink() {
+            st.count_unreadable("a file is not a regular file".to_owned());
+            return;
+        }
+    }
+    match meta.and_then(|m| m.modified()) {
+        Ok(t) if t >= cutoff => out.push(path),
         Ok(_) => {}
         Err(e) => st.count_unreadable(format!("a file's time cannot be read: {e}")),
     }
@@ -190,8 +196,8 @@ pub(super) fn antigravity_logs(
             logs.join("transcript.jsonl")
         };
         if path.is_file() {
-            let modified = fs::metadata(&path).and_then(|m| m.modified());
-            keep_recent(path, modified, cutoff, &mut out, st);
+            let meta = fs::metadata(&path);
+            keep_recent(path, meta, cutoff, &mut out, st);
         }
     }
     out.sort();
@@ -201,9 +207,8 @@ pub(super) fn antigravity_logs(
 /// The top-level `timestamp` of a transcript's first record that has one, or `None`
 /// when no record has one or the file cannot be read.
 pub(super) fn first_time(path: &Path) -> Option<Timestamp> {
-    if path.extension().is_none_or(|x| x != "zst")
-        && let Ok(mut file) = File::open(path)
-    {
+    if path.extension().is_none_or(|x| x != "zst") {
+        let mut file = open_file_nonblock(path).ok()?;
         let mut buf = [0u8; 4096];
         if let Ok(n) = file.read(&mut buf) {
             let chunk = &buf[..n];
@@ -281,11 +286,28 @@ pub(crate) fn read_error(e: &io::Error) -> String {
     }
 }
 
+/// Opens `path` read-only with `O_NONBLOCK` on Unix and refuses special files
+/// (FIFOs, sockets and device nodes) before reading. Directories remain readable
+/// so callers report `EISDIR` on read.
+pub(super) fn open_file_nonblock(path: &Path) -> Result<File, Open> {
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NONBLOCK);
+    }
+    let file = opts.open(path).map_err(io_open)?;
+    let ft = file.metadata().map_err(io_open)?.file_type();
+    if !ft.is_file() && !ft.is_dir() {
+        return Err(Open::Io("a file is not a regular file".to_owned()));
+    }
+    Ok(file)
+}
+
 /// Opens a transcript, decoding a `*.jsonl.zst` one as it is read.
 pub(super) fn open(path: &Path) -> Result<Box<dyn BufRead>, Open> {
-    let file = BufReader::new(
-        File::open(path).map_err(|e| Open::Io(format!("a file cannot be opened: {e}")))?,
-    );
+    let file = BufReader::new(open_file_nonblock(path)?);
     if path.extension().is_none_or(|x| x != "zst") {
         return Ok(Box::new(file));
     }
@@ -978,5 +1000,20 @@ impl Lines {
             }
             return Ok(Some(String::from_utf8_lossy(&self.buf)));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn first_time_does_not_read_plain_json_from_a_zst_path() {
+        let fake_zst =
+            std::env::temp_dir().join(format!("bs-first-time-{}.jsonl.zst", std::process::id()));
+        fs::write(&fake_zst, "{\"timestamp\":\"2026-01-01T00:00:00Z\"}\n").unwrap();
+        let found = first_time(&fake_zst);
+        let _ = fs::remove_file(&fake_zst);
+        assert!(found.is_none());
     }
 }

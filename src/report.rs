@@ -573,4 +573,44 @@ mod tests {
         );
         assert_eq!(display_path("/tmp/x", None), "/tmp/x");
     }
+
+    #[test]
+    fn csv_quotes_formula_like_and_special_values_safely() {
+        let mut table = Table::new("t", vec!["value"]);
+        let cases = [
+            "=SUM(1,2)",
+            "+1",
+            "-2",
+            "@x",
+            "say \"hi\", there",
+            "line\nbreak",
+            "\tlead",
+            "\rcr",
+            "naïve 名前",
+        ];
+        for c in cases {
+            table.rows.push(vec![json!(c)]);
+        }
+        let section = Section {
+            name: "s",
+            tables: vec![table],
+            ..Section::default()
+        };
+        let out = csv(&[section]);
+        let mut rdr = ::csv::Reader::from_reader(out.as_bytes());
+        let rows: Vec<_> = rdr.records().map(|r| r.expect("csv row")).collect();
+        let got: Vec<Value> = rows
+            .iter()
+            .filter(|r| &r[1] == "cell")
+            .map(|r| serde_json::from_str(&r[5]).expect("json value"))
+            .collect();
+        assert_eq!(got, cases.iter().map(|c| json!(c)).collect::<Vec<_>>());
+        for r in &rows {
+            for field in r.iter() {
+                let risky = field.starts_with(['=', '+', '@', '\t', '\r'])
+                    || (field.starts_with('-') && field.parse::<f64>().is_err());
+                assert!(!risky, "field {field:?} in {r:?}");
+            }
+        }
+    }
 }

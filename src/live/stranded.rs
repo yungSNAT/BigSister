@@ -111,17 +111,28 @@ fn live_cwds(sessions: &[Session]) -> Vec<String> {
 
 fn discover(roots: &[PathBuf]) -> Vec<PathBuf> {
     let mut found = BTreeSet::new();
+    let mut canon_roots = Vec::new();
     for root in roots {
         if root.is_dir() {
+            if let Ok(canon) = fs::canonicalize(root) {
+                canon_roots.push(canon);
+            }
             walk(root, 0, &mut found);
         }
     }
-    let linked: Vec<PathBuf> = found.iter().flat_map(|p| linked_worktrees(p)).collect();
+    let linked: Vec<PathBuf> = found
+        .iter()
+        .flat_map(|p| linked_worktrees(p, &canon_roots))
+        .collect();
     found.extend(linked);
     let mut seen = HashSet::new();
     found
         .into_iter()
-        .filter(|p| seen.insert(path_key(&p.to_string_lossy())))
+        .filter(|p| {
+            let canon = fs::canonicalize(p);
+            let key = canon.as_deref().unwrap_or(p);
+            seen.insert(path_key(&key.to_string_lossy()))
+        })
         .collect()
 }
 
@@ -155,7 +166,14 @@ fn is_git_tree(dir: &Path) -> bool {
     fs::symlink_metadata(dir.join(".git")).is_ok()
 }
 
-fn linked_worktrees(tree: &Path) -> Vec<PathBuf> {
+fn has_unc_or_device_prefix(raw: &str) -> bool {
+    let s = raw.trim();
+    matches!(s.as_bytes(), [b'\\' | b'/', b'\\' | b'/', ..])
+        || s.starts_with("\\??\\")
+        || s.starts_with("/??/")
+}
+
+fn linked_worktrees(tree: &Path, canon_roots: &[PathBuf]) -> Vec<PathBuf> {
     let worktrees_dir = tree.join(".git").join("worktrees");
     let Ok(entries) = fs::read_dir(worktrees_dir) else {
         return Vec::new();
@@ -165,7 +183,14 @@ fn linked_worktrees(tree: &Path) -> Vec<PathBuf> {
         let Ok(text) = fs::read_to_string(entry.path().join("gitdir")) else {
             continue;
         };
-        let raw = PathBuf::from(text.trim());
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if has_unc_or_device_prefix(trimmed) {
+            continue;
+        }
+        let raw = PathBuf::from(trimmed);
         let gitfile = if raw.is_absolute() {
             raw
         } else {
@@ -173,6 +198,8 @@ fn linked_worktrees(tree: &Path) -> Vec<PathBuf> {
         };
         if let Some(parent) = gitfile.parent()
             && parent.is_dir()
+            && let Ok(canon_parent) = fs::canonicalize(parent)
+            && canon_roots.iter().any(|r| canon_parent.starts_with(r))
         {
             out.push(parent.to_path_buf());
         }

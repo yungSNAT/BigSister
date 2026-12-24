@@ -917,6 +917,44 @@ fn only_jsonl_and_compressed_jsonl_files_are_listed() {
     assert_eq!(st.unreadable, 0);
 }
 
+#[cfg(unix)]
+#[test]
+fn fifo_and_dev_zero_symlink_are_counted_unreadable_without_hanging() {
+    use std::process::Command;
+    use std::sync::mpsc;
+
+    // nosemgrep: rust.lang.security.temp-dir.temp-dir -- test fixture folder for FIFO and device symlink
+    let dir = std::env::temp_dir().join(format!("bigsister-special-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("temp folder");
+    let mk = Command::new("mkfifo")
+        .arg(dir.join("s.jsonl"))
+        .status()
+        .expect("run mkfifo");
+    assert!(mk.success(), "mkfifo failed");
+    std::os::unix::fs::symlink("/dev/zero", dir.join("t.jsonl")).expect("symlink /dev/zero");
+
+    let (tx, rx) = mpsc::channel();
+    let root = dir.clone();
+    let handle = std::thread::spawn(move || {
+        let prices = Prices::bundled();
+        let mut dets: Vec<Box<dyn Detector>> = vec![Box::new(Count::default())];
+        let stats = scan(
+            &[(Agent::Claude, root)],
+            Some(Timestamp::UNIX_EPOCH),
+            &prices,
+            &mut dets,
+        );
+        let _ = tx.send(stats);
+    });
+    let stats = rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("scan hung on FIFO or /dev/zero symlink");
+    handle.join().expect("scan thread panicked");
+    let _ = fs::remove_dir_all(&dir);
+    assert_eq!(stats[0].unreadable, 2);
+}
+
 #[test]
 fn a_json_file_after_a_byte_order_mark_reads_as_one_compact_line() {
     let text = b"\xEF\xBB\xBF{\n  \"resourceSpans\": [\n    {}\n  ]\n}\n";

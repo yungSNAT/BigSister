@@ -163,7 +163,7 @@ pub fn save_baseline(cli: &Cli, out: &Path, label: Option<&str>) -> Result<Strin
         ));
     }
     let now = Timestamp::now();
-    let since = window_start(cli)?.unwrap_or(Timestamp::UNIX_EPOCH);
+    let since = window_start(cli)?.unwrap_or(Timestamp::MAX);
     let home = std::env::home_dir().map(|h| display_path(&h.display().to_string(), None));
     let prices = Rc::new(read_prices(cli, home.as_deref())?);
     let programs = Rc::new(Programs::from_env());
@@ -197,7 +197,7 @@ pub fn save_baseline(cli: &Cli, out: &Path, label: Option<&str>) -> Result<Strin
     write_baseline(out, &baseline)?;
     Ok(format!(
         "saved baseline '{}' ({} turns, {} input tokens, {} files) to {}\n",
-        baseline.label,
+        crate::printable(&baseline.label),
         baseline.snapshot.turns,
         baseline.snapshot.input_total,
         baseline.files_with_records,
@@ -257,7 +257,7 @@ fn parse_target(spec: &str, now: Timestamp, home: Option<&str>) -> Result<Target
         let display_label = if baseline.label.is_empty() {
             label
         } else {
-            baseline.label.clone()
+            crate::printable(&baseline.label)
         };
         return Ok(Target::Baseline {
             baseline: Box::new(baseline),
