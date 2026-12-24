@@ -128,7 +128,11 @@ fn discover(roots: &[PathBuf]) -> Vec<PathBuf> {
     let mut seen = HashSet::new();
     found
         .into_iter()
-        .filter(|p| seen.insert(path_key(&p.to_string_lossy())))
+        .filter(|p| {
+            let canon = fs::canonicalize(p);
+            let key = canon.as_deref().unwrap_or(p);
+            seen.insert(path_key(&key.to_string_lossy()))
+        })
         .collect()
 }
 

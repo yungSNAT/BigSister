@@ -157,19 +157,16 @@ fn keep_recent(
     out: &mut Vec<PathBuf>,
     st: &mut RootStats,
 ) {
-    match meta {
-        Ok(m) => {
-            let ft = m.file_type();
-            if !ft.is_file() && !ft.is_symlink() {
-                st.count_unreadable("a file is not a regular file".to_owned());
-                return;
-            }
-            match m.modified() {
-                Ok(t) if t >= cutoff => out.push(path),
-                Ok(_) => {}
-                Err(e) => st.count_unreadable(format!("a file's time cannot be read: {e}")),
-            }
+    if let Ok(m) = &meta {
+        let ft = m.file_type();
+        if !ft.is_file() && !ft.is_symlink() {
+            st.count_unreadable("a file is not a regular file".to_owned());
+            return;
         }
+    }
+    match meta.and_then(|m| m.modified()) {
+        Ok(t) if t >= cutoff => out.push(path),
+        Ok(_) => {}
         Err(e) => st.count_unreadable(format!("a file's time cannot be read: {e}")),
     }
 }
@@ -1003,5 +1000,20 @@ impl Lines {
             }
             return Ok(Some(String::from_utf8_lossy(&self.buf)));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn first_time_does_not_read_plain_json_from_a_zst_path() {
+        let fake_zst =
+            std::env::temp_dir().join(format!("bs-first-time-{}.jsonl.zst", std::process::id()));
+        fs::write(&fake_zst, "{\"timestamp\":\"2026-01-01T00:00:00Z\"}\n").unwrap();
+        let found = first_time(&fake_zst);
+        let _ = fs::remove_file(&fake_zst);
+        assert!(found.is_none());
     }
 }

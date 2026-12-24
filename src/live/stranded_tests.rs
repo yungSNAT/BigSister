@@ -272,6 +272,7 @@ fn linked_worktrees_skips_unc_device_and_external_gitdir_targets() {
         ),
         ("nt_bs", r"\??\C:\nonexistent\repo\.git".to_owned()),
         ("nt_fs", "/??/C:/nonexistent/repo/.git".to_owned()),
+        ("dup_dot", format!("{}/../repo1/.git", repo1.display())),
         ("empty", String::new()),
     ] {
         fs::create_dir_all(wt.join(name)).unwrap();
