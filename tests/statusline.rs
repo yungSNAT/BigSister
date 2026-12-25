@@ -1,31 +1,13 @@
 //! Integration tests for `bigsister statusline`.
 
-use std::path::PathBuf;
+#[path = "support/test_dir.rs"]
+mod test_dir;
+
 use std::process::Command;
 
 use jiff::Timestamp;
 use serde_json::{Value, json};
-
-struct TempDir(PathBuf);
-
-impl TempDir {
-    fn new(tag: &str) -> Self {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("clock")
-            .as_nanos();
-        let path =
-            std::env::temp_dir().join(format!("bigsister-{tag}-{}-{nanos}", std::process::id()));
-        std::fs::create_dir_all(&path).expect("mkdir");
-        Self(path)
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
+use test_dir::TestDir;
 
 fn run_cli(args: &[&str]) -> std::process::Output {
     Command::new(env!("CARGO_BIN_EXE_bigsister"))
@@ -84,10 +66,17 @@ fn live_reply_line(ts: &str) -> String {
 
 #[test]
 fn statusline_reports_empty_window_and_active_live_block() {
-    let dir = TempDir::new("statusline-live");
-    let proj = dir.0.join("proj");
+    let dir = TestDir::new(std::env::temp_dir().join(format!(
+        "bigsister-statusline-live-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos()
+    )));
+    let proj = dir.join("proj");
     std::fs::create_dir_all(&proj).expect("mkdir");
-    let root = dir.0.to_str().expect("utf-8");
+    let root = dir.to_str().expect("utf-8");
 
     let empty = run_cli(&[
         "statusline",
