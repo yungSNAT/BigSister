@@ -15,7 +15,7 @@ plus `SHA256SUMS`, SPDX SBOMs and signed build provenance. To build instead, use
 ## Start
 
 - [README](https://github.com/yungSNAT/BigSister#readme): what it reports and how to read the agents' transcripts.
-- [Install](https://github.com/yungSNAT/BigSister#install): release executables, the verifying installer and building from source.
+- [Install](https://github.com/yungSNAT/BigSister#install): release executables, the verifying installer, Homebrew (`brew install yungSNAT/tap/bigsister`) and building from source.
 - [Use](https://github.com/yungSNAT/BigSister#use): each subcommand and the measures it reports.
 - [Options](https://github.com/yungSNAT/BigSister#options): every option, including `--on-write`, which prints the report again each time an agent writes to a file it reads.
 - [Antigravity tool errors](https://github.com/yungSNAT/BigSister#how-do-i-check-antigravity-tool-errors) covers desktop and CLI reports.

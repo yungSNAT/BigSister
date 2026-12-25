@@ -47,6 +47,12 @@ $url = 'https://raw.githubusercontent.com/ryanduguid/release-policy/ffbeffd5ff59
 & ([scriptblock]::Create((Invoke-RestMethod $url))) yungSNAT/BigSister v0.12.0 -ModifyPath
 ```
 
+On macOS and Linux, you can also install from the [Homebrew tap](https://github.com/yungSNAT/homebrew-tap) (`bigsister` v0.12.0):
+
+```bash
+brew install yungSNAT/tap/bigsister
+```
+
 Without the GitHub CLI, check the checksum yourself. The commands below download v0.12.0 for Linux x86_64, stop if the checksum differs and install to `~/.local/bin`. Include that directory in your `PATH`. For other targets, replace `x86_64-unknown-linux-musl` with `aarch64-unknown-linux-musl`, `x86_64-apple-darwin` or `aarch64-apple-darwin`. On macOS use `shasum -a 256 --check`.
 
 ```bash
