@@ -14,7 +14,7 @@ on:
   pull_request_target: # zizmor: ignore[dangerous-triggers] Metadata-only audit via pinned release-policy workflow; never runs PR code.
     types: [opened, edited, synchronize, reopened, ready_for_review]
   push:
-    branches: [main]
+    branches: ['**']
   workflow_dispatch:
 
 permissions:
@@ -24,7 +24,7 @@ concurrency:
   # Keyed on the commit for a push: every pushed revision gets its own audit.
   # Pull request runs queue per PR and are not cancelled, so readying a PR
   # never leaves a cancelled check on the head commit.
-  group: attribution-${{ github.event_name }}-${{ github.event.pull_request.number || github.sha }}
+  group: attribution-${{ github.event_name }}-${{ github.event_name == 'pull_request_target' && github.event.pull_request.number || github.run_id }}
   cancel-in-progress: false
 
 jobs:
@@ -36,6 +36,6 @@ jobs:
     if: ${{ github.event_name != 'push' || github.event.deleted != true }}
     permissions:
       contents: read
-      pull-requests: read
-      statuses: write
-    uses: ryanduguid/release-policy/.github/workflows/attribution-policy.yml@9d630c16c8a0ae45b00c30826b96591b371461e2
+      pull-requests: read # Read PR title, body and commits for attribution checks.
+      statuses: write # Post the Attribution policy status check.
+    uses: ryanduguid/release-policy/.github/workflows/attribution-policy.yml@60836bef7e87c9e8d40589171aad76b62125315a # v0.20.0
