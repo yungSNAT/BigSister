@@ -140,7 +140,7 @@ pub(super) fn shape_parts(shape: &Value) -> Shape {
             Some(rest) => {
                 parts[MCP_TOOLS] += n;
                 let server = rest.split("__").next().unwrap_or("");
-                *servers.entry(server.to_owned()).or_default() += n;
+                *servers.entry(printed(server)).or_default() += n;
             }
             None => parts[BUILT_IN_TOOLS] += n,
         }

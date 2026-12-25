@@ -14,7 +14,6 @@ use jiff::Timestamp;
 use serde_json::{Value, json};
 
 use super::startup::{InputUsage, input_usage};
-use super::tools::printed;
 use crate::report::{Opts, Section, Table, median, ratio, rfc3339};
 use crate::scan::{Agent, Detector, Record, Session};
 use parts::{add_request, hash_of, hex32, message_parts, shape_parts};
@@ -63,6 +62,20 @@ const LARGEST_COLUMNS: [&str; 15] = [
 
 /// Characters by part.
 type Parts = [u64; PARTS.len()];
+
+/// Memoised message-only character sums for a request chain.
+#[derive(Clone, Copy)]
+enum MsgParts {
+    Complete(Parts),
+    Incomplete,
+}
+
+fn add_parts(mut a: Parts, b: Parts) -> Parts {
+    for (total, n) in a.iter_mut().zip(b) {
+        *total += n;
+    }
+    a
+}
 
 /// Most consecutive user records read together as one message.
 ///
@@ -175,6 +188,7 @@ impl File {
 
     /// Calls `f` with each message of request `i`, in order: its base request's first
     /// `kept` messages, then its tail.
+    #[cfg(test)]
     fn each_message(&self, i: usize, mut f: impl FnMut(u32)) {
         let mut slices = Vec::new();
         let mut at = Some((i, usize::MAX));
@@ -192,28 +206,119 @@ impl File {
         }
     }
 
-    /// Count characters by part and by position in the same pass through the messages.
-    fn request_parts(&self, i: usize, missing: &mut HashSet<u32>) -> Option<(Parts, [u64; 3])> {
-        let req = &self.requests[i];
-        let mut parts = self.shape_list[req.shape].parts;
-        let mut weights = [parts.iter().sum(), 0, 0];
-        let mut position = 0;
-        let mut found = true;
-        self.each_message(i, |m| match self.messages[m as usize] {
-            Some(p) => {
-                let segment = 1 + usize::from(position >= req.kept);
-                position += 1;
-                for (total, n) in parts.iter_mut().zip(p) {
-                    *total += n;
-                    weights[segment] += n;
+    fn sum_slice(&self, slice: &[u32], missing: &mut HashSet<u32>) -> (Parts, bool) {
+        let mut parts = [0; PARTS.len()];
+        let mut ok = true;
+        for &m in slice {
+            match self.messages[m as usize] {
+                Some(p) => parts = add_parts(parts, p),
+                None => {
+                    ok = false;
+                    missing.insert(m);
                 }
             }
-            None => {
-                found = false;
-                missing.insert(m);
+        }
+        (parts, ok)
+    }
+
+    /// Sums the first `want` messages ending at request `r`, without allocating.
+    fn prefix_parts(
+        &self,
+        mut r: usize,
+        mut want: usize,
+        missing: &mut HashSet<u32>,
+    ) -> (Parts, bool) {
+        let mut parts = [0; PARTS.len()];
+        let mut ok = true;
+        while want > 0 {
+            let req = &self.requests[r];
+            let from_base = req.kept.min(want);
+            let from_tail = want.saturating_sub(req.kept).min(req.tail.len());
+            let (tail, tail_ok) = self.sum_slice(&req.tail[..from_tail], missing);
+            parts = add_parts(parts, tail);
+            ok &= tail_ok;
+            match req.base.filter(|_| from_base > 0) {
+                Some(b) => {
+                    r = b;
+                    want = from_base;
+                }
+                None => break,
             }
+        }
+        (parts, ok)
+    }
+
+    /// Returns memoised message-only parts for request `start`, walking back along
+    /// append-only links until a cached entry, a root or a truncated base.
+    fn cached_message_parts(
+        &self,
+        start: usize,
+        cache: &mut [Option<MsgParts>],
+        missing: &mut HashSet<u32>,
+    ) -> (Parts, bool) {
+        let mut chain = Vec::new();
+        let mut cur = start;
+        let (mut parts, mut ok) = loop {
+            if let Some(entry) = cache[cur] {
+                break match entry {
+                    MsgParts::Complete(p) => (p, true),
+                    MsgParts::Incomplete => ([0; PARTS.len()], false),
+                };
+            }
+            let req = &self.requests[cur];
+            chain.push(cur);
+            match req.base.filter(|_| req.kept > 0) {
+                None => break ([0; PARTS.len()], true),
+                Some(b) if req.kept == self.len(b) => cur = b,
+                Some(b) => break self.prefix_parts(b, req.kept, missing),
+            }
+        };
+        for r in chain.into_iter().rev() {
+            let (tail, tail_ok) = self.sum_slice(&self.requests[r].tail, missing);
+            parts = add_parts(parts, tail);
+            ok &= tail_ok;
+            cache[r] = Some(if ok {
+                MsgParts::Complete(parts)
+            } else {
+                MsgParts::Incomplete
+            });
+        }
+        (parts, ok)
+    }
+
+    /// Count characters by part and by position, reusing memoised append-only bases.
+    fn request_parts(
+        &self,
+        i: usize,
+        cache: &mut [Option<MsgParts>],
+        missing: &mut HashSet<u32>,
+    ) -> Option<(Parts, [u64; 3])> {
+        let req = &self.requests[i];
+        let shape_parts = self.shape_list[req.shape].parts;
+        let shape_weight = shape_parts.iter().sum();
+        let (kept_parts, kept_ok) = match req.base.filter(|_| req.kept > 0) {
+            None => ([0; PARTS.len()], true),
+            Some(b) if req.kept == self.len(b) => self.cached_message_parts(b, cache, missing),
+            Some(b) => self.prefix_parts(b, req.kept, missing),
+        };
+        let (tail_parts, tail_ok) = self.sum_slice(&req.tail, missing);
+        let msg_parts = add_parts(kept_parts, tail_parts);
+        let ok = kept_ok && tail_ok;
+        cache[i] = Some(if ok {
+            MsgParts::Complete(msg_parts)
+        } else {
+            MsgParts::Incomplete
         });
-        found.then_some((parts, weights))
+        ok.then(|| {
+            (
+                add_parts(shape_parts, msg_parts),
+                [
+                    shape_weight,
+                    kept_parts.iter().sum(),
+                    tail_parts.iter().sum(),
+                ],
+            )
+        })
     }
 
     fn len(&self, i: usize) -> usize {
@@ -232,27 +337,28 @@ struct Measured {
     parts: Parts,
     /// The recorded input tokens split across `parts` ([`apportion`]); 0s without tokens.
     est: Parts,
-    servers: BTreeMap<String, u64>,
 }
 
 impl Measured {
     fn total(&self) -> u64 {
         self.parts.iter().sum()
     }
+}
 
-    /// The MCP tools' estimated tokens split across their servers, by printed name.
-    fn server_tokens(&self) -> Vec<(String, u64, u64)> {
-        let mut chars: BTreeMap<String, u64> = BTreeMap::new();
-        for (server, n) in &self.servers {
-            *chars.entry(printed(server)).or_default() += n;
-        }
-        let weights: Vec<u64> = chars.values().copied().collect();
-        let est = apportion(self.est[MCP_TOOLS], &weights);
-        chars
-            .into_iter()
-            .zip(est)
-            .map(|((server, n), e)| (server, n, e))
-            .collect()
+fn add_server_tokens(
+    totals: &mut BTreeMap<String, (Vec<u64>, u64)>,
+    servers: &BTreeMap<String, u64>,
+    mcp_est: u64,
+) {
+    if servers.is_empty() {
+        return;
+    }
+    let weights: Vec<u64> = servers.values().copied().collect();
+    let est = apportion(mcp_est, &weights);
+    for ((server, &n), e) in servers.iter().zip(est) {
+        let entry = totals.entry(server.clone()).or_default();
+        entry.0.push(n);
+        entry.1 += e;
     }
 }
 
@@ -291,6 +397,8 @@ pub struct Context {
     not_found: u64,
     /// Cache reads, cache writes and uncached tokens by request segment.
     segments: [[u64; 3]; 4],
+    /// Per-printed-server MCP tool character counts per request and total estimated tokens.
+    servers: BTreeMap<String, (Vec<u64>, u64)>,
 }
 
 fn context_wants(_s: &Session, line: &str) -> bool {
@@ -395,12 +503,13 @@ impl Detector for Context {
         f.close_reply();
         self.not_rebuilt += f.not_rebuilt;
         let mut missing = HashSet::new();
+        let mut cache = vec![None; f.requests.len()];
         for i in 0..f.requests.len() {
             let req = &f.requests[i];
             if !req.in_window {
                 continue;
             }
-            let Some((parts, weights)) = f.request_parts(i, &mut missing) else {
+            let Some((parts, weights)) = f.request_parts(i, &mut cache, &mut missing) else {
                 self.partly_rebuilt += 1;
                 continue;
             };
@@ -413,6 +522,11 @@ impl Detector for Context {
                 });
             let mut est = [0; PARTS.len()];
             est.copy_from_slice(&apportion(tokens.unwrap_or(0), &parts));
+            add_server_tokens(
+                &mut self.servers,
+                &f.shape_list[req.shape].servers,
+                est[MCP_TOOLS],
+            );
             self.measured.push(Measured {
                 time: req.time,
                 scope: s.scope(),
@@ -421,7 +535,6 @@ impl Detector for Context {
                 messages: f.len(i),
                 parts,
                 est,
-                servers: f.shape_list[req.shape].servers.clone(),
             });
         }
         self.not_found += missing.len() as u64;
@@ -540,23 +653,16 @@ impl Context {
     }
 
     fn by_server(&self) -> Table {
-        let mut servers: BTreeMap<String, (Vec<u64>, u64)> = BTreeMap::new();
-        for m in &self.measured {
-            for (server, n, est) in m.server_tokens() {
-                let e = servers.entry(server).or_default();
-                e.0.push(n);
-                e.1 += est;
-            }
-        }
-        let mut rows: Vec<(u64, Vec<Value>)> = servers
-            .into_iter()
+        let mut rows: Vec<(u64, Vec<Value>)> = self
+            .servers
+            .iter()
             .map(|(server, (v, est))| {
                 (
                     v.iter().sum(),
                     vec![
                         json!(server),
                         json!(v.len()),
-                        json!(median(&v)),
+                        json!(median(v)),
                         json!(v.iter().max()),
                         json!(est),
                     ],

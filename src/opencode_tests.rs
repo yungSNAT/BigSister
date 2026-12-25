@@ -613,3 +613,48 @@ fn a_database_failing_the_quick_check_is_refused() {
     assert!(read(&db, since).is_err(), "a damaged database was read");
     std::fs::remove_dir_all(&dir).expect("clean up");
 }
+
+#[test]
+fn bulk_sessions_preserve_order_scoping_and_skip_old_sessions() {
+    let conn = Connection::open_in_memory().expect("memory db");
+    conn.execute_batch(
+        "CREATE TABLE session (id TEXT, parent_id TEXT, time_created INTEGER, time_updated INTEGER);
+         CREATE TABLE message (id TEXT, session_id TEXT, time_created INTEGER, data TEXT);
+         CREATE TABLE part (id TEXT, message_id TEXT, session_id TEXT, time_created INTEGER, data TEXT);
+         -- Old session before `since` with corrupt BLOB data must not be scanned.
+         INSERT INTO session VALUES ('old', NULL, 1, 500);
+         INSERT INTO message VALUES ('old-m', 'old', 1, X'FFFE');
+         INSERT INTO part VALUES ('old-p', 'old-m', 'old', 1, X'FFFE');
+         -- Two active sessions (one subagent) plus one empty session, with interleaved timestamps.
+         INSERT INTO session VALUES ('s_b', 's_a', 2000, 2000);
+         INSERT INTO session VALUES ('s_a', NULL, 1000, 2000);
+         INSERT INTO session VALUES ('s_empty', NULL, 3000, 3000);
+         INSERT INTO message VALUES ('a-m2', 's_a', 1200, '{\"role\":\"user\"}');
+         INSERT INTO message VALUES ('b-m1', 's_b', 1100, '{\"role\":\"assistant\",\"modelID\":\"m\"}');
+         INSERT INTO message VALUES ('a-m1', 's_a', 1050, '{\"role\":\"assistant\",\"modelID\":\"m\"}');
+         INSERT INTO part VALUES ('b-p2', 'b-m1', 's_b', 1102, '{\"type\":\"step-finish\",\"tokens\":{\"input\":7}}');
+         INSERT INTO part VALUES ('a-p1', 'a-m1', 's_a', 1051, '{\"type\":\"step-start\"}');
+         INSERT INTO part VALUES ('b-p1', 'b-m1', 's_b', 1101, '{\"type\":\"step-start\"}');
+         INSERT INTO part VALUES ('a-p2', 'a-m1', 's_a', 1052, '{\"type\":\"step-finish\",\"tokens\":{\"input\":3}}');
+         -- Part row with cross-session message_id must stay scoped to its own session_id.
+         INSERT INTO part VALUES ('cross', 'b-m1', 's_a', 1053, '{\"type\":\"compaction\"}');
+         INSERT INTO part VALUES ('orphan', 'missing-msg', 's_a', 1054, '{\"type\":\"compaction\"}');",
+    )
+    .expect("seed");
+    let got =
+        sessions(&conn, Some(Timestamp::from_millisecond(1000).expect("ts"))).expect("bulk read");
+    assert_eq!(got.len(), 3);
+    assert!(!got[0].subagent && got[1].subagent && !got[2].subagent);
+    assert_eq!(
+        got[0].lines.len(),
+        3,
+        "a-m1 opencode + step, a-m2 opencode; no cross/orphan"
+    );
+    assert!(got[0].lines[1].contains("\"input_tokens\":3"));
+    assert_eq!(got[1].lines.len(), 2, "b-m1 opencode + step");
+    assert!(got[1].lines[1].contains("\"input_tokens\":7"));
+    assert!(got[2].lines.is_empty());
+    let empty =
+        sessions(&conn, Some(Timestamp::from_millisecond(5000).expect("ts"))).expect("empty read");
+    assert!(empty.is_empty());
+}
