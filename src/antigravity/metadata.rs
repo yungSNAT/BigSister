@@ -4,10 +4,8 @@
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
 
-use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
-use rusqlite::{Connection, MAIN_DB};
+use rusqlite::Connection;
 use serde_json::Value;
 
 /// Maximum Protobuf metadata blob size (1 MiB).
@@ -207,36 +205,6 @@ fn advance(bytes: &[u8], pos: &mut usize, count: usize) -> Result<(), String> {
     Ok(())
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct DbStamp {
-    len: u64,
-    modified: SystemTime,
-    wal: Option<u64>,
-    journal: Option<u64>,
-    shm: bool,
-}
-
-impl DbStamp {
-    fn of(db: &Path) -> Option<Self> {
-        let meta = std::fs::symlink_metadata(db).ok()?;
-        if !meta.file_type().is_file() {
-            return None;
-        }
-        let beside = |suffix: &str| {
-            let mut name = db.as_os_str().to_owned();
-            name.push(suffix);
-            std::fs::metadata(Path::new(&name))
-        };
-        Some(Self {
-            len: meta.len(),
-            modified: meta.modified().ok()?,
-            wal: beside("-wal").ok().map(|w| w.len()),
-            journal: beside("-journal").ok().map(|j| j.len()),
-            shm: beside("-shm").is_ok(),
-        })
-    }
-}
-
 /// Reads `trajectory_metadata_blob.data` from `conversations/<id>.db` via a read-only
 /// in-memory snapshot with an SQLite authoriser restricting reads to that table only.
 ///
@@ -264,59 +232,17 @@ fn read_sqlite_metadata_with(
     max_bytes: u64,
     during: impl FnOnce(),
 ) -> Result<Option<ProtobufMetadata>, String> {
-    let Some(stamp) = DbStamp::of(db) else {
+    if !std::fs::symlink_metadata(db).is_ok_and(|m| m.file_type().is_file()) {
         return Ok(None);
-    };
-    if stamp.len > max_bytes {
-        return Err("antigravity conversation db exceeds size cap".to_owned());
     }
-    if stamp.wal.is_some_and(|l| l > 0) || stamp.journal.is_some_and(|l| l > 0) {
-        return Err("antigravity conversation db has active WAL or journal".to_owned());
-    }
-    let copy = read_bounded(db, max_bytes)?;
-    during();
-    let second = read_bounded(db, max_bytes)?;
-    if copy != second || DbStamp::of(db) != Some(stamp) {
-        return Err("antigravity conversation db changed during copy".to_owned());
-    }
-    let conn = open_readonly_snapshot(copy)?;
+    let conn = crate::sqlite_snapshot::open_snapshot_with(
+        db,
+        &["trajectory_metadata_blob"],
+        "antigravity",
+        Some(max_bytes),
+        during,
+    )?;
     query_trajectory_blob(&conn)
-}
-
-fn open_readonly_snapshot(mut copy: Vec<u8>) -> Result<Connection, String> {
-    if let Some(versions) = copy.get_mut(18..20) {
-        versions.fill(1);
-    }
-    let mut conn = Connection::open_in_memory().map_err(|e| e.to_string())?;
-    let len = copy.len();
-    conn.deserialize_read_exact(MAIN_DB, copy.as_slice(), len, true)
-        .map_err(|e| e.to_string())?;
-    let check: String = conn
-        .query_row("PRAGMA quick_check(1)", [], |r| r.get(0))
-        .map_err(|e| e.to_string())?;
-    verify_quick_check(&check)?;
-    conn.authorizer(Some(authorize_metadata_read))
-        .map_err(|e| e.to_string())?;
-    Ok(conn)
-}
-
-fn verify_quick_check(check: &str) -> Result<(), String> {
-    if check == "ok" {
-        Ok(())
-    } else {
-        Err("antigravity conversation db failed quick_check".to_owned())
-    }
-}
-
-fn authorize_metadata_read(ctx: AuthContext<'_>) -> Authorization {
-    match ctx.action {
-        AuthAction::Select | AuthAction::Function { .. } => Authorization::Allow,
-        AuthAction::Read {
-            table_name: "trajectory_metadata_blob",
-            ..
-        } => Authorization::Allow,
-        _ => Authorization::Deny,
-    }
 }
 
 fn query_trajectory_blob(conn: &Connection) -> Result<Option<ProtobufMetadata>, String> {

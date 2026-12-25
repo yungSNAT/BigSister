@@ -59,7 +59,7 @@ fn sidecar_len(db: &Path, suffix: &str) -> Result<Option<u64>, ()> {
 
 impl Stamp {
     fn of(db: &Path) -> Option<Self> {
-        let m = std::fs::metadata(db).ok()?;
+        let m = std::fs::symlink_metadata(db).ok()?;
         if !m.file_type().is_file() {
             return None;
         }

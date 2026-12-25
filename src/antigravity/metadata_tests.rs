@@ -27,7 +27,7 @@ fn sqlite_snapshot_error_and_authorizer_paths_fail_closed() {
     let _ = std::fs::remove_dir_all(&base);
     std::fs::create_dir_all(&base).expect("base");
 
-    // Directory passed to DbStamp::of returns None (read_sqlite_metadata -> Ok(None)).
+    // Directory is not a regular file (read_sqlite_metadata -> Ok(None)).
     assert!(read_sqlite_metadata(&base).expect("dir").is_none());
 
     // Valid DB with missing table, empty table, bad column type, and authorizer deny.
@@ -75,8 +75,13 @@ fn sqlite_authorizer_denies_other_tables_and_rejects_bad_column_type() {
         .expect("sec");
     drop(c2);
     assert!(read_sqlite_metadata(&db2).expect("empty row").is_none());
-    let copy = std::fs::read(&db2).expect("read");
-    let ro = open_readonly_snapshot(copy).expect("snapshot");
+    let ro = crate::sqlite_snapshot::open_snapshot(
+        &db2,
+        &["trajectory_metadata_blob"],
+        "antigravity",
+        Some(MAX_DB_BYTES),
+    )
+    .expect("snapshot");
     assert!(ro.prepare("SELECT tok FROM secret_tokens").is_err());
 
     // Wrong column type (NULL/text -> query_row fails cleanly).
@@ -88,7 +93,6 @@ fn sqlite_authorizer_denies_other_tables_and_rejects_bad_column_type() {
     .expect("int");
     drop(c3);
     assert!(read_sqlite_metadata(&db2).is_err());
-    assert!(verify_quick_check("corrupt page").is_err());
     let _ = std::fs::remove_dir_all(&base);
 }
 
