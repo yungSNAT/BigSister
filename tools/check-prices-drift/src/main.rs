@@ -12,7 +12,7 @@ use serde_json::{Value, json, value::RawValue};
 
 #[derive(Parser)]
 #[command(
-    about = "Compare BigSister prices against an offline reference snapshot.",
+    about = "Compare BigSister prices against offline reference snapshots.",
     args_override_self = true
 )]
 struct Args {
@@ -22,6 +22,8 @@ struct Args {
     reference: PathBuf,
     #[arg(long, default_value = ".")]
     root: PathBuf,
+    #[arg(long, num_args = 1..)]
+    genai_prices: Vec<PathBuf>,
     #[arg(long)]
     json: bool,
 }
@@ -65,12 +67,7 @@ fn field_name_requires_a_json_string() {
     );
 }
 
-fn read_catalogue(
-    path: &Path,
-    root: &Path,
-    label: &str,
-) -> Result<BTreeMap<String, PriceFields>, String> {
-    let input = format!("{label} ({})", path.display());
+fn read_text(path: &Path, root: &Path, input: &str) -> Result<String, String> {
     let containment_error =
         |err| format!("{input} must exist inside root ({}): {err}", root.display());
     let canonical_root = root.canonicalize().map_err(containment_error)?;
@@ -84,11 +81,23 @@ fn read_catalogue(
     if !canonical_path.is_file() {
         return Err(format!("{input} is not a regular file"));
     }
-    let raw = fs::read_to_string(canonical_path)
+    let mut text = fs::read_to_string(canonical_path)
         .map_err(|err| format!("failed to read {input}: {err}"))?;
-    let text = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
+    if text.starts_with('\u{feff}') {
+        text.replace_range(..'\u{feff}'.len_utf8(), "");
+    }
+    Ok(text)
+}
+
+fn read_catalogue(
+    path: &Path,
+    root: &Path,
+    label: &str,
+) -> Result<BTreeMap<String, PriceFields>, String> {
+    let input = format!("{label} ({})", path.display());
+    let text = read_text(path, root, &input)?;
     let parse_error = |err| format!("failed to parse {input}: {err}");
-    let value: &RawValue = serde_json::from_str(text).map_err(parse_error)?;
+    let value: &RawValue = serde_json::from_str(&text).map_err(parse_error)?;
     if !finite_numbers(value.get()) {
         return Err(format!(
             "failed to parse {input}: a JSON number overflows f64"
@@ -161,6 +170,66 @@ fn prices(
     Ok(priced)
 }
 
+// Checks each bundled model's latest `constraint.start_date` schedule in offline
+// `pydantic/genai-prices` provider files, so a dated rate change stays flagged
+// until the bundled rates match it.
+fn check_schedules(
+    args: &Args,
+    bundled: &BTreeMap<String, PriceFields>,
+) -> Result<BTreeMap<String, Value>, String> {
+    let mut flagged = BTreeMap::new();
+    for path in &args.genai_prices {
+        let input = format!("genai-prices file ({})", path.display());
+        let text = read_text(path, &args.root, &input)?;
+        let provider: Value = serde_saphyr::from_str(&text)
+            .map_err(|err| format!("failed to parse {input}: {err}"))?;
+        for model in provider["models"].as_array().into_iter().flatten() {
+            let Some((id, fields)) = model["id"]
+                .as_str()
+                .and_then(|id| bundled.get_key_value(id))
+            else {
+                continue;
+            };
+            let latest = model["prices"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|entry| {
+                    Some((
+                        entry["constraint"]["start_date"].as_str()?,
+                        &entry["prices"],
+                    ))
+                })
+                .max_by_key(|&(date, _)| date);
+            let Some((start_date, prices)) = latest else {
+                continue;
+            };
+            let scheduled: PriceFields = [
+                ("input_cost_per_token", "input_mtok"),
+                ("output_cost_per_token", "output_mtok"),
+            ]
+            .into_iter()
+            .filter_map(|(key, mtok)| {
+                let rate = &prices[mtok];
+                let usd = rate.as_f64().or_else(|| rate["base"].as_f64())?;
+                Some((key.to_owned(), usd / 1e6))
+            })
+            .collect();
+            if scheduled.iter().any(|(key, usd)| {
+                fields
+                    .get(key)
+                    .is_none_or(|own| (own - usd).abs() * 1e6 > 1e-9)
+            }) {
+                flagged.insert(
+                    id.clone(),
+                    json!({"start_date": start_date, "bundled": fields, "scheduled": scheduled}),
+                );
+            }
+        }
+    }
+    Ok(flagged)
+}
+
 fn compare(args: &Args) -> Result<(bool, Value), String> {
     let bundled = read_catalogue(&args.bundled, &args.root, "bundled catalogue")?;
     let reference = read_catalogue(&args.reference, &args.root, "reference snapshot")?;
@@ -178,16 +247,19 @@ fn compare(args: &Args) -> Result<(bool, Value), String> {
         .keys()
         .filter(|key| !bundled.contains_key(*key))
         .collect();
-    let drift = !(added.is_empty() && removed.is_empty() && changed.is_empty());
+    let scheduled = check_schedules(args, &bundled)?;
+    let drift =
+        !(added.is_empty() && removed.is_empty() && changed.is_empty() && scheduled.is_empty());
     let status = if drift { "drift" } else { "ok" };
     let report = if args.json {
-        json!({"status": status, "unchanged": unchanged, "added": added, "removed": removed, "changed": changed})
+        json!({"status": status, "unchanged": unchanged, "added": added, "removed": removed, "changed": changed, "scheduled": scheduled})
     } else {
         Value::String(format!(
-            "status={status} unchanged={unchanged} added={} removed={} changed={}",
+            "status={status} unchanged={unchanged} added={} removed={} changed={} scheduled={}",
             added.len(),
             removed.len(),
-            changed.len()
+            changed.len(),
+            scheduled.len()
         ))
     };
     Ok((drift, report))
