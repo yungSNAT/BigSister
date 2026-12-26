@@ -282,26 +282,23 @@ fn overlap_summary(sessions: &[SessionWrite]) -> (Vec<usize>, i64) {
         return (Vec::new(), 0);
     };
     let mut involved = vec![false; sessions.len()];
-    let mut max_idx = first_idx;
-    let mut max_end = sessions[first_idx].last;
+    // The latest end so far and its session. Of 2 that end together either will do: they overlap,
+    // so both are already involved.
+    let mut latest = (sessions[first_idx].last, first_idx);
     let mut merged_end = sessions[first_idx].first;
     let mut total = SignedDuration::ZERO;
     for &idx in rest {
         let s = &sessions[idx];
+        let (max_end, max_idx) = latest;
         if s.first <= max_end {
             involved[max_idx] = true;
             involved[idx] = true;
+            // Later sessions start no earlier than this one, so an empty overlap may move it too.
             let start = s.first.max(merged_end);
-            let end = s.last.min(max_end);
-            if end > start {
-                total += end - start;
-                merged_end = end;
-            }
+            merged_end = s.last.min(max_end).max(start);
+            total += merged_end - start;
         }
-        if s.last > max_end {
-            max_end = s.last;
-            max_idx = idx;
-        }
+        latest = latest.max((s.last, idx));
     }
     let participants: Vec<usize> = involved
         .into_iter()
