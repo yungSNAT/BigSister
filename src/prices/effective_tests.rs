@@ -356,3 +356,156 @@ fn codex_turn_boundary_uses_previous_turn_timestamp_not_incoming() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+const DATED_OUT_JSON: &str = r#"{
+    "flat": {
+        "input_cost_per_token": 1e-6,
+        "output_cost_per_token": 4e-6,
+        "output_cost_per_token_above_100k_tokens": 8e-6
+    },
+    "dated-out": {
+        "output_cost_per_token": 99e-6,
+        "effective_schedules": [
+            {
+                "effective_from": "2026-01-01T00:00:00Z",
+                "input_cost_per_token": 7.5e-7,
+                "output_cost_per_token": 3.75e-6,
+                "output_cost_per_token_above_200k_tokens": 7.5e-6
+            },
+            {
+                "effective_from": "2027-01-01T00:00:00Z",
+                "input_cost_per_token": 1.5e-6,
+                "output_cost_per_token": 7.5e-6
+            },
+            {
+                "effective_from": "2028-01-01T00:00:00Z",
+                "input_cost_per_token": 2e-6
+            },
+            {
+                "effective_from": "2029-01-01T00:00:00Z",
+                "input_cost_per_token": 2e-6,
+                "output_cost_per_token": 0.0
+            }
+        ]
+    }
+}"#;
+
+#[test]
+fn dated_output_rates_follow_tiers_and_effective_boundaries() {
+    let prices = Prices::from_file(DATED_OUT_JSON, "dated-out.json").expect("valid dated output");
+    let at = |m, t, p| prices.output_usd_per_mtok_at(m, Some(ts(t)), TimestampProvenance::Event, p);
+    assert_eq!(
+        prices.output_usd_per_mtok_at("flat", None, TimestampProvenance::Unknown, Some(50_000)),
+        Some(4.0)
+    );
+    assert_eq!(
+        prices.output_usd_per_mtok_at("flat", None, TimestampProvenance::Unknown, Some(200_000)),
+        Some(8.0)
+    );
+    assert_eq!(
+        at("dated-out", "2026-06-01T00:00:00Z", Some(100_000)),
+        Some(3.75)
+    );
+    assert_eq!(
+        at("dated-out", "2026-06-01T00:00:00Z", Some(250_000)),
+        Some(7.5)
+    );
+    assert_eq!(at("dated-out", "2026-06-01T00:00:00Z", None), None);
+    assert_eq!(
+        at("dated-out", "2027-01-01T00:00:00Z", Some(50_000)),
+        Some(7.5)
+    );
+    // Schedule with no output rate never falls back to undated 99e-6.
+    assert_eq!(at("dated-out", "2028-06-01T00:00:00Z", Some(50_000)), None);
+    assert_eq!(
+        at("dated-out", "2029-06-01T00:00:00Z", Some(50_000)),
+        Some(0.0)
+    );
+}
+
+#[test]
+fn dated_output_rates_gate_provenance_fingerprint_and_orphaned_tiers() {
+    let prices = Prices::from_file(DATED_OUT_JSON, "dated-out.json").expect("valid dated output");
+    assert_eq!(prices.output_usd_per_mtok("dated-out", Some(50_000)), None);
+    assert_eq!(
+        prices.output_usd_per_mtok_at(
+            "dated-out",
+            Some(ts("2025-12-31T23:59:59Z")),
+            TimestampProvenance::Event,
+            Some(50_000),
+        ),
+        None
+    );
+    assert_eq!(
+        prices.output_usd_per_mtok_at(
+            "dated-out",
+            Some(ts("2026-06-01T00:00:00Z")),
+            TimestampProvenance::FileMtime,
+            Some(50_000),
+        ),
+        None
+    );
+    let altered = Prices::from_file(
+        &DATED_OUT_JSON.replace("7.5e-6", "8.5e-6"),
+        "dated-out-altered.json",
+    )
+    .expect("valid altered");
+    assert_ne!(prices.fingerprint(), altered.fingerprint());
+
+    let bad_tier = Prices::from_file(
+        r#"{"m":{"effective_schedules":[{"effective_from":"2026-01-01T00:00:00Z","input_cost_per_token":1e-6,"output_cost_per_token_above_100k_tokens":5e-6}]}}"#,
+        "bad-tier.json",
+    );
+    assert!(
+        bad_tier
+            .unwrap_err()
+            .contains("a tier but no output_cost_per_token")
+    );
+}
+
+#[test]
+fn models_detector_prices_historical_and_new_outputs_by_timestamp() {
+    use crate::detectors::models::Models;
+    use crate::report::Opts;
+    use crate::scan::{Agent, Detector, scan_range_dyn};
+
+    let prices = std::rc::Rc::new(
+        Prices::from_file(
+            r#"{"gemini-test":{"effective_schedules":[{"effective_from":"2026-01-01T00:00:00Z","input_cost_per_token":7.5e-7,"output_cost_per_token":3.75e-6},{"effective_from":"2027-01-01T00:00:00Z","input_cost_per_token":1.5e-6,"output_cost_per_token":7.5e-6}]}}"#,
+            "gemini.json",
+        )
+        .expect("valid gemini prices"),
+    );
+    let dir = std::env::temp_dir().join(format!("bs-eff-out-det-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("dir");
+    // 1,000,000 output tokens in 2026 ($3.75) + 1,000,000 output tokens in 2027 ($7.50) = $11.25.
+    std::fs::write(
+        dir.join("s.jsonl"),
+        concat!(
+            "{\"type\":\"assistant\",\"uuid\":\"u1\",\"sessionId\":\"s1\",\"timestamp\":\"2026-12-31T23:59:59Z\",\"message\":{\"model\":\"gemini-test\",\"id\":\"m1\",\"usage\":{\"input_tokens\":1000,\"output_tokens\":1000000,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":0},\"content\":[{\"type\":\"text\",\"text\":\"a\"}]}}\n",
+            "{\"type\":\"assistant\",\"uuid\":\"u2\",\"sessionId\":\"s1\",\"timestamp\":\"2027-01-01T00:00:00Z\",\"message\":{\"model\":\"gemini-test\",\"id\":\"m2\",\"usage\":{\"input_tokens\":1000,\"output_tokens\":1000000,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":0},\"content\":[{\"type\":\"text\",\"text\":\"b\"}]}}\n"
+        ),
+    )
+    .expect("write");
+    let mut models = Models::new(std::rc::Rc::clone(&prices));
+    let mut dets: [&mut dyn Detector; 1] = [&mut models];
+    scan_range_dyn(
+        &[(Agent::Claude, dir.clone())],
+        Some(ts("2026-01-01T00:00:00Z")),
+        None,
+        &prices,
+        &mut dets,
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    let section = models.section(&Opts::default());
+    let metric = |name: &str| {
+        section
+            .summary
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.clone())
+    };
+    assert_eq!(metric("output_usd_est"), Some(serde_json::json!(11.25)));
+    assert_eq!(metric("unpriced_output_tokens"), Some(serde_json::json!(0)));
+}

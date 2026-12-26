@@ -408,6 +408,7 @@ fn fingerprint_hashes_unpriced_and_effective_tiered_models() {
                 effective_from: Timestamp::UNIX_EPOCH,
                 usd_per_mtok: 3.0,
                 above: vec![(200_000, 6.0)],
+                output: Rates::default(),
             }],
         },
     );

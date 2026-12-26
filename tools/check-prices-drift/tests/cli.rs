@@ -335,41 +335,50 @@ models:
   - id: dated-with-output
     prices:
       - constraint: {start_date: 2027-01-01}
+        prices:
+          input_mtok: 1.5
+          output_mtok: {base: 7.5, tiers: [{start: 200000, price: 15}]}
+  - id: dated-missing-output
+    prices:
+      - constraint: {start_date: 2027-01-01}
         prices: {input_mtok: 1.5, output_mtok: 7.5}
 "#;
 
+const MATCH_BUNDLED: &[u8] = br#"{
+    "claude-opus-4-5-20251101": {
+        "input_cost_per_token": 5e-06,
+        "output_cost_per_token": 2.5e-05
+    },
+    "input-only-dated": {
+        "effective_schedules": [
+            "ignored-non-object",
+            {"missing_date": true},
+            {"effective_from": 123},
+            {"effective_from": "2027-01-01garbage"},
+            {"effective_from": "2026-06-01T00:00:00Z"},
+            {"effective_from": "2026-01-01T00:00:00Z", "input_cost_per_token": 7.5e-07},
+            {"effective_from": "2027-01-01T00:00:00Z", "input_cost_per_token": 1.5e-06}
+        ]
+    },
+    "dated-with-output": {
+        "effective_schedules": [
+            {"effective_from": "2027-01-01T00:00:00Z", "input_cost_per_token": 1.5e-06, "output_cost_per_token": 7.5e-06, "output_cost_per_token_above_200k_tokens": 1.5e-05}
+        ]
+    },
+    "dated-missing-output": {
+        "effective_schedules": [
+            {"effective_from": "2027-01-01T00:00:00Z", "input_cost_per_token": 1.5e-06}
+        ]
+    },
+    "bad-sched": {
+        "input_cost_per_token": 1e-06,
+        "effective_schedules": "not-an-array"
+    }
+}"#;
+
 #[test]
 fn matches_provider_rules_and_respects_bundled_effective_schedules() {
-    let dir = fixture(
-        "pricing-match-and-effective",
-        br#"{
-            "claude-opus-4-5-20251101": {
-                "input_cost_per_token": 5e-06,
-                "output_cost_per_token": 2.5e-05
-            },
-            "input-only-dated": {
-                "effective_schedules": [
-                    "ignored-non-object",
-                    {"missing_date": true},
-                    {"effective_from": 123},
-                    {"effective_from": "2027-01-01garbage"},
-                    {"effective_from": "2026-06-01T00:00:00Z"},
-                    {"effective_from": "2026-01-01T00:00:00Z", "input_cost_per_token": 7.5e-07},
-                    {"effective_from": "2027-01-01T00:00:00Z", "input_cost_per_token": 1.5e-06}
-                ]
-            },
-            "dated-with-output": {
-                "effective_schedules": [
-                    {"effective_from": "2027-01-01T00:00:00Z", "input_cost_per_token": 1.5e-06, "output_cost_per_token": 7.5e-06}
-                ]
-            },
-            "bad-sched": {
-                "input_cost_per_token": 1e-06,
-                "effective_schedules": "not-an-array"
-            }
-        }"#,
-        b"{}",
-    );
+    let dir = fixture("pricing-match-and-effective", MATCH_BUNDLED, b"{}");
     let before = check_schedules(&dir, MATCH_AND_EFFECTIVE_YAML, "2026-12-31");
     assert!(before.status.success(), "{before:?}");
     let report = serde_json::from_slice::<Value>(&before.stdout).unwrap();
@@ -379,12 +388,14 @@ fn matches_provider_rules_and_respects_bundled_effective_schedules() {
         report["upcoming"]["input-only-dated"]["start_date"],
         "2027-06-01"
     );
-    assert!(report["upcoming"].get("dated-with-output").is_some());
+    assert!(report["upcoming"].get("dated-with-output").is_none());
+    assert!(report["upcoming"].get("dated-missing-output").is_some());
 
     let after = check_schedules(&dir, MATCH_AND_EFFECTIVE_YAML, "2027-01-01");
     assert_eq!(after.status.code(), Some(2), "{after:?}");
     let report = serde_json::from_slice::<Value>(&after.stdout).unwrap();
     assert!(report["dated"].get("claude-opus-4-5-20251101").is_some());
     assert!(report["dated"].get("input-only-dated").is_none());
-    assert!(report["dated"].get("dated-with-output").is_some());
+    assert!(report["dated"].get("dated-with-output").is_none());
+    assert!(report["dated"].get("dated-missing-output").is_some());
 }

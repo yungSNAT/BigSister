@@ -17,7 +17,7 @@ use std::time::{Duration, SystemTime};
 use jiff::civil::Date;
 use serde_json::value::RawValue;
 
-use super::{BASE, Price, Prices, Source, is_price, parse, tier};
+use super::{Price, Prices, Rates, Source, is_price, parse};
 
 /// The only address `--prices-update` fetches: LiteLLM's price file, in the format
 /// `--prices` reads.
@@ -256,7 +256,13 @@ fn checked(bytes: &[u8]) -> Result<HashMap<String, Price>, String> {
             .output
             .base
             .into_iter()
-            .chain(p.output.above.iter().map(|&(_, usd)| usd));
+            .chain(p.output.above.iter().map(|&(_, usd)| usd))
+            .chain(p.effective.iter().flat_map(|s| {
+                s.output
+                    .base
+                    .into_iter()
+                    .chain(s.output.above.iter().map(|&(_, usd)| usd))
+            }));
         p.usd_per_mtok
             .into_iter()
             .chain(p.above.iter().map(|&(_, usd)| usd))
@@ -290,8 +296,37 @@ fn check_ratio(model: &str, prompt: &str, want: f64, usd: f64) -> Result<(), Str
     Ok(())
 }
 
+fn tiers(p: &[(u64, f64)]) -> Vec<u64> {
+    p.iter().map(|&(most, _)| most).collect()
+}
+
+fn check_output_rates(
+    model: &str,
+    scope: &str,
+    bundled: &Rates,
+    got: &Rates,
+) -> Result<(), String> {
+    let (Some(want), Some(usd)) = (bundled.base, got.base) else {
+        return Ok(());
+    };
+    if tiers(&bundled.above) != tiers(&got.above) {
+        return Err(format!(
+            "{model}{scope} has different output prompt-size tiers from the bundle"
+        ));
+    }
+    check_ratio(model, &format!("{scope} for output"), want, usd)?;
+    for (&(most, want), &(_, usd)) in bundled.above.iter().zip(&got.above) {
+        check_ratio(
+            model,
+            &format!("{scope} for output above {most} tokens"),
+            want,
+            usd,
+        )?;
+    }
+    Ok(())
+}
+
 fn check_bundled_model(model: &str, bundled: &Price, got: &Price) -> Result<(), String> {
-    let tiers = |p: &[(u64, f64)]| p.iter().map(|&(most, _)| most).collect::<Vec<_>>();
     let Some(got_base) = got.usd_per_mtok else {
         return Err(format!("{model}, a bundled model, has no usable price"));
     };
@@ -304,22 +339,7 @@ fn check_bundled_model(model: &str, bundled: &Price, got: &Price) -> Result<(), 
     }
     let want_base = bundled.usd_per_mtok.unwrap_or(0.0);
     check_ratio(model, "", want_base, got_base)?;
-    if let (Some(want), Some(usd)) = (bundled.output.base, got.output.base) {
-        if tiers(&bundled.output.above) != tiers(&got.output.above) {
-            return Err(format!(
-                "{model} has different output prompt-size tiers from the bundle"
-            ));
-        }
-        check_ratio(model, " for output", want, usd)?;
-        for (&(most, want), &(_, usd)) in bundled.output.above.iter().zip(&got.output.above) {
-            check_ratio(
-                model,
-                &format!(" for output above {most} tokens"),
-                want,
-                usd,
-            )?;
-        }
-    }
+    check_output_rates(model, "", &bundled.output, &got.output)?;
     for (&(most, want), &(_, usd)) in bundled.above.iter().zip(&got.above) {
         check_ratio(model, &format!(" above {most} tokens"), want, usd)?;
     }
@@ -336,6 +356,7 @@ fn check_bundled_model(model: &str, bundled: &Price, got: &Price) -> Result<(), 
         for (&(most, want), &(_, usd)) in bundled.above.iter().zip(&s.above) {
             check_ratio(model, &format!("{eff} above {most} tokens"), want, usd)?;
         }
+        check_output_rates(model, &eff, &bundled.output, &s.output)?;
     }
     Ok(())
 }
@@ -362,9 +383,7 @@ fn only_prices(bytes: &[u8], models: &HashMap<String, Price>) -> Vec<u8> {
                         .map(|sched| {
                             sched
                                 .into_iter()
-                                .filter(|(k, _)| {
-                                    k == "effective_from" || k == BASE || tier(k).is_some()
-                                })
+                                .filter(|(k, _)| k == "effective_from" || is_price(k))
                                 .collect()
                         })
                         .collect();
