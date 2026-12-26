@@ -24,12 +24,6 @@ pub(super) struct EffectiveSchedule {
     pub(super) above: Vec<(u64, f64)>,
 }
 
-impl EffectiveSchedule {
-    pub(super) fn rate_for(&self, prompt_tokens: impl FnOnce() -> Option<u64>) -> Option<f64> {
-        rate_with_tiers(self.usd_per_mtok, &self.above, prompt_tokens)
-    }
-}
-
 /// Applies context-tier lookup (`tokens > threshold`) on a sorted `above` slice.
 pub(super) fn rate_with_tiers(
     base_usd: f64,
@@ -66,7 +60,8 @@ pub(super) fn select_effective_rate(
     if idx == 0 {
         return None;
     }
-    schedules[idx - 1].rate_for(prompt_tokens)
+    let schedule = &schedules[idx - 1];
+    rate_with_tiers(schedule.usd_per_mtok, &schedule.above, prompt_tokens)
 }
 
 #[derive(Default)]
