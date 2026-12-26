@@ -296,6 +296,10 @@ fn genai_prices_input_errors_are_reported() {
     assert_eq!(bad_date.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&bad_date.stderr).contains("expected YYYY-MM-DD"));
 
+    let bad_cal = check_schedules(&dir, "models: []", "2026-02-29");
+    assert_eq!(bad_cal.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&bad_cal.stderr).contains("expected YYYY-MM-DD"));
+
     let no_date = Command::new(env!("CARGO_BIN_EXE_check-prices-drift"))
         .current_dir(&dir)
         .args(["--bundled", "bundled.json", "--genai-prices", "google.yml"])
@@ -303,4 +307,70 @@ fn genai_prices_input_errors_are_reported() {
         .unwrap();
     assert_eq!(no_date.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&no_date.stderr).contains("--as-of"));
+}
+
+const MATCH_AND_EFFECTIVE_YAML: &str = r#"
+id: mixed
+models:
+  - id: claude-opus-4-5
+    match:
+      starts_with: claude-opus-4-5
+    prices:
+      - prices: {input_mtok: 5, output_mtok: 25}
+      - constraint: {start_date: 2027-01-01}
+        prices: {input_mtok: 6, output_mtok: 30}
+  - id: catch-all-claude
+    match:
+      contains: claude
+    prices:
+      - constraint: {start_date: 2025-01-01}
+        prices: {input_mtok: 99, output_mtok: 99}
+  - id: gemini-3.6-flash
+    prices:
+      - prices: {input_mtok: 0.75, output_mtok: 3.75}
+      - constraint: {start_date: 2027-01-01}
+        prices: {input_mtok: 1.5, output_mtok: 7.5}
+"#;
+
+#[test]
+fn matches_provider_rules_and_respects_bundled_effective_schedules() {
+    let dir = fixture(
+        "pricing-match-and-effective",
+        br#"{
+            "claude-opus-4-5-20251101": {
+                "input_cost_per_token": 5e-06,
+                "output_cost_per_token": 2.5e-05
+            },
+            "gemini-3.6-flash": {
+                "input_cost_per_token": 7.5e-07,
+                "output_cost_per_token": 3.75e-06,
+                "effective_schedules": [
+                    "ignored-non-object",
+                    {"missing_date": true},
+                    {"effective_from": 123},
+                    {"effective_from": "bad"},
+                    {"effective_from": "2026-06-01T00:00:00Z"},
+                    {"effective_from": "2026-01-01T00:00:00Z", "input_cost_per_token": 7.5e-07, "output_cost_per_token": 3.75e-06},
+                    {"effective_from": "2027-01-01T00:00:00Z", "input_cost_per_token": 1.5e-06, "output_cost_per_token": 7.5e-06}
+                ]
+            },
+            "bad-sched": {
+                "input_cost_per_token": 1e-06,
+                "effective_schedules": "not-an-array"
+            }
+        }"#,
+        b"{}",
+    );
+    let before = check_schedules(&dir, MATCH_AND_EFFECTIVE_YAML, "2026-12-31");
+    assert!(before.status.success(), "{before:?}");
+    let report = serde_json::from_slice::<Value>(&before.stdout).unwrap();
+    assert_eq!(report["dated"], json!({}));
+    assert!(report["upcoming"].get("claude-opus-4-5-20251101").is_some());
+    assert!(report["upcoming"].get("gemini-3.6-flash").is_none());
+
+    let after = check_schedules(&dir, MATCH_AND_EFFECTIVE_YAML, "2027-01-01");
+    assert_eq!(after.status.code(), Some(2), "{after:?}");
+    let report = serde_json::from_slice::<Value>(&after.stdout).unwrap();
+    assert!(report["dated"].get("claude-opus-4-5-20251101").is_some());
+    assert!(report["dated"].get("gemini-3.6-flash").is_none());
 }

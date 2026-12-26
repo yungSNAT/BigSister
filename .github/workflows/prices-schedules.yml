@@ -19,6 +19,10 @@ jobs:
       # rustup installs the toolchain pinned in rust-toolchain.toml.
       - name: Install the Rust toolchain
         run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: tools/check-prices-drift
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # A dated change in effect today fails the job; later ones are listed as upcoming.
       - name: Compare bundled prices with genai-prices schedules
         run: |
