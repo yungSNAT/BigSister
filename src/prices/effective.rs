@@ -26,10 +26,6 @@ pub(super) struct EffectiveSchedule {
 }
 
 impl EffectiveSchedule {
-    pub(super) fn rate_for(&self, prompt_tokens: impl FnOnce() -> Option<u64>) -> Option<f64> {
-        rate_with_tiers(self.usd_per_mtok, &self.above, prompt_tokens)
-    }
-
     pub(super) fn output_rate_for(&self, prompt: Option<u64>) -> Option<f64> {
         rate_with_tiers(self.output.base?, &self.output.above, || prompt)
     }
@@ -79,7 +75,8 @@ pub(super) fn select_effective_rate(
     provenance: TimestampProvenance,
     prompt_tokens: impl FnOnce() -> Option<u64>,
 ) -> Option<f64> {
-    select_schedule(schedules, ts, provenance)?.rate_for(prompt_tokens)
+    let schedule = select_schedule(schedules, ts, provenance)?;
+    rate_with_tiers(schedule.usd_per_mtok, &schedule.above, prompt_tokens)
 }
 
 /// Selects the applicable output rate from sorted `schedules` at `(ts, provenance)`.
