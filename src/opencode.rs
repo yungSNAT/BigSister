@@ -51,6 +51,45 @@ pub fn read(db: &Path, since: Option<Timestamp>) -> Result<Vec<Session>, String>
         .map_err(|_| "OpenCode's tables cannot be read as OpenCode writes them".to_owned())
 }
 
+type MessageRows = HashMap<String, Vec<(String, i64, String)>>;
+type PartRows = HashMap<String, HashMap<String, Vec<Part>>>;
+
+fn load_parts(stmt: &mut rusqlite::Statement<'_>, since: i64) -> rusqlite::Result<PartRows> {
+    let mut by_session: PartRows = HashMap::new();
+    for row in stmt.query_map(params![since], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            Part::new(r.get(2)?, r.get(3)?, &r.get::<_, String>(4)?),
+        ))
+    })? {
+        let (sid, mid, part) = row?;
+        by_session
+            .entry(sid)
+            .or_default()
+            .entry(mid)
+            .or_default()
+            .push(part);
+    }
+    Ok(by_session)
+}
+
+fn load_messages(stmt: &mut rusqlite::Statement<'_>, since: i64) -> rusqlite::Result<MessageRows> {
+    let mut by_session: MessageRows = HashMap::new();
+    for row in stmt.query_map(params![since], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, i64>(2)?,
+            r.get::<_, String>(3)?,
+        ))
+    })? {
+        let (sid, mid, at, data) = row?;
+        by_session.entry(sid).or_default().push((mid, at, data));
+    }
+    Ok(by_session)
+}
+
 fn sessions(conn: &Connection, since: Option<Timestamp>) -> rusqlite::Result<Vec<Session>> {
     // With no `since`, only a session updated past the last instant a timestamp holds.
     let since = since.map_or(
@@ -65,34 +104,25 @@ fn sessions(conn: &Connection, since: Option<Timestamp>) -> rusqlite::Result<Vec
         .query_map(params![since], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<rusqlite::Result<_>>()?;
     let mut messages = conn.prepare(
-        "SELECT id, time_created, data FROM message WHERE session_id = ?1 \
-         ORDER BY time_created, id",
+        "SELECT session_id, id, time_created, data FROM message \
+         WHERE session_id IN (SELECT id FROM session WHERE time_updated >= ?1) \
+         ORDER BY session_id, time_created, id",
     )?;
     let mut parts = conn.prepare(
-        "SELECT id, message_id, time_created, data FROM part WHERE session_id = ?1 \
-         ORDER BY time_created, id",
+        "SELECT session_id, message_id, id, time_created, data FROM part \
+         WHERE session_id IN (SELECT id FROM session WHERE time_updated >= ?1) \
+         ORDER BY session_id, time_created, id",
     )?;
+    if sessions.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut by_session_parts = load_parts(&mut parts, since)?;
+    let mut by_session_msgs = load_messages(&mut messages, since)?;
     let mut out = Vec::with_capacity(sessions.len());
     for (id, subagent) in sessions {
-        let mut by_message: HashMap<String, Vec<Part>> = HashMap::new();
-        for p in parts.query_map(params![id], |r| {
-            Ok((
-                r.get::<_, String>(1)?,
-                Part::new(r.get(0)?, r.get(2)?, &r.get::<_, String>(3)?),
-            ))
-        })? {
-            let (message, part) = p?;
-            by_message.entry(message).or_default().push(part);
-        }
+        let mut by_message = by_session_parts.remove(&id).unwrap_or_default();
         let mut lines = Vec::new();
-        for m in messages.query_map(params![id], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, i64>(1)?,
-                r.get::<_, String>(2)?,
-            ))
-        })? {
-            let (mid, at, data) = m?;
+        for (mid, at, data) in by_session_msgs.remove(&id).unwrap_or_default() {
             let parts = by_message.remove(&mid).unwrap_or_default();
             message(&mid, at, &data, &parts, &mut lines);
         }

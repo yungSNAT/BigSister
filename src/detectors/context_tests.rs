@@ -280,3 +280,143 @@ fn each_block_counts_in_one_part() {
     assert_eq!(p[OTHER_BLOCKS], 31);
     assert_eq!(p.iter().sum::<u64>(), 38 + 2 + 54 + 3 + 31);
 }
+
+fn chain_records() -> Vec<Value> {
+    let h = |c: char| c.to_string().repeat(64);
+    let (h0, h1, h2, h3, h4, h5) = (h('0'), h('1'), h('2'), h('3'), h('4'), h('5'));
+    let (miss1, miss2) = (h('d'), h('e'));
+    let blob = |hash: &str, text: &str| {
+        json!({"type":"api-request-blob","hash":hash,
+               "message":{"role":"user","content":[{"type":"text","text":text}]}})
+    };
+    let req = |id: &str, base: Option<&str>, keep: usize, tail: Vec<String>| {
+        let mut v = json!({"type":"api-request","id":id,"shapeHash":"s","keep":keep,"tail":tail});
+        if let Some(b) = base {
+            v["base"] = json!(b);
+        }
+        v
+    };
+    vec![
+        json!({"type":"api-request-shape","shapeHash":"s","shape":{"system":[],
+               "tools":[{"name":"mcp__srv\x07__a","input_schema":{}},
+                        {"name":"mcp__srv?__b","input_schema":{}},
+                        {"name":"mcp__other__c","input_schema":{}}]}}),
+        blob(&h0, "aa"),
+        blob(&h1, "bbb"),
+        blob(&h2, "cccc"),
+        blob(&h3, "ddddd"),
+        blob(&h4, "eeeeee"),
+        blob(&h5, "fffffff"),
+        req("r0", None, 0, vec![h0.clone()]),
+        req("r1", Some("r0"), 1, vec![h1.clone()]),
+        req("r2", Some("r1"), 1, vec![h2.clone()]),
+        req("r3", Some("r2"), 2, vec![h3]),
+        req("r4", Some("r3"), 3, vec![h4]),
+        req("r5", Some("r4"), 2, vec![h5]),
+        req("r6", Some("r0"), 1, vec![h1.clone()]),
+        req("r7", Some("r4"), 0, vec![miss1.clone()]),
+        req("r8", Some("r7"), 1, vec![miss2]),
+        req("r9", Some("r8"), 2, vec![h0.clone()]),
+        req("r10", None, 0, vec![h0.clone()]),
+        req("r11", Some("r10"), 1, vec![h1]),
+        req("r12", Some("r11"), 2, vec![h2]),
+        req("r13", None, 0, vec![miss1]),
+        req("r14", Some("r13"), 1, vec![h0]),
+        json!({"type":"assistant","requestRef":"r4","message":{"usage":{"input_tokens":100}}}),
+        json!({"type":"assistant","requestRef":"r5","message":{"usage":{"input_tokens":50}}}),
+    ]
+}
+
+fn chain_fixture() -> Context {
+    let s = Session {
+        agent: Agent::Claude,
+        subagent: false,
+    };
+    let mut d = Context::default();
+    for v in &chain_records() {
+        let in_window = !matches!(
+            v["id"].as_str(),
+            Some("r0" | "r1" | "r2" | "r10" | "r11" | "r13")
+        );
+        d.record(
+            &s,
+            &Record {
+                value: v,
+                in_window,
+            },
+        );
+    }
+    d
+}
+
+#[test]
+fn memoised_chains_match_direct_walk_across_truncation_missing_and_servers() {
+    let s = Session {
+        agent: Agent::Claude,
+        subagent: false,
+    };
+    let mut d = chain_fixture();
+    let mut fresh_missing = HashSet::new();
+    let mut cache = vec![None; d.cur.requests.len()];
+    let mut expected_missing = HashSet::new();
+    for i in 0..d.cur.requests.len() {
+        if !d.cur.requests[i].in_window {
+            continue;
+        }
+        let got = d.cur.request_parts(i, &mut cache, &mut fresh_missing);
+        let mut direct_msgs = Vec::new();
+        d.cur.each_message(i, |m| direct_msgs.push(m));
+        let mut direct_parts = d.cur.shape_list[d.cur.requests[i].shape].parts;
+        let mut direct_ok = true;
+        for m in direct_msgs {
+            match d.cur.messages[m as usize] {
+                Some(p) => direct_parts = add_parts(direct_parts, p),
+                None => {
+                    direct_ok = false;
+                    expected_missing.insert(m);
+                }
+            }
+        }
+        assert_eq!(
+            got.map(|(p, _)| p),
+            direct_ok.then_some(direct_parts),
+            "req {i}"
+        );
+    }
+    assert_eq!(fresh_missing, expected_missing);
+    d.end(&s);
+    assert_eq!((d.not_found, d.partly_rebuilt, d.measured.len()), (2, 4, 5));
+    let section = d.section(&Opts {
+        limit: 10,
+        ..Opts::default()
+    });
+    assert_eq!(
+        section.tables[1].rows.len(),
+        2,
+        "collapsed printed server name"
+    );
+}
+
+#[test]
+fn empty_prefix_and_missing_in_truncated_base_are_handled() {
+    let h = |c: char| format!("\"{}\"", c.to_string().repeat(64));
+    let (a, b, c) = (h('a'), h('b'), h('c'));
+    let mut f = file_of(&[
+        &format!(r#"{{"id":"r0","keep":0,"tail":[{a},{b}],"shapeHash":"s"}}"#),
+        &format!(r#"{{"id":"r1","base":"r0","keep":1,"tail":[{c}],"shapeHash":"s"}}"#),
+    ]);
+    // Provide only message 2 (`c`); message 0 (`a`) is missing.
+    f.messages[2] = Some([1; PARTS.len()]);
+    let mut cache = vec![None; f.requests.len()];
+    let mut missing = HashSet::new();
+    assert!(f.request_parts(1, &mut cache, &mut missing).is_none());
+    assert_eq!(missing.len(), 1);
+    assert!(missing.contains(&0));
+    // prefix_parts stops cleanly when `want` exceeds the root's messages.
+    let mut extra_missing = HashSet::new();
+    let (parts, ok) = f.prefix_parts(0, 5, &mut extra_missing);
+    assert!(!ok);
+    assert_eq!(parts, [0; PARTS.len()]);
+    assert!(extra_missing.contains(&0));
+    assert!(extra_missing.contains(&1));
+}
