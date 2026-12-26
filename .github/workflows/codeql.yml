@@ -17,96 +17,8 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # Run only the CodeQL languages a pull request can affect; pushes to main,
-  # scheduled runs, manual runs and any diff failure scan both languages.
-  changes:
-    name: Detect changed languages
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      run: ${{ steps.detect.outputs.run }}
-      languages: ${{ steps.detect.outputs.languages }}
-    steps:
-      - name: Check out source for pull request diff
-        id: checkout
-        if: github.event_name == 'pull_request'
-        continue-on-error: true
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 2
-          persist-credentials: false
-
-      - name: Select affected CodeQL languages
-        id: detect
-        shell: bash
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          CHECKOUT_OUTCOME: ${{ steps.checkout.outcome }}
-          BASE: ${{ github.event.pull_request.base.sha }}
-        run: |
-          set -euo pipefail
-          all='["rust","actions"]'
-          emit_all() {
-            {
-              echo "run=true"
-              echo "languages=$all"
-            } >> "$GITHUB_OUTPUT"
-            echo "CodeQL languages: rust, actions ($1)." >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          }
-          if [[ "$EVENT_NAME" != "pull_request" || "$CHECKOUT_OUTCOME" != "success" ]]; then
-            emit_all "full scan"
-          fi
-          if [[ ! "$BASE" =~ ^[0-9a-f]{40}$ ]] || ! parent=$(git rev-parse HEAD^) || [[ "$BASE" != "$parent" ]]; then
-            emit_all "base diff unavailable"
-          fi
-          diff_file=$(mktemp)
-          trap 'rm -f "$diff_file"' EXIT
-          if ! git -c core.quotepath=false diff -z --name-only --no-renames "$BASE" HEAD > "$diff_file"; then
-            emit_all "git diff failed"
-          fi
-          count=0
-          rust=0
-          actions=0
-          while IFS= read -r -d '' path; do
-            count=$((count + 1))
-            case "$path" in
-              .github/workflows/codeql.yml|.github/codeql/*)
-                rust=1; actions=1
-                ;;
-              .github/workflows/*|.github/actions/*|action.yml|*/action.yml|action.yaml|*/action.yaml)
-                actions=1
-                ;;
-              *.rs|Cargo.toml|*/Cargo.toml|Cargo.lock|*/Cargo.lock|rust-toolchain|*/rust-toolchain|rust-toolchain.toml|*/rust-toolchain.toml|.cargo/*|*/.cargo/*|src/prices.json)
-                rust=1
-                ;;
-            esac
-          done < "$diff_file"
-          if [[ "$count" -eq 0 ]]; then
-            emit_all "empty diff"
-          fi
-          langs=()
-          if (( rust )); then langs+=('"rust"'); fi
-          if (( actions )); then langs+=('"actions"'); fi
-          if [[ "${#langs[@]}" -eq 0 ]]; then
-            {
-              echo "run=false"
-              echo "languages=[]"
-            } >> "$GITHUB_OUTPUT"
-            echo "CodeQL skipped: no Rust or Actions files changed." >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          joined=$(IFS=,; printf '%s' "${langs[*]}")
-          {
-            echo "run=true"
-            echo "languages=[$joined]"
-          } >> "$GITHUB_OUTPUT"
-          echo "CodeQL languages: ${langs[*]//\"/}." >> "$GITHUB_STEP_SUMMARY"
-
   analyze:
     name: Analyze ${{ matrix.language }}
-    needs: changes
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.run != 'false') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -115,7 +27,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        language: ${{ fromJSON(needs.changes.result == 'success' && needs.changes.outputs.run == 'true' && needs.changes.outputs.languages != '' && needs.changes.outputs.languages != '[]' && needs.changes.outputs.languages || '["rust","actions"]') }}
+        language: [rust, actions]
     steps:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
