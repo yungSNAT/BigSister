@@ -66,6 +66,19 @@ impl Models {
         *self.otlp_dropped.entry(op).or_default() += 1;
     }
 
+    fn output_usd(&self, ts: Option<Timestamp>, reply: &Reply<'_>, prompt: u64) -> Option<f64> {
+        use crate::detectors::codex_usage::TimestampProvenance;
+        let prov = ts.map_or(TimestampProvenance::Unknown, |_| TimestampProvenance::Event);
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "token counts stay far below 2^52"
+        )]
+        let output = reply.output as f64;
+        self.prices
+            .output_usd_per_mtok_at(reply.model, ts, prov, reply.one_call.then_some(prompt))
+            .map(|rate| output * rate / 1e6)
+    }
+
     /// Counts a unique, in-window reply into its model, branch, day and session totals.
     pub(super) fn record_reply_at(
         &mut self,
@@ -81,14 +94,10 @@ impl Models {
             clippy::cast_precision_loss,
             reason = "token counts stay far below 2^52"
         )]
-        let [input, write, read, output] =
-            [reply.input, u.write, u.read, reply.output].map(|n| n as f64);
+        let [input, write, read] = [reply.input, u.write, u.read].map(|n| n as f64);
         let inputs = [input, write * write_mult, read * read_mult];
         let prompt = reply.input.saturating_add(u.write).saturating_add(u.read);
-        let output_usd = self
-            .prices
-            .output_usd_per_mtok(reply.model, reply.one_call.then_some(prompt))
-            .map(|rate| output * rate / 1e6);
+        let output_usd = self.output_usd(ts, reply, prompt);
         for (cost, tokens) in self.input_costs.iter_mut().zip(inputs) {
             cost.add(tokens, price);
         }
