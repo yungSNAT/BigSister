@@ -259,19 +259,16 @@ fn finite_numbers(json: &str) -> bool {
     true
 }
 
-fn extract_fields(fields: &BTreeMap<FieldName, &RawValue>, include_output: bool) -> PriceFields {
+fn extract_fields(fields: &BTreeMap<FieldName, &RawValue>) -> PriceFields {
     let primary = "input_cost_per_token";
     fields
         .iter()
         .filter_map(|(FieldName(bytes), value)| {
             let key = String::from_utf8(bytes.clone()).ok()?;
-            let input_tier =
-                key.ends_with("_tokens") && key.starts_with("input_cost_per_token_above_");
-            let output_tier = include_output
-                && key.ends_with("_tokens")
-                && key.starts_with("output_cost_per_token_above_");
-            let is_output = include_output && key == "output_cost_per_token";
-            if key != primary && !is_output && !input_tier && !output_tier {
+            let tier = key.ends_with("_tokens")
+                && (key.starts_with("input_cost_per_token_above_")
+                    || key.starts_with("output_cost_per_token_above_"));
+            if key != primary && key != "output_cost_per_token" && !tier {
                 return None;
             }
             let amount = value.get().parse::<f64>().ok()?;
@@ -281,7 +278,7 @@ fn extract_fields(fields: &BTreeMap<FieldName, &RawValue>, include_output: bool)
 }
 
 // Mirrors BigSister's runtime parser (`src/prices/effective.rs`): dated schedules
-// carry input rates and input prompt-size tiers only.
+// carry input and output rates, including prompt-size tiers.
 fn parse_effective_schedules(raw: &RawValue) -> Vec<EffectiveSchedule> {
     let Ok(items) = serde_json::from_str::<Vec<&RawValue>>(raw.get()) else {
         return Vec::new();
@@ -298,7 +295,7 @@ fn parse_effective_schedules(raw: &RawValue) -> Vec<EffectiveSchedule> {
             continue;
         };
         if let Some(effective_from) = parse_rfc3339_utc_secs(&from_str) {
-            let fields = extract_fields(&map, false);
+            let fields = extract_fields(&map);
             if fields.contains_key("input_cost_per_token") {
                 schedules.push(EffectiveSchedule {
                     effective_from,
@@ -321,7 +318,7 @@ fn prices(
             continue;
         }
         let map = serde_json::from_str::<BTreeMap<FieldName, &RawValue>>(entry.get())?;
-        let flat = extract_fields(&map, true);
+        let flat = extract_fields(&map);
         let schedules = if read_schedules {
             map.get(&FieldName(b"effective_schedules".to_vec()))
                 .map_or_else(Vec::new, |raw| parse_effective_schedules(raw))

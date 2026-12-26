@@ -14,7 +14,7 @@ use serde_json::value::RawValue;
 
 use crate::detectors::codex_usage::TimestampProvenance;
 
-use super::{BASE, Reader, parse_usd_mtok, thousands, tier};
+use super::{BASE, OUTPUT, Rates, Reader, is_price, parse_rates};
 
 /// One effective-dated price schedule for a model.
 #[derive(Debug, PartialEq)]
@@ -22,6 +22,13 @@ pub(super) struct EffectiveSchedule {
     pub(super) effective_from: Timestamp,
     pub(super) usd_per_mtok: f64,
     pub(super) above: Vec<(u64, f64)>,
+    pub(super) output: Rates,
+}
+
+impl EffectiveSchedule {
+    pub(super) fn output_rate_for(&self, prompt: Option<u64>) -> Option<f64> {
+        rate_with_tiers(self.output.base?, &self.output.above, || prompt)
+    }
 }
 
 /// Applies context-tier lookup (`tokens > threshold`) on a sorted `above` slice.
@@ -38,17 +45,11 @@ pub(super) fn rate_with_tiers(
     Some(above[..below].last().map_or(base_usd, |&(_, usd)| usd))
 }
 
-/// Selects the applicable rate from sorted `schedules` at `(ts, provenance)`.
-///
-/// Returns `None` when the timestamp is absent or inferred (`FileMtime` / `Unknown`)
-/// so historical usage is never silently priced at contemporary rates, or when `ts`
-/// precedes the earliest known `effective_from` instant.
-pub(super) fn select_effective_rate(
+fn select_schedule(
     schedules: &[EffectiveSchedule],
     ts: Option<Timestamp>,
     provenance: TimestampProvenance,
-    prompt_tokens: impl FnOnce() -> Option<u64>,
-) -> Option<f64> {
+) -> Option<&EffectiveSchedule> {
     let trusted = matches!(
         provenance,
         TimestampProvenance::Event
@@ -60,8 +61,32 @@ pub(super) fn select_effective_rate(
     if idx == 0 {
         return None;
     }
-    let schedule = &schedules[idx - 1];
+    Some(&schedules[idx - 1])
+}
+
+/// Selects the applicable input rate from sorted `schedules` at `(ts, provenance)`.
+///
+/// Returns `None` when the timestamp is absent or inferred (`FileMtime` / `Unknown`)
+/// so historical usage is never silently priced at contemporary rates, or when `ts`
+/// precedes the earliest known `effective_from` instant.
+pub(super) fn select_effective_rate(
+    schedules: &[EffectiveSchedule],
+    ts: Option<Timestamp>,
+    provenance: TimestampProvenance,
+    prompt_tokens: impl FnOnce() -> Option<u64>,
+) -> Option<f64> {
+    let schedule = select_schedule(schedules, ts, provenance)?;
     rate_with_tiers(schedule.usd_per_mtok, &schedule.above, prompt_tokens)
+}
+
+/// Selects the applicable output rate from sorted `schedules` at `(ts, provenance)`.
+pub(super) fn select_effective_output_rate(
+    schedules: &[EffectiveSchedule],
+    ts: Option<Timestamp>,
+    provenance: TimestampProvenance,
+    prompt: Option<u64>,
+) -> Option<f64> {
+    select_schedule(schedules, ts, provenance)?.output_rate_for(prompt)
 }
 
 #[derive(Default)]
@@ -115,7 +140,7 @@ impl<'de> Visitor<'de> for ScheduleObj {
             }
             if key == "effective_from" {
                 out.effective_from = Some(map.next_value()?);
-            } else if key == BASE || tier(&key).is_some() {
+            } else if is_price(&key) {
                 out.prices.insert(key, map.next_value()?);
             } else {
                 let inner = map.next_value_seed(Reader(false))?;
@@ -183,27 +208,14 @@ fn parse_one_schedule(
             "{label}: duplicate effective_from instant '{ts_str}'"
         ));
     }
-    let mut base = None;
-    let mut above = Vec::new();
-    for (field, written) in &item.prices {
-        let most = match tier(field) {
-            None => None,
-            Some(n) => Some(thousands(n).ok_or_else(|| {
-                format!("{label}: {field}: a tier is written input_cost_per_token_above_<N>k_tokens, N a whole number")
-            })?),
-        };
-        let usd = parse_usd_mtok(&label, field, written.get())?;
-        match most {
-            None => base = Some(usd),
-            Some(most) => above.push((most, usd)),
-        }
-    }
+    let Rates { base, above } = parse_rates(&label, &item.prices, BASE)?;
     let usd_per_mtok = base.ok_or_else(|| format!("{label}: missing {BASE}"))?;
-    above.sort_by_key(|&(most, _)| most);
+    let output = parse_rates(&label, &item.prices, OUTPUT)?;
     Ok(EffectiveSchedule {
         effective_from,
         usd_per_mtok,
         above,
+        output,
     })
 }
 
