@@ -73,7 +73,7 @@ jobs:
                 code=true
                 break
                 ;;
-              README.md|llms.txt|SECURITY.md|NOTICE|LICENSE|PORTING.md|docs/*.md|.github/assets/*.svg|skills/*.md)
+              README.md|llms.txt|SECURITY.md|CONTRIBUTING.md|NOTICE|LICENSE|PORTING.md|.codacy.yaml|.coderabbit.yaml|.pr_agent.toml|docs/*.md|.github/assets/*.svg|skills/*.md)
                 ;;
               *)
                 code=true
@@ -105,16 +105,44 @@ jobs:
       # The published coverage includes the Unix and Windows code paths.
       - name: Install the pinned cargo-llvm-cov
         if: runner.os != 'macOS'
-        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
+        uses: taiki-e/install-action@22bcfa50df7492e061fabef284e558f934ac863e # v2.91.9
         with:
           tool: cargo-llvm-cov@0.9.4
           fallback: none
       # rustup installs the toolchain pinned in rust-toolchain.toml.
       - name: Install the Rust toolchain
         run: rustup toolchain install
+      # Configure rust-lld before Swatinem/rust-cache so its key hashes the linker.
+      - name: Configure rust-lld linker
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          host="$(rustc -vV | sed -n 's/^host: //p' | tr -d '\r')"
+          lld="$(cygpath -w "$(rustc --print sysroot | tr -d '\r')/lib/rustlib/$host/bin")\\rust-lld.exe"
+          if [[ "$host" == "x86_64-pc-windows-msvc" && -f "$lld" ]]; then
+            echo "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$lld" >> "$GITHUB_ENV"
+            echo "Using rust-lld at $lld"
+          else
+            echo "Skipping rust-lld for $host; using default linker."
+          fi
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          workspaces: |
+            .
+            tools/check-prices-drift
+          cache-bin: ${{ runner.os != 'Windows' }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      # Pull requests skip full LTO for faster compilation; set after rust-cache
+      # so PRs still restore main's cache whilst main keeps Cargo.toml lto = true.
+      - name: Use fast release profile on pull requests
+        if: github.event_name == 'pull_request'
+        shell: bash
+        run: |
+          {
+            echo "CARGO_PROFILE_RELEASE_LTO=false"
+            echo "CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16"
+          } >> "$GITHUB_ENV"
       - name: Check the crate
         run: |
           cargo fmt --check
@@ -237,7 +265,7 @@ jobs:
           pattern: coverage*
           path: reports
       - if: needs.check-ubuntu.result == 'success'
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           use_oidc: true
           version: v11.3.2
@@ -246,7 +274,7 @@ jobs:
           fail_ci_if_error: true
       - name: Notify Codecov of docs-only skip
         if: needs.check-ubuntu.result == 'skipped'
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           use_oidc: true
           version: v11.3.2
@@ -281,7 +309,7 @@ jobs:
           pattern: coverage*
           path: reports
       - if: needs.check-ubuntu.result == 'success'
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           use_oidc: false
           version: v11.3.2
@@ -290,7 +318,7 @@ jobs:
           fail_ci_if_error: true
       - name: Notify Codecov of docs-only skip
         if: needs.check-ubuntu.result == 'skipped'
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@84b928902c8a96b3233d9019a0c1384c2a593d32 # v7.2.0
         with:
           use_oidc: false
           version: v11.3.2

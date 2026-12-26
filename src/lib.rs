@@ -415,25 +415,8 @@ type Roots = (Vec<(Agent, PathBuf)>, Vec<String>);
 pub(crate) fn allows_agent(cli: &Cli, agent: Agent) -> bool {
     match cli.agent {
         AgentChoice::All => true,
-        AgentChoice::Claude => agent == Agent::Claude,
-        AgentChoice::Codex => agent == Agent::Codex,
-        AgentChoice::Pi => agent == Agent::Pi,
-        AgentChoice::Opencode => agent == Agent::OpenCode,
-        AgentChoice::Gemini => agent == Agent::Gemini,
-        AgentChoice::Qwen => agent == Agent::Qwen,
-        AgentChoice::Antigravity => {
-            matches!(agent, Agent::Antigravity | Agent::AntigravityCli)
-        }
-        AgentChoice::AntigravityDesktop => agent == Agent::Antigravity,
-        AgentChoice::AntigravityCli => agent == Agent::AntigravityCli,
-        AgentChoice::Cline => agent == Agent::Cline,
-        AgentChoice::Cursor => agent == Agent::Cursor,
-        AgentChoice::CopilotCli => agent == Agent::CopilotCli,
-        AgentChoice::CopilotVscode => agent == Agent::CopilotVscode,
-        AgentChoice::CopilotApp => agent == Agent::CopilotApp,
-        AgentChoice::Hermes => agent == Agent::Hermes,
-        AgentChoice::Openclaw => agent == Agent::OpenClaw,
-        AgentChoice::Otlp => agent == Agent::Otlp,
+        AgentChoice::Antigravity => matches!(agent, Agent::Antigravity | Agent::AntigravityCli),
+        _ => single_agent(cli) == Some(agent),
     }
 }
 

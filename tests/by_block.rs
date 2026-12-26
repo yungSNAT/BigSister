@@ -1,30 +1,12 @@
 //! Integration tests for `models --by-block` rolling 5-hour UTC billing windows.
 
-use std::path::PathBuf;
+#[path = "support/test_dir.rs"]
+mod test_dir;
+
 use std::process::Command;
 
 use serde_json::{Value, json};
-
-struct TempDir(PathBuf);
-
-impl TempDir {
-    fn new(tag: &str) -> Self {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("clock")
-            .as_nanos();
-        let path =
-            std::env::temp_dir().join(format!("bigsister-{tag}-{}-{nanos}", std::process::id()));
-        std::fs::create_dir_all(&path).expect("mkdir");
-        Self(path)
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
+use test_dir::TestDir;
 
 fn run_models(args: &[&str]) -> Value {
     let out = Command::new(env!("CARGO_BIN_EXE_bigsister"))
@@ -63,9 +45,16 @@ fn reply_line(ts: &str, id: &str, input: u64, write: u64, read: u64, output: u64
     .to_string()
 }
 
-fn three_reply_fixture(tag: &str) -> TempDir {
-    let dir = TempDir::new(tag);
-    let proj = dir.0.join("proj");
+fn three_reply_fixture(tag: &str) -> TestDir {
+    let dir = TestDir::new(std::env::temp_dir().join(format!(
+        "bigsister-{tag}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos()
+    )));
+    let proj = dir.join("proj");
     std::fs::create_dir_all(&proj).expect("mkdir");
     let lines = [
         reply_line("2026-11-01T02:15:00Z", "m1", 100_000, 0, 0, 1_000),
@@ -114,7 +103,7 @@ fn sample_models_by_block_adds_table_and_note_only_when_requested() {
 #[test]
 fn rolling_five_hour_blocks_cluster_and_price_at_usd_rate() {
     let dir = three_reply_fixture("by-block-usd");
-    let root = dir.0.to_str().expect("utf-8 path");
+    let root = dir.to_str().expect("utf-8 path");
     let doc = run_models(&[
         "models",
         "--agent",
@@ -147,7 +136,7 @@ fn rolling_five_hour_blocks_cluster_and_price_at_usd_rate() {
 #[test]
 fn rolling_five_hour_blocks_respect_limit_and_share_redaction() {
     let dir = three_reply_fixture("by-block-lim");
-    let root = dir.0.to_str().expect("utf-8 path");
+    let root = dir.to_str().expect("utf-8 path");
     let limited = run_models(&[
         "models",
         "--agent",

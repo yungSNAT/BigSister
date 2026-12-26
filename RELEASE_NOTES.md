@@ -1,3 +1,24 @@
+# v0.13.0
+
+BigSister v0.13.0 adds input cost and cache breakdowns, reports verified output prices without guessing tiers from summed usage, reads Reformed Agent homes by default whilst recognising Gemini and Qwen child sessions, and tightens scan, stranded, baseline, path-prefix and detector accuracy. Report counts, cost estimates and `--fail-on` results can differ from v0.12.0 on the same transcripts.
+
+## New since v0.12.0
+
+- Input cost and cache breakdown (`#248`): reports now break down input costs and cache use across sessions.
+- Verified output pricing (`#257`): reports verified output prices and stops guessing price tiers from summed usage.
+- Reformed Agent and child session discovery (`#256`): reads Reformed Agent homes by default and recognises Gemini and Qwen child sessions.
+
+## Changed behaviour
+
+- Scan, stranded, baseline and path-prefix hardening (`#260`): hardens directory scans, `stranded`, `baseline` output and Windows/NT path-prefix handling.
+- Tighter `rereads` tracking (`#241`, `#242`, `#244`): keeps prior reads across agent-specific lookup tools, documents when `rereads` can miss a file change and forgets unchanged reads across unresolved Codex writes.
+- More accurate failure, exit-mask, truncation and Codex detection (`#243`, `#246`, `#254`, `#255`): matches reported failures to the commands that produced them, detects exit masks inside shell and SSH commands, counts only real cut notices as truncated output and judges Codex commands by what the cell and shell ran.
+
+## Maintenance
+
+- Dependencies, pins, badges and documentation (`#245`, `#247`, `#249`, `#250`, `#252`, `#253`, `#259`, `#264`, `#269`): refreshes Rust dependencies and pinned workflow actions, updates README badges and banners, adds Homebrew tap install instructions and updates CI pins.
+- CI and refactors (`#251`, `#258`, `#261`, `#263`, `#266`, `#267`, `#268`): schedules SQLite journal mode tests independently, shards PR mutation testing dynamically, removes the unwired Codex usage accounting module and reuses `sqlite_snapshot`, `single_agent` and `TestDir`.
+
 # v0.12.0
 
 BigSister v0.12.0 adds rolling 5-hour UTC billing windows (`--by-block`) and the compact `bigsister statusline` readout, widens `pipes` runner, filter, error-line and quoted-wait recognition, and tightens `rereads` directory, `sed` and path normalisation. `pipes` and `rereads` counts and `--fail-on` results can differ from v0.11.0 on the same transcripts.
