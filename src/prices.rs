@@ -188,7 +188,7 @@ impl Prices {
             Source::Bundled => None,
             Source::File(file) => Some(format!("the price file {file}, given with --prices")),
             Source::Fetched(day) => Some(format!(
-                "prices fetched from {} on {day} (UTC) with --prices-update",
+                "prices fetched from {} on {day} (UTC) with --prices-update, or the bundled price of a model they lack",
                 update::URL
             )),
         }
@@ -213,7 +213,7 @@ impl Prices {
         let lacking = if matches!(self.source, Source::File(_)) {
             "the file gives no price"
         } else {
-            "those prices leave out"
+            "neither those prices nor the bundled ones hold"
         };
         format!(
             "Dollars (usd est) price the characters of each estimate, divided by 4, once as uncached input at the price of the model whose reply read them in {source}: an illustration, not a bill. Cached re-sends cost less and text kept in context costs again in later turns. Unpriced tokens est are those read by a model {lacking}, by a model priced by prompt size whose prompt size is not recorded, or by no reply, and add no dollars."
