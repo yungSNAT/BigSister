@@ -624,6 +624,8 @@ fn add_defaults(
         paths.push(vscode_cline_tasks_root(home));
     } else {
         paths.push(PathBuf::from(home).join(".reformed-agent"));
+        // Reformed Agent's earlier home, which an upgrade in place keeps using.
+        paths.push(PathBuf::from(home).join(".hermes-agent-ultra"));
     }
     let mut found = false;
     let mut unreadable = Vec::new();

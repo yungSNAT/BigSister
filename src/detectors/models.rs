@@ -36,7 +36,9 @@ pub(super) fn cache_rates(
 ) -> (f64, f64, Option<f64>) {
     let id = model.rsplit('/').next().unwrap_or_default();
     let id = match id.split_once('.') {
-        Some(("us" | "eu" | "apac" | "global", name)) => name.strip_prefix("anthropic."),
+        Some(("us" | "us-gov" | "ca" | "eu" | "apac" | "au" | "in" | "jp" | "global", name)) => {
+            name.strip_prefix("anthropic.")
+        }
         _ => id.strip_prefix("anthropic."),
     }
     .unwrap_or(id);
@@ -49,8 +51,12 @@ pub(super) fn cache_rates(
 
 /// Cache reads as a multiple of the uncached input price, by the unprefixed model id, from
 /// <https://platform.claude.com/docs/en/about-claude/pricing> as read on 22 December 2026.
+/// Providers also write an id as `claude-opus-5-6@default`, `claude-opus-5.6` or
+/// `claude-opus-5-6-fast`.
 fn read_multiplier(model: &str) -> f64 {
-    match model {
+    let id = model.split('@').next().unwrap_or_default();
+    let id = id.trim_end_matches("-fast").replace('.', "-");
+    match id.as_str() {
         "claude-fable-5-2" | "claude-mythos-5-2" | "claude-fable-5-1" | "claude-mythos-5-1" => {
             0.025
         }

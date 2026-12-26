@@ -477,6 +477,15 @@ fn provider_prefixes_preserve_claude_cache_read_discounts() {
         ("eu.anthropic.claude-opus-5-5", 2.1),
         ("apac.anthropic.claude-fable-5-1", 2.05),
         ("global.anthropic.claude-mythos-5-2", 2.05),
+        ("au.anthropic.claude-opus-5-6", 2.1),
+        ("jp.anthropic.claude-sonnet-5-6", 2.1),
+        ("us-gov.anthropic.claude-opus-5-5", 2.1),
+        ("in.anthropic.claude-sonnet-5-5", 2.1),
+        ("ca.anthropic.claude-haiku-4-5", 2.2),
+        ("vertex_ai/claude-opus-5-6@default", 2.1),
+        ("claude-haiku-4-5@20251001", 2.2),
+        ("openrouter/anthropic/claude-fable-5.2", 2.05),
+        ("azure_ai/claude-mythos-5-2-fast", 2.05),
     ] {
         let (usd, unpriced) = cost_of(Prices::bundled(), model, [0, 1_000_000], None);
         assert_eq!(unpriced, 0, "{model}");

@@ -230,16 +230,27 @@ fn read_capped(r: impl Read, cap: u64) -> Result<Vec<u8>, String> {
 }
 
 /// The models a fetched price file prices, all or nothing. It must parse as a `--prices`
-/// file does, except that a malformed entry of a model not bundled is skipped; an entry
+/// file does, except that a malformed entry of a model not bundled is skipped; it must
+/// price a bundled model, and every one it prices must keep exactly its bundled
+/// prompt-size tiers, and a price at each, and its base price, within a factor of 10 of
+/// the bundled one, which catches a file of another shape or unit; and an entry
 /// whose input is priced 0, or whose input or output is priced above
 /// [`MOST_USD_PER_MTOK`], at any prompt size, is dropped, so it reads as unpriced (output
-/// can be free, as an embedding model's is); and every bundled model must keep exactly its
-/// bundled prompt-size tiers, and a price at each, and its base price, within a factor of
-/// 10 of the bundled one, which catches a file of another shape or unit.
+/// can be free, as an embedding model's is).
 fn checked(bytes: &[u8]) -> Result<HashMap<String, Price>, String> {
     let text = std::str::from_utf8(bytes).map_err(|_| "not UTF-8 text".to_owned())?;
     let bundled = Prices::bundled_file();
     let mut models = parse(text, |model| !bundled.contains_key(model))?;
+    let mut compared = false;
+    for (model, want) in &bundled {
+        if let Some(got) = models.get(model) {
+            check_bundled_model(model, want, got)?;
+            compared = true;
+        }
+    }
+    if !compared {
+        return Err("no bundled model has a price".to_owned());
+    }
     models.retain(|_, p| {
         let mut output = p
             .output
@@ -255,13 +266,19 @@ fn checked(bytes: &[u8]) -> Result<HashMap<String, Price>, String> {
             .all(|usd| usd > 0.0 && usd <= MOST_USD_PER_MTOK)
             && output.all(|usd| usd <= MOST_USD_PER_MTOK)
     });
-    for (model, bundled) in bundled {
-        let got = models
-            .get(&model)
-            .ok_or_else(|| format!("{model}, a bundled model, has no usable price"))?;
-        check_bundled_model(&model, &bundled, got)?;
-    }
     Ok(models)
+}
+
+/// The [`checked`] prices fetched on `day`, with the bundled price of each bundled model
+/// they leave out: LiteLLM's file has some only under a provider's prefix (`xai/grok-4.7`).
+fn with_bundled(mut models: HashMap<String, Price>, day: Date) -> Prices {
+    for (model, price) in Prices::bundled().models {
+        models.entry(model).or_insert(price);
+    }
+    Prices {
+        models,
+        source: Source::Fetched(shown(day)),
+    }
 }
 
 fn check_ratio(model: &str, prompt: &str, want: f64, usd: f64) -> Result<(), String> {
@@ -409,10 +426,7 @@ fn keep(
         let _ = std::fs::remove_file(&part);
     }
     sweep(dir);
-    Ok(Prices {
-        models,
-        source: Source::Fetched(shown(kept?)),
-    })
+    Ok(with_bundled(models, kept?))
 }
 
 /// Removes the part files in `dir` last written over a day ago, which a run stopped
@@ -454,10 +468,7 @@ fn kept(
                 return Ok(None);
             }
             let models = checked(&read_capped(f, CAP)?)?;
-            Ok(Some(Prices {
-                models,
-                source: Source::Fetched(shown(day)),
-            }))
+            Ok(Some(with_bundled(models, day)))
         }),
     };
     read.map_err(|e| format!("kept prices {} not used: {e}", from_home(file, home)))

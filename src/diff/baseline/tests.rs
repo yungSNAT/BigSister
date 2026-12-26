@@ -336,6 +336,83 @@ fn agent_from_name_maps_all_known_agents() {
 }
 
 #[test]
+fn an_agent_scope_accepts_only_its_own_files() {
+    let antigravity = ["antigravity-desktop", "antigravity-cli"];
+    for (scope, own) in [
+        ("antigravity", &antigravity[..]),
+        ("antigravitydesktop", &antigravity[..1]),
+        ("antigravitycli", &antigravity[1..]),
+        ("copilotcli", &["copilot-cli"]),
+        ("copilotvscode", &["copilot-vscode"]),
+        ("copilotapp", &["copilot-app"]),
+    ] {
+        let mut b = sample_baseline(1, 0, 1, scope, "bundled", None, Some("a".repeat(64)));
+        for name in [
+            "antigravity-desktop",
+            "antigravity-cli",
+            "copilot-cli",
+            "copilot-vscode",
+            "copilot-app",
+            "claude",
+        ] {
+            b.files_by_agent = BTreeMap::from([(name.to_owned(), 1)]);
+            assert_eq!(b.validate().is_ok(), own.contains(&name), "{scope} {name}");
+        }
+    }
+}
+
+#[test]
+fn a_malformed_baseline_field_is_named() {
+    let valid = sample_baseline(1, 0, 1, "all", "bundled", None, Some("a".repeat(64)))
+        .to_json()
+        .unwrap();
+    for (field, value, err) in [
+        ("", json!([]), "baseline b must be a JSON object"),
+        (
+            "/saved_at",
+            json!(1),
+            "missing string 'saved_at' in baseline b",
+        ),
+        (
+            "/usd_per_mtok",
+            json!("5"),
+            "invalid number 'usd_per_mtok' in baseline b",
+        ),
+        (
+            "/pricing_fingerprint",
+            json!(5),
+            "invalid string 'pricing_fingerprint' in baseline b",
+        ),
+        (
+            "/files_by_agent",
+            json!([]),
+            "missing object 'files_by_agent' in baseline b",
+        ),
+        (
+            "/files_by_agent",
+            json!({"claude": u64::MAX, "codex": 1}),
+            "files_by_agent sum overflow",
+        ),
+        ("/snapshot", json!(null), "missing snapshot object in b"),
+        (
+            "/snapshot/turns",
+            json!(-1),
+            "missing integer 'turns' in baseline b",
+        ),
+        (
+            "/snapshot/input_usd",
+            json!("1"),
+            "missing finite number 'input_usd' in baseline b",
+        ),
+    ] {
+        let mut bad = valid.clone();
+        *bad.pointer_mut(field).expect(field) = value;
+        let got = SavedBaseline::from_json(&bad, "b").err();
+        assert_eq!(got.as_deref(), Some(err), "{field}");
+    }
+}
+
+#[test]
 fn baseline_validates_saved_at_basis_and_sanitises_labels() {
     let dir = temp_dir("sanitise");
     let fp = Some("a".repeat(64));
