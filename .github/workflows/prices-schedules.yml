@@ -34,5 +34,5 @@ jobs:
           cargo run --locked --manifest-path tools/check-prices-drift/Cargo.toml -- \
             --bundled src/prices.json --genai-prices anthropic.yml google.yml openai.yml x_ai.yml \
             --as-of "$(date -u +%F)" --json > schedules.json || status=$?
-          { echo '```json'; cat schedules.json; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          { echo '````json'; cat schedules.json; echo '````'; } >> "$GITHUB_STEP_SUMMARY"
           exit "$status"

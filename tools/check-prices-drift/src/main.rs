@@ -33,18 +33,26 @@ struct Args {
 type PriceFields = BTreeMap<String, f64>;
 type Flagged = BTreeMap<String, Value>;
 
+struct EffectiveSchedule {
+    effective_from: i64,
+    fields: PriceFields,
+}
+
 struct BundledModel {
     flat: PriceFields,
-    schedules: Vec<(String, PriceFields)>,
+    schedules: Vec<EffectiveSchedule>,
 }
 
 impl BundledModel {
-    fn rates_on(&self, date: &str) -> &PriceFields {
+    fn rates_on(&self, utc_secs: i64) -> Option<&PriceFields> {
+        if self.schedules.is_empty() {
+            return Some(&self.flat);
+        }
         self.schedules
             .iter()
-            .filter(|(from, _)| from.as_str() <= date)
-            .max_by(|(a, _), (b, _)| a.cmp(b))
-            .map_or(&self.flat, |(_, fields)| fields)
+            .filter(|s| s.effective_from <= utc_secs)
+            .max_by_key(|s| s.effective_from)
+            .map(|s| &s.fields)
     }
 }
 
@@ -63,26 +71,94 @@ fn days_in_month(year: u32, month: u32) -> u32 {
     }
 }
 
+fn parse_ascii_u32(slice: &str) -> Option<u32> {
+    if slice.bytes().all(|b| b.is_ascii_digit()) {
+        slice.parse().ok()
+    } else {
+        None
+    }
+}
+
+fn civil_days(year: u32, month: u32, day: u32) -> i64 {
+    let y = i64::from(year) - i64::from(month <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let m = i64::from(month);
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + i64::from(day) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+fn parse_date_secs(text: &str) -> Option<i64> {
+    if text.len() != 10 || text.as_bytes()[4] != b'-' || text.as_bytes()[7] != b'-' {
+        return None;
+    }
+    let year = parse_ascii_u32(&text[..4])?;
+    let month = parse_ascii_u32(&text[5..7])?;
+    let day = parse_ascii_u32(&text[8..10])?;
+    if year >= 1 && (1..=12).contains(&month) && (1..=days_in_month(year, month)).contains(&day) {
+        Some(civil_days(year, month, day) * 86_400)
+    } else {
+        None
+    }
+}
+
 // Dates compare as text, so require a valid zero-padded calendar YYYY-MM-DD.
 fn iso_date(text: &str) -> Result<String, String> {
-    let valid = text.len() == 10
-        && text.as_bytes()[4] == b'-'
-        && text.as_bytes()[7] == b'-'
-        && text[..4]
-            .parse::<u32>()
-            .ok()
-            .zip(text[5..7].parse::<u32>().ok())
-            .zip(text[8..10].parse::<u32>().ok())
-            .is_some_and(|((year, month), day)| {
-                year >= 1
-                    && (1..=12).contains(&month)
-                    && (1..=days_in_month(year, month)).contains(&day)
-            });
-    if valid {
+    if parse_date_secs(text).is_some() {
         Ok(text.to_owned())
     } else {
         Err("expected YYYY-MM-DD".to_owned())
     }
+}
+
+fn parse_rfc3339_offset(tail: &str) -> Option<i64> {
+    if tail == "Z" || tail == "z" {
+        return Some(0);
+    }
+    let sign = match tail.as_bytes().first() {
+        Some(b'+') => 1_i64,
+        Some(b'-') => -1_i64,
+        _ => return None,
+    };
+    if tail.len() != 6 || tail.as_bytes()[3] != b':' {
+        return None;
+    }
+    let oh = parse_ascii_u32(&tail[1..3])?;
+    let om = parse_ascii_u32(&tail[4..6])?;
+    if oh <= 23 && om <= 59 {
+        Some(sign * (i64::from(oh) * 3600 + i64::from(om) * 60))
+    } else {
+        None
+    }
+}
+
+fn parse_rfc3339_utc_secs(text: &str) -> Option<i64> {
+    let day_secs = parse_date_secs(text.get(..10)?)?;
+    let sep = *text.as_bytes().get(10)?;
+    if !matches!(sep, b'T' | b't' | b' ') {
+        return None;
+    }
+    let time = text.get(11..19)?;
+    if time.as_bytes()[2] != b':' || time.as_bytes()[5] != b':' {
+        return None;
+    }
+    let hour = parse_ascii_u32(&time[..2])?;
+    let min = parse_ascii_u32(&time[3..5])?;
+    let sec = parse_ascii_u32(&time[6..8])?;
+    if hour > 23 || min > 59 || sec > 59 {
+        return None;
+    }
+    let mut rest = &text[19..];
+    if let Some(after_dot) = rest.strip_prefix('.') {
+        let digits = after_dot.bytes().take_while(u8::is_ascii_digit).count();
+        if digits == 0 {
+            return None;
+        }
+        rest = &after_dot[digits..];
+    }
+    let offset = parse_rfc3339_offset(rest)?;
+    Some(day_secs + i64::from(hour) * 3600 + i64::from(min) * 60 + i64::from(sec) - offset)
 }
 
 // Price keys are ASCII. A metadata key with an escaped lone surrogate should
@@ -136,6 +212,7 @@ fn read_catalogue(
     path: &Path,
     root: &Path,
     label: &str,
+    read_schedules: bool,
 ) -> Result<BTreeMap<String, BundledModel>, String> {
     let input = format!("{label} ({})", path.display());
     let text = read_text(path, root, &input)?;
@@ -150,7 +227,7 @@ fn read_catalogue(
         return Err(format!("{input} must be a JSON object"));
     }
     serde_json::from_str(value.get())
-        .and_then(prices)
+        .and_then(|cat| prices(cat, read_schedules))
         .map_err(parse_error)
 }
 
@@ -182,16 +259,19 @@ fn finite_numbers(json: &str) -> bool {
     true
 }
 
-fn extract_fields(fields: &BTreeMap<FieldName, &RawValue>) -> PriceFields {
+fn extract_fields(fields: &BTreeMap<FieldName, &RawValue>, include_output: bool) -> PriceFields {
     let primary = "input_cost_per_token";
     fields
         .iter()
         .filter_map(|(FieldName(bytes), value)| {
             let key = String::from_utf8(bytes.clone()).ok()?;
-            let tier = key.ends_with("_tokens")
-                && (key.starts_with("input_cost_per_token_above_")
-                    || key.starts_with("output_cost_per_token_above_"));
-            if key != primary && key != "output_cost_per_token" && !tier {
+            let input_tier =
+                key.ends_with("_tokens") && key.starts_with("input_cost_per_token_above_");
+            let output_tier = include_output
+                && key.ends_with("_tokens")
+                && key.starts_with("output_cost_per_token_above_");
+            let is_output = include_output && key == "output_cost_per_token";
+            if key != primary && !is_output && !input_tier && !output_tier {
                 return None;
             }
             let amount = value.get().parse::<f64>().ok()?;
@@ -200,7 +280,9 @@ fn extract_fields(fields: &BTreeMap<FieldName, &RawValue>) -> PriceFields {
         .collect()
 }
 
-fn parse_effective_schedules(raw: &RawValue) -> Vec<(String, PriceFields)> {
+// Mirrors BigSister's runtime parser (`src/prices/effective.rs`): dated schedules
+// carry input rates and input prompt-size tiers only.
+fn parse_effective_schedules(raw: &RawValue) -> Vec<EffectiveSchedule> {
     let Ok(items) = serde_json::from_str::<Vec<&RawValue>>(raw.get()) else {
         return Vec::new();
     };
@@ -215,12 +297,13 @@ fn parse_effective_schedules(raw: &RawValue) -> Vec<(String, PriceFields)> {
         let Ok(from_str) = serde_json::from_str::<String>(from_raw.get()) else {
             continue;
         };
-        if let Some(prefix) = from_str.get(..10)
-            && iso_date(prefix).is_ok()
-        {
-            let fields = extract_fields(&map);
+        if let Some(effective_from) = parse_rfc3339_utc_secs(&from_str) {
+            let fields = extract_fields(&map, false);
             if fields.contains_key("input_cost_per_token") {
-                schedules.push((prefix.to_owned(), fields));
+                schedules.push(EffectiveSchedule {
+                    effective_from,
+                    fields,
+                });
             }
         }
     }
@@ -229,6 +312,7 @@ fn parse_effective_schedules(raw: &RawValue) -> Vec<(String, PriceFields)> {
 
 fn prices(
     catalogue: BTreeMap<String, &RawValue>,
+    read_schedules: bool,
 ) -> serde_json::Result<BTreeMap<String, BundledModel>> {
     let primary = "input_cost_per_token";
     let mut priced = BTreeMap::new();
@@ -237,11 +321,14 @@ fn prices(
             continue;
         }
         let map = serde_json::from_str::<BTreeMap<FieldName, &RawValue>>(entry.get())?;
-        let flat = extract_fields(&map);
-        let schedules = map
-            .get(&FieldName(b"effective_schedules".to_vec()))
-            .map_or_else(Vec::new, |raw| parse_effective_schedules(raw));
-        if flat.contains_key(primary) {
+        let flat = extract_fields(&map, true);
+        let schedules = if read_schedules {
+            map.get(&FieldName(b"effective_schedules".to_vec()))
+                .map_or_else(Vec::new, |raw| parse_effective_schedules(raw))
+        } else {
+            Vec::new()
+        };
+        if flat.contains_key(primary) || !schedules.is_empty() {
             priced.insert(model, BundledModel { flat, schedules });
         }
     }
@@ -272,7 +359,7 @@ fn matches_rule(rule: &Value, id: &str) -> bool {
         return items.iter().any(|sub| matches_rule(sub, id));
     }
     if let Some(items) = map.get("and").and_then(Value::as_array) {
-        return items.iter().all(|sub| matches_rule(sub, id));
+        return !items.is_empty() && items.iter().all(|sub| matches_rule(sub, id));
     }
     false
 }
@@ -321,37 +408,42 @@ fn record_schedule_diff(
     id: &str,
     model: &BundledModel,
     entry: &Value,
-    check_date: &str,
+    check_secs: i64,
     found: &mut Flagged,
-) {
-    let own = model.rates_on(check_date);
+) -> bool {
+    let empty = PriceFields::new();
+    let own = model.rates_on(check_secs).unwrap_or(&empty);
     let rates = genai_rates(&entry["prices"]);
-    if rates.iter().any(|(key, usd)| {
+    let differs = rates.iter().any(|(key, usd)| {
         own.get(key)
             .is_none_or(|bundled_usd| (bundled_usd - usd).abs() * 1e6 > 1e-9)
-    }) {
+    });
+    if differs {
         found.insert(
             id.to_owned(),
             json!({"start_date": start_date(entry), "bundled": own, "genai_prices": rates}),
         );
     }
+    differs
 }
 
-fn check_provider_schedules(
+fn check_provider_schedules<'a>(
     provider: &Value,
     as_of: &str,
-    bundled: &BTreeMap<String, BundledModel>,
+    as_of_secs: i64,
+    bundled: &'a BTreeMap<String, BundledModel>,
+    claimed: &mut BTreeSet<&'a str>,
     dated: &mut Flagged,
     upcoming: &mut Flagged,
 ) {
-    let mut claimed = BTreeSet::new();
     for model in provider["models"].as_array().into_iter().flatten() {
-        let matched: Vec<(&String, &BundledModel)> = bundled
+        let matched: Vec<(&str, &BundledModel)> = bundled
             .iter()
             .filter(|(id, _)| !claimed.contains(id.as_str()) && model_matches(model, id))
+            .map(|(id, m)| (id.as_str(), m))
             .collect();
-        for (id, _) in &matched {
-            claimed.insert(id.as_str());
+        for &(id, _) in &matched {
+            claimed.insert(id);
         }
         let entries = model["prices"].as_array().map_or(&[][..], Vec::as_slice);
         if !entries.iter().any(|entry| start_date(entry).is_some()) {
@@ -366,18 +458,22 @@ fn check_provider_schedules(
                     .iter()
                     .find(|entry| entry.get("constraint").is_none())
             });
-        let next = entries
+        let mut later: Vec<(&str, i64, &Value)> = entries
             .iter()
-            .filter(|entry| start_date(entry).is_some_and(|date| date > as_of))
-            .min_by_key(|&entry| start_date(entry));
+            .filter_map(|entry| {
+                let date = start_date(entry).filter(|&d| d > as_of)?;
+                Some((date, parse_date_secs(date)?, entry))
+            })
+            .collect();
+        later.sort_by_key(|&(date, _, _)| date);
         for (id, own) in matched {
             if let Some(entry) = current {
-                record_schedule_diff(id, own, entry, as_of, dated);
+                record_schedule_diff(id, own, entry, as_of_secs, dated);
             }
-            if let Some(entry) = next
-                && let Some(date) = start_date(entry)
-            {
-                record_schedule_diff(id, own, entry, date, upcoming);
+            for &(_, date_secs, entry) in &later {
+                if record_schedule_diff(id, own, entry, date_secs, upcoming) {
+                    break;
+                }
             }
         }
     }
@@ -392,21 +488,36 @@ fn check_schedules(
     bundled: &BTreeMap<String, BundledModel>,
 ) -> Result<(Flagged, Flagged), String> {
     let as_of = args.as_of.as_deref().unwrap_or_default();
+    let as_of_secs = parse_date_secs(as_of).unwrap_or(0);
     let (mut dated, mut upcoming) = (BTreeMap::new(), BTreeMap::new());
+    let mut claimed = BTreeSet::new();
     for path in &args.genai_prices {
         let input = format!("genai-prices file ({})", path.display());
         let text = read_text(path, &args.root, &input)?;
         let provider: Value = serde_saphyr::from_str(&text)
             .map_err(|err| format!("failed to parse {input}: {err}"))?;
-        check_provider_schedules(&provider, as_of, bundled, &mut dated, &mut upcoming);
+        check_provider_schedules(
+            &provider,
+            as_of,
+            as_of_secs,
+            bundled,
+            &mut claimed,
+            &mut dated,
+            &mut upcoming,
+        );
     }
     Ok((dated, upcoming))
 }
 
 fn compare(args: &Args) -> Result<(bool, Value), String> {
-    let bundled = read_catalogue(&args.bundled, &args.root, "bundled catalogue")?;
+    let bundled = read_catalogue(&args.bundled, &args.root, "bundled catalogue", true)?;
     let reference = match &args.reference {
-        Some(path) => Some(read_catalogue(path, &args.root, "reference snapshot")?),
+        Some(path) => Some(read_catalogue(
+            path,
+            &args.root,
+            "reference snapshot",
+            false,
+        )?),
         None => None,
     };
     let (mut removed, mut changed, mut unchanged) = (Vec::new(), BTreeMap::new(), 0);
@@ -429,7 +540,10 @@ fn compare(args: &Args) -> Result<(bool, Value), String> {
     let drift = !(added.is_empty() && removed.is_empty() && changed.is_empty() && dated.is_empty());
     let status = if drift { "drift" } else { "ok" };
     let report = if args.json {
-        json!({"status": status, "unchanged": unchanged, "added": added, "removed": removed, "changed": changed, "dated": dated, "upcoming": upcoming})
+        json!({
+            "status": status, "unchanged": unchanged, "added": added,
+            "removed": removed, "changed": changed, "dated": dated, "upcoming": upcoming
+        })
     } else {
         Value::String(format!(
             "status={status} unchanged={unchanged} added={} removed={} changed={} dated={} upcoming={}",
@@ -484,7 +598,7 @@ mod unit_tests {
     }
 
     #[test]
-    fn iso_date_validates_calendar_dates() {
+    fn iso_date_and_rfc3339_validate_calendar_and_offsets() {
         for good in ["2024-02-29", "2000-02-29", "2026-04-30", "2026-12-31"] {
             assert_eq!(iso_date(good).as_deref(), Ok(good));
         }
@@ -495,12 +609,37 @@ mod unit_tests {
             "2026-13-01",
             "2026-04-31",
             "0000-01-01",
+            "+026-+1-+1",
             "2026-1-1",
             "2026/01/01",
         ] {
             assert_eq!(iso_date(bad), Err("expected YYYY-MM-DD".to_owned()));
         }
         assert_eq!(days_in_month(2026, 99), 0);
+        assert_eq!(
+            parse_rfc3339_utc_secs("2027-01-01T00:00:00Z"),
+            parse_date_secs("2027-01-01")
+        );
+        assert_eq!(
+            parse_rfc3339_utc_secs("2027-01-01T11:00:00.500+11:00"),
+            parse_date_secs("2027-01-01")
+        );
+        assert_eq!(
+            parse_rfc3339_utc_secs("2026-12-31T19:00:00-05:00"),
+            parse_date_secs("2027-01-01")
+        );
+        for bad_ts in [
+            "2027-01-01garbage",
+            "2027-01-01T24:00:00Z",
+            "2027-01-01T00:00:00.",
+            "2027-01-01T00:00:00+25:00",
+            "2027-01-01T00:00:00+1100",
+            "2027-01-01T00:00:00X",
+            "2027-01-01T00-00-00Z",
+            "short",
+        ] {
+            assert_eq!(parse_rfc3339_utc_secs(bad_ts), None, "{bad_ts}");
+        }
     }
 
     #[test]
@@ -524,6 +663,7 @@ mod unit_tests {
             &json!({"and": [{"starts_with": "gemini-"}, {"contains": "flash"}]}),
             "gemini-3.6-flash"
         ));
+        assert!(!matches_rule(&json!({"and": []}), "anything"));
         assert!(!matches_rule(&json!(42), "a"));
         assert!(!matches_rule(&json!({"unknown": "a"}), "a"));
     }

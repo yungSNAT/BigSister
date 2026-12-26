@@ -325,9 +325,15 @@ models:
     prices:
       - constraint: {start_date: 2025-01-01}
         prices: {input_mtok: 99, output_mtok: 99}
-  - id: gemini-3.6-flash
+  - id: input-only-dated
     prices:
-      - prices: {input_mtok: 0.75, output_mtok: 3.75}
+      - prices: {input_mtok: 0.75}
+      - constraint: {start_date: 2027-01-01}
+        prices: {input_mtok: 1.5}
+      - constraint: {start_date: 2027-06-01}
+        prices: {input_mtok: 2.0}
+  - id: dated-with-output
+    prices:
       - constraint: {start_date: 2027-01-01}
         prices: {input_mtok: 1.5, output_mtok: 7.5}
 "#;
@@ -341,16 +347,19 @@ fn matches_provider_rules_and_respects_bundled_effective_schedules() {
                 "input_cost_per_token": 5e-06,
                 "output_cost_per_token": 2.5e-05
             },
-            "gemini-3.6-flash": {
-                "input_cost_per_token": 7.5e-07,
-                "output_cost_per_token": 3.75e-06,
+            "input-only-dated": {
                 "effective_schedules": [
                     "ignored-non-object",
                     {"missing_date": true},
                     {"effective_from": 123},
-                    {"effective_from": "bad"},
+                    {"effective_from": "2027-01-01garbage"},
                     {"effective_from": "2026-06-01T00:00:00Z"},
-                    {"effective_from": "2026-01-01T00:00:00Z", "input_cost_per_token": 7.5e-07, "output_cost_per_token": 3.75e-06},
+                    {"effective_from": "2026-01-01T00:00:00Z", "input_cost_per_token": 7.5e-07},
+                    {"effective_from": "2027-01-01T00:00:00Z", "input_cost_per_token": 1.5e-06}
+                ]
+            },
+            "dated-with-output": {
+                "effective_schedules": [
                     {"effective_from": "2027-01-01T00:00:00Z", "input_cost_per_token": 1.5e-06, "output_cost_per_token": 7.5e-06}
                 ]
             },
@@ -366,11 +375,16 @@ fn matches_provider_rules_and_respects_bundled_effective_schedules() {
     let report = serde_json::from_slice::<Value>(&before.stdout).unwrap();
     assert_eq!(report["dated"], json!({}));
     assert!(report["upcoming"].get("claude-opus-4-5-20251101").is_some());
-    assert!(report["upcoming"].get("gemini-3.6-flash").is_none());
+    assert_eq!(
+        report["upcoming"]["input-only-dated"]["start_date"],
+        "2027-06-01"
+    );
+    assert!(report["upcoming"].get("dated-with-output").is_some());
 
     let after = check_schedules(&dir, MATCH_AND_EFFECTIVE_YAML, "2027-01-01");
     assert_eq!(after.status.code(), Some(2), "{after:?}");
     let report = serde_json::from_slice::<Value>(&after.stdout).unwrap();
     assert!(report["dated"].get("claude-opus-4-5-20251101").is_some());
-    assert!(report["dated"].get("gemini-3.6-flash").is_none());
+    assert!(report["dated"].get("input-only-dated").is_none());
+    assert!(report["dated"].get("dated-with-output").is_some());
 }
