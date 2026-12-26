@@ -6,7 +6,6 @@ use aho_corasick::{AhoCorasick, AhoCorasickKind, MatchKind};
 use jiff::Timestamp;
 
 use super::LineHints;
-use super::json_scan::{scan_slim_assistant, scan_slim_user};
 
 /// A string identifier stored inline with zero heap allocations for strings up to 39 bytes
 /// (covering all 36-byte UUIDs, 32-byte synthetic IDs, Claude message IDs and model names),
@@ -410,15 +409,4 @@ impl ClaudeLineScan {
     pub(super) fn has_tool_or_compact(self) -> bool {
         self.mask & bits::TOOL_OR_COMPACT != 0
     }
-}
-
-/// Strictly validates `line` as JSON and extracts only `(is_api_request, uuid, timestamp)`.
-pub(super) fn parse_slim_user(line: &str) -> Option<SlimUser> {
-    scan_slim_user(line)
-}
-
-/// Strictly validates `line` as JSON and extracts only the metadata fields read by
-/// `Feed`, `Models`, `Cache` and `Startup`, or requests fallback for reserved serde keys.
-pub(super) fn parse_slim_assistant(line: &str) -> SlimParse<SlimAssistant> {
-    scan_slim_assistant(line)
 }

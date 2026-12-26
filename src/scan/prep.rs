@@ -11,10 +11,10 @@ use super::feed::{
     Feed, claude_model_name, codex_model_line, has_late_model, is_subagent, raw_timestamp,
 };
 use super::files::{Lines, Open, one_line, open, open_cline, read_error};
-use super::prune::{
-    ClaudeLineScan, CompactId, SlimAssistant, SlimParse, SlimUsage, parse_slim_assistant,
-    parse_slim_user,
+use super::json_scan::{
+    scan_slim_assistant as parse_slim_assistant, scan_slim_user as parse_slim_user,
 };
+use super::prune::{ClaudeLineScan, CompactId, SlimAssistant, SlimParse, SlimUsage};
 use super::{Agent, CLAUDE_BLOB_PREFIX, LineHints, Prefilter, RootStats, Session};
 use crate::antigravity::Antigravity;
 use crate::gemini::{Gemini, Rewrite};
