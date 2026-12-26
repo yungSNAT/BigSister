@@ -18,17 +18,33 @@ use serde_json::{Value, json, value::RawValue};
 struct Args {
     #[arg(long)]
     bundled: PathBuf,
-    #[arg(long)]
-    reference: PathBuf,
+    #[arg(long, required_unless_present = "genai_prices")]
+    reference: Option<PathBuf>,
     #[arg(long, default_value = ".")]
     root: PathBuf,
-    #[arg(long, num_args = 1..)]
+    #[arg(long, num_args = 1.., requires = "as_of")]
     genai_prices: Vec<PathBuf>,
+    #[arg(long, value_parser = iso_date)]
+    as_of: Option<String>,
     #[arg(long)]
     json: bool,
 }
 
 type PriceFields = BTreeMap<String, f64>;
+type Flagged = BTreeMap<String, Value>;
+
+// Dates compare as text, so require the zero-padded form genai-prices uses.
+fn iso_date(text: &str) -> Result<String, String> {
+    let shaped = text.bytes().enumerate().all(|(index, byte)| match index {
+        4 | 7 => byte == b'-',
+        _ => byte.is_ascii_digit(),
+    });
+    if text.len() == 10 && shaped {
+        Ok(text.to_owned())
+    } else {
+        Err("expected YYYY-MM-DD".to_owned())
+    }
+}
 
 // Price keys are ASCII. A metadata key with an escaped lone surrogate should
 // not discard the valid prices around it.
@@ -170,14 +186,51 @@ fn prices(
     Ok(priced)
 }
 
-// Checks each bundled model's latest `constraint.start_date` schedule in offline
-// `pydantic/genai-prices` provider files, so a dated rate change stays flagged
-// until the bundled rates match it.
+fn start_date(entry: &Value) -> Option<&str> {
+    entry["constraint"]["start_date"].as_str()
+}
+
+// Converts a genai-prices schedule's rates per million tokens, including
+// prompt-size tiers, to BigSister's per-token price fields.
+fn genai_rates(prices: &Value) -> PriceFields {
+    [
+        ("input_cost_per_token", "input_mtok"),
+        ("output_cost_per_token", "output_mtok"),
+    ]
+    .into_iter()
+    .flat_map(|(key, mtok)| {
+        let rate = &prices[mtok];
+        let tiers = rate["tiers"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(move |tier| {
+                let start = tier["start"].as_u64().filter(|n| n.is_multiple_of(1000))?;
+                Some((
+                    format!("{key}_above_{}k_tokens", start / 1000),
+                    tier["price"].as_f64()?,
+                ))
+            });
+        rate.as_f64()
+            .or_else(|| rate["base"].as_f64())
+            .map(|usd| (key.to_owned(), usd))
+            .into_iter()
+            .chain(tiers)
+    })
+    .map(|(key, usd)| (key, usd / 1e6))
+    .collect()
+}
+
+// For each bundled model with `constraint.start_date` schedules in offline
+// `pydantic/genai-prices` provider files, a schedule in effect on `--as-of`
+// that differs from the bundled rates is drift. The next later schedule that
+// differs is listed as upcoming and does not fail the check.
 fn check_schedules(
     args: &Args,
     bundled: &BTreeMap<String, PriceFields>,
-) -> Result<BTreeMap<String, Value>, String> {
-    let mut flagged = BTreeMap::new();
+) -> Result<(Flagged, Flagged), String> {
+    let as_of = args.as_of.as_deref().unwrap_or_default();
+    let (mut dated, mut upcoming) = (BTreeMap::new(), BTreeMap::new());
     for path in &args.genai_prices {
         let input = format!("genai-prices file ({})", path.display());
         let text = read_text(path, &args.root, &input)?;
@@ -190,49 +243,51 @@ fn check_schedules(
             else {
                 continue;
             };
-            let latest = model["prices"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|entry| {
-                    Some((
-                        entry["constraint"]["start_date"].as_str()?,
-                        &entry["prices"],
-                    ))
-                })
-                .max_by_key(|&(date, _)| date);
-            let Some((start_date, prices)) = latest else {
+            let entries = model["prices"].as_array().map_or(&[][..], Vec::as_slice);
+            if !entries.iter().any(|entry| start_date(entry).is_some()) {
                 continue;
-            };
-            let scheduled: PriceFields = [
-                ("input_cost_per_token", "input_mtok"),
-                ("output_cost_per_token", "output_mtok"),
-            ]
-            .into_iter()
-            .filter_map(|(key, mtok)| {
-                let rate = &prices[mtok];
-                let usd = rate.as_f64().or_else(|| rate["base"].as_f64())?;
-                Some((key.to_owned(), usd / 1e6))
-            })
-            .collect();
-            if scheduled.iter().any(|(key, usd)| {
-                fields
-                    .get(key)
-                    .is_none_or(|own| (own - usd).abs() * 1e6 > 1e-9)
-            }) {
-                flagged.insert(
-                    id.clone(),
-                    json!({"start_date": start_date, "bundled": fields, "scheduled": scheduled}),
-                );
+            }
+            let current = entries
+                .iter()
+                .filter(|entry| start_date(entry).is_some_and(|date| date <= as_of))
+                .max_by_key(|&entry| start_date(entry))
+                .or_else(|| {
+                    entries
+                        .iter()
+                        .find(|entry| entry.get("constraint").is_none())
+                });
+            let next = entries
+                .iter()
+                .filter(|entry| start_date(entry).is_some_and(|date| date > as_of))
+                .min_by_key(|&entry| start_date(entry));
+            for (entry, found) in [(current, &mut dated), (next, &mut upcoming)] {
+                let Some(entry) = entry else {
+                    continue;
+                };
+                let rates = genai_rates(&entry["prices"]);
+                if rates.iter().any(|(key, usd)| {
+                    fields
+                        .get(key)
+                        .is_none_or(|own| (own - usd).abs() * 1e6 > 1e-9)
+                }) {
+                    found.insert(
+                        id.clone(),
+                        json!({"start_date": start_date(entry), "bundled": fields, "genai_prices": rates}),
+                    );
+                }
             }
         }
     }
-    Ok(flagged)
+    Ok((dated, upcoming))
 }
 
 fn compare(args: &Args) -> Result<(bool, Value), String> {
     let bundled = read_catalogue(&args.bundled, &args.root, "bundled catalogue")?;
-    let reference = read_catalogue(&args.reference, &args.root, "reference snapshot")?;
+    // Without a reference snapshot, only the genai-prices schedules are checked.
+    let reference = match &args.reference {
+        Some(path) => read_catalogue(path, &args.root, "reference snapshot")?,
+        None => bundled.clone(),
+    };
     let (mut removed, mut changed, mut unchanged) = (Vec::new(), BTreeMap::new(), 0);
     for (model, fields) in &bundled {
         match reference.get(model) {
@@ -247,19 +302,19 @@ fn compare(args: &Args) -> Result<(bool, Value), String> {
         .keys()
         .filter(|key| !bundled.contains_key(*key))
         .collect();
-    let scheduled = check_schedules(args, &bundled)?;
-    let drift =
-        !(added.is_empty() && removed.is_empty() && changed.is_empty() && scheduled.is_empty());
+    let (dated, upcoming) = check_schedules(args, &bundled)?;
+    let drift = !(added.is_empty() && removed.is_empty() && changed.is_empty() && dated.is_empty());
     let status = if drift { "drift" } else { "ok" };
     let report = if args.json {
-        json!({"status": status, "unchanged": unchanged, "added": added, "removed": removed, "changed": changed, "scheduled": scheduled})
+        json!({"status": status, "unchanged": unchanged, "added": added, "removed": removed, "changed": changed, "dated": dated, "upcoming": upcoming})
     } else {
         Value::String(format!(
-            "status={status} unchanged={unchanged} added={} removed={} changed={} scheduled={}",
+            "status={status} unchanged={unchanged} added={} removed={} changed={} dated={} upcoming={}",
             added.len(),
             removed.len(),
             changed.len(),
-            scheduled.len()
+            dated.len(),
+            upcoming.len()
         ))
     };
     Ok((drift, report))

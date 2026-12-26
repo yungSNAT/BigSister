@@ -58,7 +58,8 @@ fn reports_sorted_drift_without_counting_unpriced_models() {
                 "bundled": {"input_cost_per_token": 2.0, "input_cost_per_token_above_5_tokens": 3.0},
                 "reference": {"input_cost_per_token": 2.0, "input_cost_per_token_above_5_tokens": 4.0}
             }},
-            "scheduled": {}
+            "dated": {},
+            "upcoming": {}
         })
     );
 }
@@ -112,7 +113,7 @@ fn accepts_bom_and_summarises_no_drift() {
     assert!(output.status.success());
     assert_eq!(
         String::from_utf8(output.stdout).unwrap().trim(),
-        "status=ok unchanged=1 added=0 removed=0 changed=0 scheduled=0"
+        "status=ok unchanged=1 added=0 removed=0 changed=0 dated=0 upcoming=0"
     );
 }
 
@@ -192,35 +193,17 @@ fn ignores_deep_and_non_scalar_metadata_and_allows_flag_overrides() {
     assert_eq!(report["unchanged"], 1);
 }
 
-fn check_schedules(dir: &Path, yaml: &str) -> Output {
+fn check_schedules(dir: &Path, yaml: &str, as_of: &str) -> Output {
     fs::write(dir.join("google.yml"), yaml).unwrap();
     Command::new(env!("CARGO_BIN_EXE_check-prices-drift"))
         .current_dir(dir)
-        .args([
-            "--bundled",
-            "bundled.json",
-            "--reference",
-            "reference.json",
-            "--genai-prices",
-            "google.yml",
-            "--json",
-        ])
+        .args(["--bundled", "bundled.json", "--genai-prices", "google.yml"])
+        .args(["--as-of", as_of, "--json"])
         .output()
         .unwrap()
 }
 
-#[test]
-fn flags_each_latest_dated_schedule_the_bundled_rates_miss() {
-    let catalogue = br#"{
-        "gemini-3.6-flash": {"input_cost_per_token": 7.5e-07, "output_cost_per_token": 3.75e-06},
-        "applied": {"input_cost_per_token": 5e-06, "output_cost_per_token": 2.5e-05},
-        "no-output": {"input_cost_per_token": 2e-06},
-        "undated": {"input_cost_per_token": 1e-06}
-    }"#;
-    let dir = fixture("pricing-schedules", catalogue, catalogue);
-    let output = check_schedules(
-        &dir,
-        r#"# Synthetic provider file in the pydantic/genai-prices layout.
+const SCHEDULES: &str = r#"# Synthetic provider file in the pydantic/genai-prices layout.
 id: google
 models:
   - id: gemini-3.6-flash
@@ -239,13 +222,13 @@ models:
       - prices: {input_mtok: 9, output_mtok: 9}
       - constraint: {start_date: 2026-03-13}
         prices:
-          input_mtok: {base: 5, tiers: [{start: 200000, price: 10}]}
+          input_mtok: {base: 5, tiers: [{start: 200000, price: 10}, {start: 1500, price: 99}]}
           output_mtok: 25
       - constraint: {start_date: 2025-01-01}
         prices: {input_mtok: 9, output_mtok: 9}
   - id: no-output
     prices:
-      - constraint: {start_date: 2026-06-01}
+      - constraint: {start_date: 2027-02-01}
         prices: {input_mtok: 2, output_mtok: 8}
   - id: undated
     prices:
@@ -254,33 +237,52 @@ models:
         prices: {input_mtok: 8}
   - id: unknown
     prices: {input_mtok: 3}
-"#,
+"#;
+
+#[test]
+fn lists_later_schedules_as_upcoming_and_fails_once_they_apply() {
+    let dir = fixture(
+        "pricing-schedules",
+        br#"{
+            "gemini-3.6-flash": {"input_cost_per_token": 7.5e-07, "output_cost_per_token": 3.75e-06},
+            "applied": {"input_cost_per_token": 5e-06, "input_cost_per_token_above_200k_tokens": 1e-05, "output_cost_per_token": 2.5e-05},
+            "no-output": {"input_cost_per_token": 2e-06},
+            "undated": {"input_cost_per_token": 1e-06}
+        }"#,
+        b"{}",
     );
-    assert_eq!(output.status.code(), Some(2), "{output:?}");
-    let report = serde_json::from_slice::<Value>(&output.stdout).unwrap();
-    assert_eq!(report["status"], "drift");
+    let gemini = json!({
+        "start_date": "2027-01-01",
+        "bundled": {"input_cost_per_token": 7.5e-07, "output_cost_per_token": 3.75e-06},
+        "genai_prices": {"input_cost_per_token": 1.5e-06, "output_cost_per_token": 7.5e-06}
+    });
+    let no_output = json!({"no-output": {
+        "start_date": "2027-02-01",
+        "bundled": {"input_cost_per_token": 2e-06},
+        "genai_prices": {"input_cost_per_token": 2e-06, "output_cost_per_token": 8e-06}
+    }});
+
+    let before = check_schedules(&dir, SCHEDULES, "2026-12-31");
+    assert!(before.status.success(), "{before:?}");
+    let report = serde_json::from_slice::<Value>(&before.stdout).unwrap();
     assert_eq!(report["unchanged"], 4);
-    assert_eq!(
-        report["scheduled"],
-        json!({
-            "gemini-3.6-flash": {
-                "start_date": "2027-01-01",
-                "bundled": {"input_cost_per_token": 7.5e-07, "output_cost_per_token": 3.75e-06},
-                "scheduled": {"input_cost_per_token": 1.5e-06, "output_cost_per_token": 7.5e-06}
-            },
-            "no-output": {
-                "start_date": "2026-06-01",
-                "bundled": {"input_cost_per_token": 2e-06},
-                "scheduled": {"input_cost_per_token": 2e-06, "output_cost_per_token": 8e-06}
-            }
-        })
-    );
+    assert_eq!(report["dated"], json!({}));
+    let mut upcoming = no_output.clone();
+    upcoming["gemini-3.6-flash"] = gemini.clone();
+    assert_eq!(report["upcoming"], upcoming);
+
+    let after = check_schedules(&dir, SCHEDULES, "2027-01-01");
+    assert_eq!(after.status.code(), Some(2), "{after:?}");
+    let report = serde_json::from_slice::<Value>(&after.stdout).unwrap();
+    assert_eq!(report["status"], "drift");
+    assert_eq!(report["dated"], json!({"gemini-3.6-flash": gemini}));
+    assert_eq!(report["upcoming"], no_output);
 }
 
 #[test]
-fn a_malformed_genai_prices_file_is_a_parse_error() {
+fn genai_prices_input_errors_are_reported() {
     let dir = fixture("pricing-schedules-bad", b"{}", b"{}");
-    let output = check_schedules(&dir, "models: [");
+    let output = check_schedules(&dir, "models: [", "2027-01-01");
     assert_eq!(output.status.code(), Some(1));
     let error = serde_json::from_slice::<Value>(&output.stdout).unwrap();
     assert!(
@@ -289,4 +291,16 @@ fn a_malformed_genai_prices_file_is_a_parse_error() {
             .unwrap()
             .contains("failed to parse genai-prices file")
     );
+
+    let bad_date = check_schedules(&dir, "models: []", "2027-1-1");
+    assert_eq!(bad_date.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&bad_date.stderr).contains("expected YYYY-MM-DD"));
+
+    let no_date = Command::new(env!("CARGO_BIN_EXE_check-prices-drift"))
+        .current_dir(&dir)
+        .args(["--bundled", "bundled.json", "--genai-prices", "google.yml"])
+        .output()
+        .unwrap();
+    assert_eq!(no_date.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&no_date.stderr).contains("--as-of"));
 }

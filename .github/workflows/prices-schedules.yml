@@ -1,0 +1,34 @@
+name: Price schedules
+
+on:
+  schedule:
+    - cron: '23 4 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  genai-prices:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # rustup installs the toolchain pinned in rust-toolchain.toml.
+      - name: Install the Rust toolchain
+        run: rustup toolchain install
+      # A dated change in effect today fails the job; later ones are listed as upcoming.
+      - name: Compare bundled prices with genai-prices schedules
+        run: |
+          for provider in anthropic google openai x_ai; do
+            curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 --max-time 60 -o "$provider.yml" \
+              "https://raw.githubusercontent.com/pydantic/genai-prices/main/prices/providers/$provider.yml"
+          done
+          status=0
+          cargo run --locked --manifest-path tools/check-prices-drift/Cargo.toml -- \
+            --bundled src/prices.json --genai-prices anthropic.yml google.yml openai.yml x_ai.yml \
+            --as-of "$(date -u +%F)" --json > schedules.json || status=$?
+          { echo '```json'; cat schedules.json; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
