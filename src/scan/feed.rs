@@ -81,18 +81,6 @@ impl Earlier {
             }
         }
     }
-
-    /// Holds the `uuids` and reply message ids `replies` of `agent`'s file `path`, once it
-    /// is read.
-    pub(super) fn add(
-        &mut self,
-        agent: Agent,
-        path: &Path,
-        mut uuids: HashSet<CompactId>,
-        mut replies: HashSet<CompactId>,
-    ) {
-        self.extend_drain(agent, path, &mut uuids, &mut replies);
-    }
 }
 
 /// Streams a transcript, rewriting lines into Claude Code records where needed.
@@ -147,8 +135,8 @@ pub(super) fn scan_file(
         }
     };
     let over_long = seek_window(&mut lines, &mut feed, result.is_ok());
-    let (uuids, replies) = feed.finish(over_long, None);
-    earlier.add(agent, path, uuids, replies);
+    let (mut uuids, mut replies) = feed.finish(over_long, None);
+    earlier.extend_drain(agent, path, &mut uuids, &mut replies);
     result
 }
 
