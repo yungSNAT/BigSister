@@ -73,7 +73,7 @@ jobs:
                 code=true
                 break
                 ;;
-              README.md|llms.txt|SECURITY.md|NOTICE|LICENSE|PORTING.md|docs/*.md|.github/assets/*.svg|skills/*.md)
+              README.md|llms.txt|SECURITY.md|CONTRIBUTING.md|NOTICE|LICENSE|PORTING.md|.codacy.yaml|.coderabbit.yaml|.pr_agent.toml|docs/*.md|.github/assets/*.svg|skills/*.md)
                 ;;
               *)
                 code=true
