@@ -7,8 +7,6 @@ fn parses_porcelain_v2_and_path_containment() {
         "# branch.upstream origin/feature/test",
         "# branch.ab +2 -0",
         "1 M. N... 100644 100644 100644 a b src/a.rs",
-        "2 R. N... 100644 100644 100644 a b R100 src/new.rs",
-        "src/old.rs",
         "? untracked.txt",
         "u UU N... 100644 100644 100644 100644 a b c conflict.rs",
         "",
@@ -20,10 +18,7 @@ fn parses_porcelain_v2_and_path_containment() {
     assert!(!status.unborn);
     assert!(status.has_upstream);
     assert_eq!(status.ahead, 2);
-    assert_eq!(
-        status.dirty,
-        ["src/a.rs", "src/new.rs", "untracked.txt", "conflict.rs"]
-    );
+    assert_eq!(status.dirty, ["src/a.rs", "untracked.txt", "conflict.rs"]);
 
     let detached = b"# branch.head (detached)\0";
     assert_eq!(parse_status(detached).branch, None);
@@ -219,6 +214,103 @@ fn push_status_distinguishes_no_remote_broken_refs_unborn_and_synced() {
     let t_synced = inspect_tree(&local, &[]).unwrap();
     assert_eq!(t_synced.push_status, PushStatus::Known(0));
 
+    // Level with an upstream on a remote, whatever another remote-tracking ref holds.
+    run_git_ok(&local, &["config", "remote.origin.url", "elsewhere"]);
+    let refspec = "+refs/heads/*:refs/remotes/origin/*";
+    run_git_ok(&local, &["config", "remote.origin.fetch", refspec]);
+    run_git_ok(&local, &["branch", "--set-upstream-to=origin/main"]);
+    fs::write(refs_dir.join("empty"), "").unwrap();
+    let t_level = inspect_tree(&local, &[]).unwrap();
+    assert_eq!(t_level.push_status, PushStatus::Known(0));
+    fs::remove_file(refs_dir.join("empty")).unwrap();
+
+    // Level with a local upstream branch, but its commit is on no remote.
+    run_git_ok(&local, &["commit", "--allow-empty", "-m", "second"]);
+    run_git_ok(&local, &["checkout", "-b", "topic", "--track", "main"]);
+    let t_topic = inspect_tree(&local, &[]).unwrap();
+    assert_eq!(t_topic.push_status, PushStatus::Known(1));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// `log.showSignature` in a repository's config would have `log` run the program its
+/// `gpg.program` names, here one that leaves a file behind.
+#[test]
+fn a_repository_s_signature_program_is_not_run() {
+    let dir = std::env::temp_dir().join(format!("bigsister-str-sig-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    init_committed(&dir, "main");
+    let signed = String::from_utf8(run_git(&dir, &["cat-file", "commit", "HEAD"]).unwrap())
+        .unwrap()
+        .replacen(
+            "\n\n",
+            "\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n eA==\n -----END PGP SIGNATURE-----\n\n",
+            1,
+        );
+    fs::write(dir.join("signed"), signed).unwrap();
+    let id = run_git(&dir, &["hash-object", "-t", "commit", "-w", "signed"]).unwrap();
+    let id = String::from_utf8(id).unwrap();
+    run_git_ok(&dir, &["reset", "--soft", id.trim()]);
+    let ran = dir.join("ran");
+    let program = dir.join("gpg.sh");
+    fs::write(
+        &program,
+        "#!/bin/sh\n: > \"$(dirname \"$0\")/ran\"\nexit 1\n",
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let program = program.to_string_lossy().replace('\\', "/");
+    run_git_ok(&dir, &["config", "gpg.program", &program]);
+    run_git_ok(&dir, &["config", "log.showSignature", "true"]);
+    run_git_ok(&dir, &["log", "-1"]);
+    assert!(ran.exists(), "the fixture's program runs in a plain log");
+
+    fs::remove_file(&ran).unwrap();
+    let tree = inspect_tree(&dir, &[]).unwrap();
+    assert!(tree.newest_change.is_some());
+    assert!(!ran.exists(), "the signature program is not run");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Git fetches an object a partial clone lacks once it needs one, as to tell whether a
+/// staged deletion and addition are a rename, or how a changed file's lines should end.
+#[test]
+fn a_partial_clone_s_missing_objects_are_not_fetched() {
+    let dir = std::env::temp_dir().join(format!("bigsister-str-lazy-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let source = dir.join("source");
+    init_committed(&source, "main");
+    run_git_ok(&source, &["config", "uploadpack.allowFilter", "true"]);
+    run_git_ok(
+        &source,
+        &["config", "uploadpack.allowAnySHA1InWant", "true"],
+    );
+    let path = source.to_string_lossy().replace('\\', "/");
+    let url = format!("file:///{}", path.trim_start_matches('/'));
+    let clone = ["clone", "--filter=blob:none", "--no-checkout", &url, "part"];
+    run_git_ok(&dir, &clone);
+    let part = dir.join("part");
+    fs::write(part.join("moved.txt"), "data\nmore\n").unwrap();
+    run_git_ok(&part, &["add", "moved.txt"]);
+    let missing = || {
+        let args = ["rev-list", "--objects", "--missing=print", "HEAD"];
+        let objects = String::from_utf8(run_git(&part, &args).unwrap()).unwrap();
+        objects.lines().filter(|line| line.starts_with('?')).count()
+    };
+    assert_eq!(missing(), 1, "the clone lacks file.txt's content");
+    let tree = inspect_tree(&part, &[]).expect("the tree is still read");
+    assert_eq!((tree.dirty, tree.push_status), (2, PushStatus::Known(0)));
+    assert_eq!(missing(), 1, "nothing is fetched");
+
+    run_git_ok(&part, &["reset"]);
+    run_git_ok(&part, &["config", "core.autocrlf", "true"]);
+    fs::write(part.join("file.txt"), "changed\r\n").unwrap();
+    let _ = inspect_tree(&part, &[]);
+    assert_eq!(missing(), 1, "nothing is fetched to compare line endings");
     let _ = fs::remove_dir_all(&dir);
 }
 

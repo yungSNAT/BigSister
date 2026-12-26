@@ -29,7 +29,7 @@ It prints names, paths, counts, sizes and times, as listed under [Privacy](#priv
 
 ## Install
 
-[BigSister v0.12.0](https://github.com/yungSNAT/BigSister/releases/tag/v0.12.0) ships 6 prebuilt executables for Linux (`x86_64` and `aarch64`, statically linked with musl), macOS (`x86_64` and `aarch64`) and Windows (`x86_64` and `aarch64`), with a `SHA256SUMS` file, SPDX SBOMs and signed build provenance.
+[BigSister v0.13.0](https://github.com/yungSNAT/BigSister/releases/tag/v0.13.0) ships 6 prebuilt executables for Linux (`x86_64` and `aarch64`, statically linked with musl), macOS (`x86_64` and `aarch64`) and Windows (`x86_64` and `aarch64`), with a `SHA256SUMS` file, SPDX SBOMs and signed build provenance.
 
 BigSister was called ShaphansAudit at v0.1.0 (executable `shaphan`, repository `yungSNAT/ShaphansAudit`); [RELEASE_NOTES.md](RELEASE_NOTES.md) lists what changed in v0.2.0 for an existing v0.1.0 install.
 
@@ -37,21 +37,27 @@ With the [GitHub CLI](https://cli.github.com/) installed, the installer from [re
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/ryanduguid/release-policy/ffbeffd5ff595b9b2fcaa885395ffb21108aaa2b/scripts/install.sh |
-  sh -s -- --modify-path yungSNAT/BigSister v0.12.0
+  sh -s -- --modify-path yungSNAT/BigSister v0.13.0
 ```
 
 On Windows, in PowerShell:
 
 ```powershell
 $url = 'https://raw.githubusercontent.com/ryanduguid/release-policy/ffbeffd5ff595b9b2fcaa885395ffb21108aaa2b/scripts/install.ps1'
-& ([scriptblock]::Create((Invoke-RestMethod $url))) yungSNAT/BigSister v0.12.0 -ModifyPath
+& ([scriptblock]::Create((Invoke-RestMethod $url))) yungSNAT/BigSister v0.13.0 -ModifyPath
 ```
 
-Without the GitHub CLI, check the checksum yourself. The commands below download v0.12.0 for Linux x86_64, stop if the checksum differs and install to `~/.local/bin`. Include that directory in your `PATH`. For other targets, replace `x86_64-unknown-linux-musl` with `aarch64-unknown-linux-musl`, `x86_64-apple-darwin` or `aarch64-apple-darwin`. On macOS use `shasum -a 256 --check`.
+On macOS and Linux, you can also install from the [Homebrew tap](https://github.com/yungSNAT/homebrew-tap) (`bigsister` v0.13.0):
 
 ```bash
-base=https://github.com/yungSNAT/BigSister/releases/download/v0.12.0
-asset=bigsister-0.12.0-x86_64-unknown-linux-musl.tar.gz
+brew install yungSNAT/tap/bigsister
+```
+
+Without the GitHub CLI, check the checksum yourself. The commands below download v0.13.0 for Linux x86_64, stop if the checksum differs and install to `~/.local/bin`. Include that directory in your `PATH`. For other targets, replace `x86_64-unknown-linux-musl` with `aarch64-unknown-linux-musl`, `x86_64-apple-darwin` or `aarch64-apple-darwin`. On macOS use `shasum -a 256 --check`.
+
+```bash
+base=https://github.com/yungSNAT/BigSister/releases/download/v0.13.0
+asset=bigsister-0.13.0-x86_64-unknown-linux-musl.tar.gz
 curl -fsSLO "$base/$asset" && curl -fsSLO "$base/SHA256SUMS" &&
   awk -v f="$asset" '$2 == f' SHA256SUMS | sha256sum --check &&
   mkdir -p ~/.local/bin && tar -xzf "$asset" -C ~/.local/bin bigsister &&
@@ -61,8 +67,8 @@ curl -fsSLO "$base/$asset" && curl -fsSLO "$base/SHA256SUMS" &&
 On Windows, in PowerShell (swap `x86_64-pc-windows-msvc` for `aarch64-pc-windows-msvc` on arm64):
 
 ```powershell
-$base = 'https://github.com/yungSNAT/BigSister/releases/download/v0.12.0'
-$asset = 'bigsister-0.12.0-x86_64-pc-windows-msvc.zip'
+$base = 'https://github.com/yungSNAT/BigSister/releases/download/v0.13.0'
+$asset = 'bigsister-0.13.0-x86_64-pc-windows-msvc.zip'
 Invoke-WebRequest "$base/$asset" -OutFile $asset
 Invoke-WebRequest "$base/SHA256SUMS" -OutFile SHA256SUMS
 $sum = (Select-String -Path SHA256SUMS -SimpleMatch $asset).Line.Split(' ')[0]
@@ -71,7 +77,7 @@ Expand-Archive $asset "$env:LOCALAPPDATA\Programs\bigsister" -Force
 & "$env:LOCALAPPDATA\Programs\bigsister\bigsister.exe" --version
 ```
 
-A matching checksum verifies the download's integrity. To check who built it, run `gh attestation verify <file> --repo yungSNAT/BigSister --signer-workflow ryanduguid/release-policy/.github/workflows/release-binary.yml --source-ref refs/tags/v0.12.0` with the [GitHub CLI](https://cli.github.com/) (for v0.1.0, use `--repo yungSNAT/ShaphansAudit --source-ref refs/tags/v0.1.0`); [Verify a release](https://github.com/ryanduguid/release-policy/blob/main/docs/verify-a-release.md) explains what it proves.
+A matching checksum verifies the download's integrity. To check who built it, run `gh attestation verify <file> --repo yungSNAT/BigSister --signer-workflow ryanduguid/release-policy/.github/workflows/release-binary.yml --source-ref refs/tags/v0.13.0` with the [GitHub CLI](https://cli.github.com/) (for v0.1.0, use `--repo yungSNAT/ShaphansAudit --source-ref refs/tags/v0.1.0`); [Verify a release](https://github.com/ryanduguid/release-policy/blob/main/docs/verify-a-release.md) explains what it proves.
 
 ### From source
 
@@ -97,7 +103,7 @@ Start with the synthetic sample built into `bigsister` (it reads none of your fo
 bigsister all --sample
 ```
 
-In v0.12.0, the opening `ranked` section leads with `polls` (`output of commands run again with no edit since`) at 1,010 estimated waste tokens (10 of them unpriced; an illustrative US$0.01 at bundled prices), followed by `rereads` after a compaction and unused tool `schemas`. The sample holds synthetic Claude Code, Codex and pi sessions, with a Claude Code request log, and every section finds something in it. `--json`, `--csv`, `--markdown`, `--html`, `--limit`, `--agent` and the price options work with it; `--since` and the folder options do not, as the sample has its own window, from 2026-11-01. Hook and verb labels still name only programs found on your machine.
+In v0.13.0, the opening `ranked` section leads with `polls` (`output of commands run again with no edit since`) at 1,010 estimated waste tokens (10 of them unpriced; an illustrative US$0.01 at bundled prices), followed by `rereads` after a compaction and unused tool `schemas`. The sample holds synthetic Claude Code, Codex and pi sessions, with a Claude Code request log, and every section finds something in it. `--json`, `--csv`, `--markdown`, `--html`, `--limit`, `--agent` and the price options work with it; `--since` and the folder options do not, as the sample has its own window, from 2026-11-01. Hook and verb labels still name only programs found on your machine.
 
 To scan your local transcripts, run:
 
@@ -212,7 +218,7 @@ In `diff`, Antigravity contributes to the poll estimates. The table's turn, inpu
 | `--copilot-cli-root DIR` | `~/.copilot/session-state` | GitHub Copilot CLI sessions |
 | `--copilot-vscode-root DIR` | `~/.config/Code/User/workspaceStorage` | GitHub Copilot sessions in VS Code |
 | `--copilot-app-root DIR` | `~/.copilot/app` | GitHub Copilot App sessions |
-| `--hermes-root DIR` | `~/.hermes` (`~/AppData/Local/hermes` on Windows) and `~/.reformed-agent` | `--agent hermes` reads Hermes Agent's `state.db` and Reformed Agent's `sessions.db`, in the home and in each `profiles/*`. Giving a folder replaces both defaults. Repeat for each home you want to scan, including any custom `HERMES_HOME`; a Hermes Agent session copied between homes counts in the first one read |
+| `--hermes-root DIR` | `~/.hermes` (`~/AppData/Local/hermes` on Windows), `~/.reformed-agent` and its earlier `~/.hermes-agent-ultra` | `--agent hermes` reads Hermes Agent's `state.db` and Reformed Agent's `sessions.db`, in the home and in each `profiles/*`. Giving a folder replaces all 3 defaults. Repeat for each home you want to scan, including any custom `HERMES_HOME`; a Hermes Agent session copied between homes counts in the first one read |
 | `--openclaw-root DIR` | `~/.openclaw` | OpenClaw state folder, holding `agents/*/agent/openclaw-agent.sqlite`; `--agent openclaw` |
 | `--cline-root DIR` | `~/.cline/data/sessions`, `~/.cline/data/tasks` and VS Code `saoudrizwan.claude-dev/tasks` | Cline transcript folder; a given folder replaces the defaults |
 | `--otlp-root DIR` | none | Folder of OTLP/JSON trace files holding GenAI spans (`*.json`, `*.jsonl`, `*.jsonl.zst`), as a collector's file exporter writes them; read only when given |
@@ -252,7 +258,7 @@ The bundled [Grok rates](https://docs.grok.com/developers/pricing) for 4.3, 4.5,
 
 A model missing from the file is unpriced, as is one priced by prompt size whose prompt size is not recorded (such as a Codex result no recorded call of its turn reads). A file that cannot be read, is not a JSON object, repeats a key within an object, has an entry that is not an object, a price that is not a number of at least 0 (or is above 0 but below about 2.2e-308, too small to tell from 0), a tier field written another way or no priced model at all stops the run with exit code 1 and names the file and the entry.
 
-`--prices-update` fetches the same file via your system's `curl`, validates it and caches the price fields in your cache folder (`%LOCALAPPDATA%\bigsister` on Windows, `~/Library/Caches/bigsister` on macOS, `$XDG_CACHE_HOME/bigsister` or `~/.cache/bigsister` elsewhere). Later runs use the cached prices whilst valid; `--prices FILE` and `--usd-per-mtok` take precedence. If the fetch or validation fails, nothing is overwritten, a one-line warning prints to standard error, the exit code is unchanged and the run falls back to any earlier cached file, else the bundled prices. See [Privacy](#privacy) for the `curl` invocation and [docs/DESIGN.md](docs/DESIGN.md#measures) for the size, range and date checks.
+`--prices-update` fetches the same file via your system's `curl`, validates it and caches the price fields in your cache folder (`%LOCALAPPDATA%\bigsister` on Windows, `~/Library/Caches/bigsister` on macOS, `$XDG_CACHE_HOME/bigsister` or `~/.cache/bigsister` elsewhere). A bundled model the file lacks keeps its bundled price. Later runs use the cached prices whilst valid; `--prices FILE` and `--usd-per-mtok` take precedence. If the fetch or validation fails, nothing is overwritten, a one-line warning prints to standard error, the exit code is unchanged and the run falls back to any earlier cached file, else the bundled prices. See [Privacy](#privacy) for the `curl` invocation and [docs/DESIGN.md](docs/DESIGN.md#measures) for the size, range and date checks.
 
 `--csv` prints a header, `section,kind,table,row,column,value`, then a record for each value `--json` prints under `detectors`: a section's title (`section_title`), summary pairs (`summary`, with the key as `column`) and notes (`note`), and each table's title (`table_title`), `omitted` count and cells (`cell`, with the column name). Tables and rows are numbered from 0. Each `value` is written as JSON, so text keeps its double quotes and a spreadsheet never reads it as a formula, and a JSON parser gives back the `--json` value. Fields follow RFC 4180, with CRLF line ends. The run header (version, window and folders) is left out.
 
@@ -271,8 +277,8 @@ On a runner where a coding agent has worked, these steps put the report in the j
 ```yaml
       - name: Install bigsister
         run: |
-          base=https://github.com/yungSNAT/BigSister/releases/download/v0.12.0
-          asset=bigsister-0.12.0-x86_64-unknown-linux-musl.tar.gz
+          base=https://github.com/yungSNAT/BigSister/releases/download/v0.13.0
+          asset=bigsister-0.13.0-x86_64-unknown-linux-musl.tar.gz
           curl -fsSLO "$base/$asset" && curl -fsSLO "$base/SHA256SUMS"
           awk -v f="$asset" '$2 == f' SHA256SUMS | sha256sum --check
           mkdir -p ~/.local/bin && tar -xzf "$asset" -C ~/.local/bin bigsister
@@ -304,7 +310,7 @@ Offline parity passed across all 4 tools on all 4 token buckets (20,417,000 toke
 
 ## Privacy
 
-Output holds tool, skill and MCP server names, model ids, reasoning effort labels, subagent types, compaction triggers, OTLP operation names, permission decision sources, reasons, rule sources and auto mode categories (as Claude Code's known values only), instruction file paths, hook names and labels, attachment types, entry points, command verb classes, the scanned folders, counts, sizes and times. Paths under your home folder start with `~`. Re-read and contested file paths, `live` session working folders and `stranded` work-tree paths appear only with `--paths`, and Git branch names only with `--by-branch`. `live` never prints message text, tool inputs, tool outputs or conversation titles; session ids, parent ids, entry points and stop reasons outside the safe alphabet print as `(other)`. `stranded` inspects Git repositories read-only (`GIT_OPTIONAL_LOCKS=0`, `-c core.fsmonitor=false`) and writes no cache or lock files. OpenCode's database also holds account tokens and credentials: `bigsister` reads a copy of it in memory, SQLite refuses it a read of any table but `session`, `message` and `part`, and it takes no lock and opens, writes and creates no file beside the database. From OpenCode's first write after it starts until its write-ahead log is emptied, as on a clean stop, the log holds records and the database counts as unreadable: the report says why beside the count, and the remedy is to quit OpenCode and run again. A killed OpenCode leaves the database unreadable until it next starts and stops cleanly. A tool or skill name, model id, effort label, subagent type, compaction trigger or OTLP operation name that is not letters, digits and `_`, `-`, `.` or `:` prints as `(other)`, as does a Git branch unless each of its `/`-separated parts is. A verb class or hook label prints only the name of a program found on your machine (a common command, a common PowerShell cmdlet, a program on `PATH` or an existing script); anything else prints as `(other)`, so labels can differ between machines. A script written as a network share path, such as `\\host\share\run.ps1`, is never looked up on disk, because the lookup would contact that host; only its file name is checked. A path your system maps to a network location, such as a drive letter mapped to a share or an automounted folder, is looked up like a local path. Read the output before you share it.
+Output holds tool, skill and MCP server names, model ids, reasoning effort labels, subagent types, compaction triggers, OTLP operation names, permission decision sources, reasons, rule sources and auto mode categories (as Claude Code's known values only), instruction file paths, hook names and labels, attachment types, entry points, command verb classes, the scanned folders, counts, sizes and times. Paths under your home folder start with `~`. Re-read and contested file paths, `live` session working folders and `stranded` work-tree paths appear only with `--paths`, and Git branch names only with `--by-branch`. `live` never prints message text, tool inputs, tool outputs or conversation titles; session ids, parent ids, entry points and stop reasons outside the safe alphabet print as `(other)`. `stranded` inspects Git repositories read-only (`GIT_OPTIONAL_LOCKS=0`, `GIT_NO_LAZY_FETCH=1`, `GIT_ALLOW_PROTOCOL=none`, `-c core.fsmonitor=false`) and writes no cache or lock files. OpenCode's database also holds account tokens and credentials: `bigsister` reads a copy of it in memory, SQLite refuses it a read of any table but `session`, `message` and `part`, and it takes no lock and opens, writes and creates no file beside the database. From OpenCode's first write after it starts until its write-ahead log is emptied, as on a clean stop, the log holds records and the database counts as unreadable: the report says why beside the count, and the remedy is to quit OpenCode and run again. A killed OpenCode leaves the database unreadable until it next starts and stops cleanly. A tool or skill name, model id, effort label, subagent type, compaction trigger or OTLP operation name that is not letters, digits and `_`, `-`, `.` or `:` prints as `(other)`, as does a Git branch unless each of its `/`-separated parts is. A verb class or hook label prints only the name of a program found on your machine (a common command, a common PowerShell cmdlet, a program on `PATH` or an existing script); anything else prints as `(other)`, so labels can differ between machines. A script written as a network share path, such as `\\host\share\run.ps1`, is never looked up on disk, because the lookup would contact that host; only its file name is checked. A path your system maps to a network location, such as a drive letter mapped to a share or an automounted folder, is looked up like a local path. Read the output before you share it.
 
 `--by-folder` names each transcript folder as the report's list of folders already does; it reads nothing more.
 

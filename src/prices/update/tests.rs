@@ -132,16 +132,14 @@ fn fetched_prices_pass_whole_or_not_at_all() {
             "claude-opus-5-5: input_cost_per_token: not a number of at least 0",
         ),
         (
-            bundled_with(|d| {
-                d.remove("claude-opus-5-5");
-            }),
-            "claude-opus-5-5, a bundled model, has no usable price",
+            br#"{"other": {"input_cost_per_token": 1e-6}}"#.to_vec(),
+            "no bundled model has a price",
         ),
         (
             bundled_with(|d| {
                 d["claude-opus-5-5"]["input_cost_per_token"] = json!(0);
             }),
-            "claude-opus-5-5, a bundled model, has no usable price",
+            "claude-opus-5-5 is priced at US$0 per million tokens, over 10 times off the bundled US$4",
         ),
         (
             bundled_with(|d| {
@@ -159,6 +157,39 @@ fn fetched_prices_pass_whole_or_not_at_all() {
         let got = checked(&bytes).expect_err(err);
         assert!(got.starts_with(err), "{got}");
     }
+}
+
+/// LiteLLM's file prices bundled Gemini and Grok models only under a provider's prefix.
+#[test]
+fn bundled_models_a_fetch_leaves_out_keep_their_bundled_prices() {
+    let dir = folder("left-out");
+    let left_out = ["gemini-4-argon", "grok-4.7"];
+    let bytes = bundled_with(|d| {
+        d["claude-opus-5-5"]["input_cost_per_token"] = json!(5e-06);
+        for model in left_out {
+            d.remove(model).expect("a bundled model");
+        }
+        d.insert("unusable".into(), json!({"input_cost_per_token": 0}));
+    });
+    let fetch = Some(|| Ok(bytes.clone()));
+    let bundled = Prices::bundled();
+    let check = |(prices, warnings): (Prices, Vec<String>)| {
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(prices.basis(), "prices_update");
+        assert_eq!(opus(&prices), Some(5.0));
+        for model in left_out {
+            assert_eq!(prices.models[model], bundled.models[model], "{model}");
+        }
+        assert_eq!(prices.usd_per_mtok("grok-4.7", || Some(200_000)), Some(4.0));
+        assert_eq!(prices.models.len(), bundled.models.len());
+        let source = prices.source().expect("fetched");
+        assert!(source.ends_with("or the bundled price of a model they lack"));
+    };
+    check(current(Some(dir.as_path()), fetch, || ALL_DAYS, None));
+    check(current(Some(dir.as_path()), NO_FETCH, || ALL_DAYS, None));
+    let kept = std::fs::read(dir.join("prices.json")).expect("kept");
+    let kept: HashMap<String, Value> = serde_json::from_slice(&kept).expect("JSON");
+    assert!(left_out.iter().all(|&model| !kept.contains_key(model)));
 }
 
 #[test]
@@ -324,12 +355,16 @@ fn a_fetch_is_kept_and_prices_later_runs() {
     assert_eq!(
         source,
         format!(
-            "prices fetched from {URL} on {} (UTC) with --prices-update",
+            "prices fetched from {URL} on {} (UTC) with --prices-update, or the bundled price of a model they lack",
             shown(day)
         )
     );
     assert!(prices.note().contains(&source), "{}", prices.note());
-    assert!(prices.note().contains("those prices leave out"));
+    assert!(
+        prices
+            .note()
+            .contains("neither those prices nor the bundled ones hold")
+    );
     assert_eq!(std::fs::read(dir.join("prices.json")).expect("kept"), bytes);
     let names: Vec<_> = std::fs::read_dir(&dir)
         .expect("folder")
@@ -525,7 +560,7 @@ fn the_day_shown_is_the_kept_file_s_own() {
     assert_eq!(
         prices.source(),
         Some(format!(
-            "prices fetched from {URL} on {} (UTC) with --prices-update",
+            "prices fetched from {URL} on {} (UTC) with --prices-update, or the bundled price of a model they lack",
             shown(day)
         ))
     );
