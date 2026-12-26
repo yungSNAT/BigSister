@@ -296,6 +296,10 @@ fn check_ratio(model: &str, prompt: &str, want: f64, usd: f64) -> Result<(), Str
     Ok(())
 }
 
+fn tiers(p: &[(u64, f64)]) -> Vec<u64> {
+    p.iter().map(|&(most, _)| most).collect()
+}
+
 fn check_output_rates(
     model: &str,
     scope: &str,
@@ -305,7 +309,6 @@ fn check_output_rates(
     let (Some(want), Some(usd)) = (bundled.base, got.base) else {
         return Ok(());
     };
-    let tiers = |p: &[(u64, f64)]| p.iter().map(|&(most, _)| most).collect::<Vec<_>>();
     if tiers(&bundled.above) != tiers(&got.above) {
         return Err(format!(
             "{model}{scope} has different output prompt-size tiers from the bundle"
@@ -324,7 +327,6 @@ fn check_output_rates(
 }
 
 fn check_bundled_model(model: &str, bundled: &Price, got: &Price) -> Result<(), String> {
-    let tiers = |p: &[(u64, f64)]| p.iter().map(|&(most, _)| most).collect::<Vec<_>>();
     let Some(got_base) = got.usd_per_mtok else {
         return Err(format!("{model}, a bundled model, has no usable price"));
     };

@@ -335,7 +335,9 @@ models:
   - id: dated-with-output
     prices:
       - constraint: {start_date: 2027-01-01}
-        prices: {input_mtok: 1.5, output_mtok: 7.5}
+        prices:
+          input_mtok: 1.5
+          output_mtok: {base: 7.5, tiers: [{start: 200000, price: 15}]}
   - id: dated-missing-output
     prices:
       - constraint: {start_date: 2027-01-01}
@@ -360,7 +362,7 @@ const MATCH_BUNDLED: &[u8] = br#"{
     },
     "dated-with-output": {
         "effective_schedules": [
-            {"effective_from": "2027-01-01T00:00:00Z", "input_cost_per_token": 1.5e-06, "output_cost_per_token": 7.5e-06}
+            {"effective_from": "2027-01-01T00:00:00Z", "input_cost_per_token": 1.5e-06, "output_cost_per_token": 7.5e-06, "output_cost_per_token_above_200k_tokens": 1.5e-05}
         ]
     },
     "dated-missing-output": {

@@ -380,6 +380,11 @@ const DATED_OUT_JSON: &str = r#"{
             {
                 "effective_from": "2028-01-01T00:00:00Z",
                 "input_cost_per_token": 2e-6
+            },
+            {
+                "effective_from": "2029-01-01T00:00:00Z",
+                "input_cost_per_token": 2e-6,
+                "output_cost_per_token": 0.0
             }
         ]
     }
@@ -405,12 +410,17 @@ fn dated_output_rates_follow_tiers_and_effective_boundaries() {
         at("dated-out", "2026-06-01T00:00:00Z", Some(250_000)),
         Some(7.5)
     );
+    assert_eq!(at("dated-out", "2026-06-01T00:00:00Z", None), None);
     assert_eq!(
         at("dated-out", "2027-01-01T00:00:00Z", Some(50_000)),
         Some(7.5)
     );
     // Schedule with no output rate never falls back to undated 99e-6.
     assert_eq!(at("dated-out", "2028-06-01T00:00:00Z", Some(50_000)), None);
+    assert_eq!(
+        at("dated-out", "2029-06-01T00:00:00Z", Some(50_000)),
+        Some(0.0)
+    );
 }
 
 #[test]

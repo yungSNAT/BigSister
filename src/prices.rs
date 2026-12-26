@@ -178,12 +178,7 @@ impl Prices {
     /// [`Prices::output_usd_per_mtok_at`] with a trustworthy timestamp.
     #[cfg(test)]
     pub(crate) fn output_usd_per_mtok(&self, model: &str, prompt: Option<u64>) -> Option<f64> {
-        let price = self.models.get(model)?;
-        if !price.effective.is_empty() {
-            return None;
-        }
-        let rate = &price.output;
-        rate_with_tiers(rate.base?, &rate.above, || prompt)
+        self.output_usd_per_mtok_at(model, None, TimestampProvenance::Unknown, prompt)
     }
 
     /// The price of `model`'s output tokens effective at `(ts, provenance)`.
@@ -246,9 +241,24 @@ impl Prices {
         )
     }
 
-    /// Canonical SHA-256 hex digest of the input rates used by `diff`.
+    /// Canonical SHA-256 hex digest of the input and output rates (including
+    /// effective-dated schedules).
     #[must_use]
     pub fn fingerprint(&self) -> String {
+        fn hash_rates(h: &mut Sha256, rates: &Rates) {
+            match rates.base {
+                Some(v) => {
+                    h.update([1u8]);
+                    h.update(v.to_bits().to_le_bytes());
+                }
+                None => h.update([0u8]),
+            }
+            h.update((rates.above.len() as u64).to_le_bytes());
+            for &(tier_k, usd) in &rates.above {
+                h.update(tier_k.to_le_bytes());
+                h.update(usd.to_bits().to_le_bytes());
+            }
+        }
         let mut h = Sha256::new();
         let ordered: BTreeMap<&str, &Price> =
             self.models.iter().map(|(k, v)| (k.as_str(), v)).collect();
@@ -267,6 +277,7 @@ impl Prices {
                 h.update(tier_k.to_le_bytes());
                 h.update(usd.to_bits().to_le_bytes());
             }
+            hash_rates(&mut h, &price.output);
             h.update((price.effective.len() as u64).to_le_bytes());
             for eff in &price.effective {
                 h.update(eff.effective_from.as_nanosecond().to_le_bytes());
@@ -276,18 +287,7 @@ impl Prices {
                     h.update(tier_k.to_le_bytes());
                     h.update(usd.to_bits().to_le_bytes());
                 }
-                match eff.output.base {
-                    Some(v) => {
-                        h.update([1u8]);
-                        h.update(v.to_bits().to_le_bytes());
-                    }
-                    None => h.update([0u8]),
-                }
-                h.update((eff.output.above.len() as u64).to_le_bytes());
-                for &(tier_k, usd) in &eff.output.above {
-                    h.update(tier_k.to_le_bytes());
-                    h.update(usd.to_bits().to_le_bytes());
-                }
+                hash_rates(&mut h, &eff.output);
             }
         }
         let mut out = String::with_capacity(64);

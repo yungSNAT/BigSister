@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 
 use super::*;
 use crate::detectors::cache::input_price;
+use crate::detectors::codex_usage::TimestampProvenance;
 use crate::prices::Prices;
 use crate::report::{Opts, Table, display_path};
 use crate::scan::Session;
@@ -67,7 +68,6 @@ impl Models {
     }
 
     fn output_usd(&self, ts: Option<Timestamp>, reply: &Reply<'_>, prompt: u64) -> Option<f64> {
-        use crate::detectors::codex_usage::TimestampProvenance;
         let prov = ts.map_or(TimestampProvenance::Unknown, |_| TimestampProvenance::Event);
         #[expect(
             clippy::cast_precision_loss,
