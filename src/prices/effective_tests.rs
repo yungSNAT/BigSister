@@ -72,20 +72,23 @@ fn legacy_flat_prices_remain_compatible() {
 fn bundled_argon_rates_change_at_the_december_boundary() {
     let prices = Prices::bundled();
     let model = "gemini-4-argon";
-    let rates = |time, source| {
-        let at = Some(ts(time));
+    let rates = |at, source| {
         (
             prices.usd_per_mtok_at(model, at, source, || None),
             prices.output_usd_per_mtok_at(model, at, source, None),
         )
     };
-    let event = |time| rates(time, TimestampProvenance::Event);
+    let event = |time| rates(Some(ts(time)), TimestampProvenance::Event);
+    assert_eq!(rates(None, TimestampProvenance::Event), (None, None));
     assert_eq!(event("2026-10-12T23:59:59Z"), (None, None));
     assert_eq!(event("2026-10-13T00:00:00Z"), (Some(2.0), Some(10.0)));
     assert_eq!(event("2026-11-30T23:59:59Z"), (Some(2.0), Some(10.0)));
     assert_eq!(event("2026-12-01T00:00:00Z"), (Some(4.0), Some(20.0)));
     assert_eq!(
-        rates("2026-12-01T00:00:00Z", TimestampProvenance::FileMtime),
+        rates(
+            Some(ts("2026-12-01T00:00:00Z")),
+            TimestampProvenance::FileMtime
+        ),
         (None, None)
     );
 }

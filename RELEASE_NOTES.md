@@ -6,7 +6,7 @@ BigSister now keeps the bundled price for each model missing from a price update
 
 - `--prices-update` can use a valid file that omits some bundled models. Cache estimates also recognise more model ID formats (#279).
 - Output estimates now use the rate in effect when the tokens were used. With a dated price schedule, BigSister leaves usage unpriced if it lacks a reliable timestamp (#282).
-- The bundled Gemini 4 Argon rates change on 1 December 2026. Earlier calls retain the introductory rates.
+- Gemini 4 Argon uses introductory rates from 13 October to 30 November 2026 UTC and standard rates from 1 December. Earlier usage stays unpriced.
 
 ## Scanning
 
