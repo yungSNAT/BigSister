@@ -40,6 +40,8 @@ pub const READ: &str = "22 December 2026";
 /// short context, and long context above 272,000 input tokens), with
 /// <https://developers.openai.com/api/docs/models/gpt-5.3-codex> for `gpt-5.3-codex`,
 /// <https://aistudio.google.com/docs/pricing> (Gemini 3 and Gemini 4 standard paid tier),
+/// <https://cloud.google.com/model-garden/pricing> (Gemini 4 Argon's introductory
+/// and standard global rates, checked on 28 December 2026),
 /// and <https://docs.grok.com/developers/models> (Grok 4 standard and long-context tiers).
 const BUNDLED: &str = include_str!("prices.json");
 

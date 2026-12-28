@@ -32,7 +32,14 @@
   "gpt-5.3-codex": {"input_cost_per_token": 1.75e-06, "output_cost_per_token": 1.4e-05},
   "claude-haiku-5-5": {"input_cost_per_token": 1e-07, "input_cost_per_token_above_100k_tokens": 5e-07, "output_cost_per_token": 5e-07, "output_cost_per_token_above_100k_tokens": 2.5e-06},
   "gemini-4-carbon": {"input_cost_per_token": 4e-06, "output_cost_per_token": 2e-05},
-  "gemini-4-argon": {"input_cost_per_token": 4e-06},
+  "gemini-4-argon": {
+    "input_cost_per_token": 4e-06,
+    "output_cost_per_token": 2e-05,
+    "effective_schedules": [
+      {"effective_from": "2026-10-13T00:00:00Z", "input_cost_per_token": 2e-06, "output_cost_per_token": 1e-05},
+      {"effective_from": "2026-12-01T00:00:00Z", "input_cost_per_token": 4e-06, "output_cost_per_token": 2e-05}
+    ]
+  },
   "gemini-4-neon": {"input_cost_per_token": 3e-06, "output_cost_per_token": 1.5e-05},
   "gemini-4-hydrogen": {"input_cost_per_token": 1.5e-06, "output_cost_per_token": 7.5e-06},
   "gemini-3.8-flash": {"input_cost_per_token": 7.5e-07, "output_cost_per_token": 3.75e-06},

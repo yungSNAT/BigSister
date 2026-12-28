@@ -1,3 +1,18 @@
+# v0.14.0
+
+BigSister now keeps the bundled price for each model missing from a price update. The same transcripts can produce different cost estimates from v0.13.0.
+
+## Pricing
+
+- `--prices-update` can use a valid file that omits some bundled models. Cache estimates also recognise more model ID formats (#279).
+- Output estimates now use the rate in effect when the tokens were used. With a dated price schedule, BigSister leaves usage unpriced if it lacks a reliable timestamp (#282).
+- The bundled Gemini 4 Argon rates change on 1 December 2026. Earlier calls retain the introductory rates.
+
+## Scanning
+
+- `stranded` stays offline in partial clones and checks only the current repository (#279).
+- Overlap detection and session hierarchy checks avoid repeated work in large transcripts (#265).
+
 # v0.13.0
 
 BigSister v0.13.0 adds input cost and cache breakdowns, reports verified output prices without guessing tiers from summed usage, reads Reformed Agent homes by default whilst recognising Gemini and Qwen child sessions, and tightens scan, stranded, baseline, path-prefix and detector accuracy. Report counts, cost estimates and `--fail-on` results can differ from v0.12.0 on the same transcripts.

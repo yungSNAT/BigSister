@@ -254,7 +254,9 @@ Columns ending in `tokens est` (`_tokens_est` in JSON) estimate tokens as the ch
 }
 ```
 
-The bundled [Grok rates](https://docs.grok.com/developers/pricing) for 4.3, 4.5, 4.6 and 4.7 switch at **200,000** prompt tokens. A supplied `above_200k_tokens` field switches at **200,001**. The bundle retains Gemini 4 Argon's historical input price and leaves its output unpriced.
+The bundled [Grok rates](https://docs.grok.com/developers/pricing) for 4.3, 4.5, 4.6 and 4.7 switch at **200,000** prompt tokens. A supplied `above_200k_tokens` field switches at **200,001**.
+
+The [Gemini 4 Argon rates](https://cloud.google.com/model-garden/pricing) cover uncached input and text output. From 13 October to 30 November 2026, the global rates were US$2 and US$10 per million tokens respectively. From 1 December they were US$4 and US$20. BigSister leaves usage without a reliable timestamp unpriced for this model.
 
 A model missing from the file is unpriced, as is one priced by prompt size whose prompt size is not recorded (such as a Codex result no recorded call of its turn reads). A file that cannot be read, is not a JSON object, repeats a key within an object, has an entry that is not an object, a price that is not a number of at least 0 (or is above 0 but below about 2.2e-308, too small to tell from 0), a tier field written another way or no priced model at all stops the run with exit code 1 and names the file and the entry.
 
