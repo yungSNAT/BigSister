@@ -30,7 +30,8 @@ use effective::{
     select_effective_rate,
 };
 
-/// When the bundled prices were read from Anthropic's, OpenAI's, Google's and xAI's pricing pages.
+/// Date of the full price check and cutoff for saved prices. Later checks of
+/// individual models are listed with the sources below.
 pub const READ: &str = "22 December 2026";
 
 /// The bundled prices, a price file. Read from
@@ -40,12 +41,14 @@ pub const READ: &str = "22 December 2026";
 /// short context, and long context above 272,000 input tokens), with
 /// <https://developers.openai.com/api/docs/models/gpt-5.3-codex> for `gpt-5.3-codex`,
 /// <https://aistudio.google.com/docs/pricing> (Gemini 3 and Gemini 4 standard paid tier),
+/// <https://cloud.google.com/model-garden/pricing> (Gemini 4 Argon's introductory
+/// and standard global rates, checked on 28 December 2026),
 /// and <https://docs.grok.com/developers/models> (Grok 4 standard and long-context tiers).
 const BUNDLED: &str = include_str!("prices.json");
 
 /// The note of each section whose estimates are priced at each model's price, from the
 /// bundled prices. [`Prices::note`] gives the note for the prices in use.
-pub const NOTE: &str = "Dollars (usd est) price the characters of each estimate, divided by 4, once as uncached input at the published price of the model whose reply read them, from prices bundled with this release and read on 22 December 2026: an illustration, not a bill. Cached re-sends cost less and text kept in context costs again in later turns. Unpriced tokens est are those read by a model without a bundled price, by a model priced by prompt size whose prompt size is not recorded, or by no reply, and add no dollars.";
+pub const NOTE: &str = "Dollars (usd est) price the characters of each estimate, divided by 4, once as uncached input at the published price of the model whose reply read them, from prices bundled with this release. Prices were checked on 22 December 2026 (28 December for Gemini 4 Argon). Dollar amounts are estimates, not a bill. Cached re-sends cost less and text kept in context costs again in later turns. Unpriced tokens est are those read by a model without a bundled price, by a model priced by prompt size whose prompt size is not recorded, or by no reply, and add no dollars.";
 
 /// A base rate and its optional prompt-size tiers, in US dollars per million tokens.
 #[derive(Debug, Default, PartialEq)]
