@@ -309,9 +309,10 @@ impl<T> CodexCalls<T> {
                 saw_items,
             });
         }
-        let open = &self.open;
-        self.lingering
-            .retain(|l| open.iter().any(|o| o.seq <= l.closed_at));
+        match self.open.iter().map(|o| o.seq).min() {
+            Some(min_seq) => self.lingering.retain(|l| min_seq <= l.closed_at),
+            None => self.lingering.clear(),
+        }
         last
     }
 
@@ -618,4 +619,49 @@ fn command_key(cmd: &str) -> String {
         rest = &rest[c.len_utf8()..];
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn call(id: &str, cmd: &str) -> CodexCall {
+        CodexCall {
+            call_id: id.to_owned(),
+            exec: true,
+            steps: vec![crate::shell::Step::Command(cmd.to_owned())],
+            ..CodexCall::default()
+        }
+    }
+
+    fn rec(v: &Value) -> Record<'_> {
+        Record {
+            value: v,
+            in_window: true,
+        }
+    }
+
+    #[test]
+    fn close_prunes_lingering_by_min_open_seq_and_clears_when_empty() {
+        let mut codex = CodexCalls::<()>::default();
+        let empty = json!({});
+        let r = rec(&empty);
+        codex.call(&r, &call("c1", "echo 1"), Some(Vec::new()));
+        codex.call(&r, &call("c2", "echo 2"), Some(Vec::new()));
+        codex.close("c2", false);
+        assert_eq!(codex.lingering.len(), 1);
+        codex.call(&r, &call("c3", "echo 3"), Some(Vec::new()));
+        codex.call(&r, &call("c4", "echo 4"), Some(Vec::new()));
+        codex.close("c4", false);
+        assert_eq!(codex.lingering.len(), 2);
+        // Closing c1 pushes its own lingering entry (closed_at=4) and raises
+        // min_open_seq from 1 to 3, dropping c2 (closed_at=2) while keeping c4 and c1.
+        codex.close("c1", false);
+        assert_eq!(codex.lingering.len(), 2);
+        assert!(codex.lingering.iter().all(|l| l.closed_at == 4));
+        // Closing c3 empties open calls and clears lingering.
+        codex.close("c3", false);
+        assert!(codex.lingering.is_empty());
+    }
 }
