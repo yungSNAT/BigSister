@@ -31,6 +31,7 @@ static CUT_NOTICE: LazyLock<Regex> = LazyLock::new(|| {
         r"(?:chars from the middle|array items|lines, kept first [0-9]+, last [0-9]+(?:, and .+)?)",
         r"|rebound compressed output to [1-9][0-9,]* chars)\.",
         r"(?: Full output: .+ \(grep it, do not re-run\))?\] \.\.\.",
+        r"|\.\.\. \[[1-9][0-9]* characters truncated\] \.\.\.",
         r"|[ \t]*(?:\+[1-9][0-9]* more (?:files|in .+) )?",
         r"\[\+[1-9][0-9]* hidden: rtk recall [0-9a-f]{16}\]",
         r"|(?i:[ \t]*(?:warning: |\.\.\. )?output (?:was )?truncated",
@@ -380,6 +381,24 @@ mod tests {
             "... [puritanical: line repeated 4×] ..."
         ));
         assert!(text_looks_truncated("run recall 42 for full output"));
+    }
+
+    /// Claude Code keeps about 5,000 characters on each side of the notice in the
+    /// result of a failed command, past the generic markers' window.
+    #[test]
+    fn claude_code_s_middle_notice_counts_only_as_a_whole_line() {
+        let half = "a line of output\n".repeat(300);
+        let notice = "... [23457 characters truncated] ...";
+        let result = |line: &str| text_looks_truncated(&format!("{half}{line}\n{half}"));
+        assert!(half.len() > SCAN_WINDOW && result(notice));
+        for line in [
+            format!("Example: {notice}"),
+            format!("{notice} in the manual"),
+            format!("~~~\n{notice}\n~~~"),
+            "... [0 characters truncated] ...".to_owned(),
+        ] {
+            assert!(!result(&line), "{line}");
+        }
     }
 
     #[test]

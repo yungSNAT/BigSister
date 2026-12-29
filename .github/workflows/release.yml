@@ -29,7 +29,7 @@ jobs:
       attestations: write # Record provenance and SBOM attestations for release assets.
       contents: write # Create the draft release, upload assets and publish it.
       id-token: write # Obtain the OIDC identity required to sign attestations.
-    uses: ryanduguid/release-policy/.github/workflows/release-binary.yml@c86cd15102fbf27987a4559ba0128053d2483f8e # v0.12.1
+    uses: ryanduguid/release-policy/.github/workflows/release-binary.yml@434f8fa18424aec114b7526a7e48ae410af82410 # release-policy v0.20.0 binary
     with:
       artifact-stem: bigsister
       binary: bigsister

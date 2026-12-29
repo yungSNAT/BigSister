@@ -1,3 +1,39 @@
+# v0.14.0
+
+BigSister now keeps the bundled price for each model missing from a price update. The same transcripts can produce different cost estimates from v0.13.0.
+
+## Pricing
+
+- `--prices-update` can use a valid file that omits some bundled models. Cache estimates also recognise more model ID formats (#279).
+- Output estimates now use the rate in effect when the tokens were used. With a dated price schedule, BigSister leaves usage unpriced if it lacks a reliable timestamp (#282).
+- Gemini 4 Argon uses introductory rates from 13 October to 30 November 2026 UTC and standard rates from 1 December. Earlier usage stays unpriced.
+
+## Scanning
+
+- `stranded` stays offline in partial clones and checks only the current repository (#279).
+- Overlap detection and session hierarchy checks avoid repeated work in large transcripts (#265).
+
+# v0.13.0
+
+BigSister v0.13.0 adds input cost and cache breakdowns, reports verified output prices without guessing tiers from summed usage, reads Reformed Agent homes by default whilst recognising Gemini and Qwen child sessions, and tightens scan, stranded, baseline, path-prefix and detector accuracy. Report counts, cost estimates and `--fail-on` results can differ from v0.12.0 on the same transcripts.
+
+## New since v0.12.0
+
+- Input cost and cache breakdown (`#248`): reports now break down input costs and cache use across sessions.
+- Verified output pricing (`#257`): reports verified output prices and stops guessing price tiers from summed usage.
+- Reformed Agent and child session discovery (`#256`): reads Reformed Agent homes by default and recognises Gemini and Qwen child sessions.
+
+## Changed behaviour
+
+- Scan, stranded, baseline and path-prefix hardening (`#260`): hardens directory scans, `stranded`, `baseline` output and Windows/NT path-prefix handling.
+- Tighter `rereads` tracking (`#241`, `#242`, `#244`): keeps prior reads across agent-specific lookup tools, documents when `rereads` can miss a file change and forgets unchanged reads across unresolved Codex writes.
+- More accurate failure, exit-mask, truncation and Codex detection (`#243`, `#246`, `#254`, `#255`): matches reported failures to the commands that produced them, detects exit masks inside shell and SSH commands, counts only real cut notices as truncated output and judges Codex commands by what the cell and shell ran.
+
+## Maintenance
+
+- Dependencies, pins, badges and documentation (`#245`, `#247`, `#249`, `#250`, `#252`, `#253`, `#259`, `#264`, `#269`): refreshes Rust dependencies and pinned workflow actions, updates README badges and banners, adds Homebrew tap install instructions and updates CI pins.
+- CI and refactors (`#251`, `#258`, `#261`, `#263`, `#266`, `#267`, `#268`): schedules SQLite journal mode tests independently, shards PR mutation testing dynamically, removes the unwired Codex usage accounting module and reuses `sqlite_snapshot`, `single_agent` and `TestDir`.
+
 # v0.12.0
 
 BigSister v0.12.0 adds rolling 5-hour UTC billing windows (`--by-block`) and the compact `bigsister statusline` readout, widens `pipes` runner, filter, error-line and quoted-wait recognition, and tightens `rereads` directory, `sed` and path normalisation. `pipes` and `rereads` counts and `--fail-on` results can differ from v0.11.0 on the same transcripts.

@@ -10,6 +10,7 @@ publish = false
 clap = { version = "4", features = ["derive"] }
 serde = "1"
 serde_json = { version = "1", features = ["raw_value"] }
+serde-saphyr = { version = "3.2", default-features = false, features = ["deserialize"] }
 
 [lints.clippy]
 too_many_lines = "warn"

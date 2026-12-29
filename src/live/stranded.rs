@@ -83,20 +83,28 @@ pub fn inspect_roots(
     let live_cwds = live_cwds(sessions);
     let active_ts = Timestamp::try_from(active_since).unwrap_or(Timestamp::MIN);
     let all = discover(roots);
-    let inspected: Vec<Tree> = all
+    let inspected: Vec<Option<Tree>> = all
         .into_par_iter()
-        .filter_map(|p| inspect_tree(&p, &live_cwds))
-        .filter(|t| t.dirty > 0 || t.push_status != PushStatus::Known(0))
+        .map(|p| inspect_tree(&p, &live_cwds))
         .collect();
+    let unread = inspected.iter().filter(|t| t.is_none()).count();
     let (mut trees, screened): (Vec<Tree>, Vec<Tree>) = inspected
         .into_iter()
+        .flatten()
+        .filter(|t| t.dirty > 0 || t.push_status != PushStatus::Known(0))
         .partition(|t| t.newest_change.is_none_or(|ts| ts >= active_ts));
     trees.sort_by(|a, b| {
         b.newest_change
             .cmp(&a.newest_change)
             .then_with(|| a.path.cmp(&b.path))
     });
-    build_section(&trees, screened.len(), live_cwds.len(), now, opts)
+    let (mut section, findings) = build_section(&trees, screened.len(), live_cwds.len(), now, opts);
+    if unread > 0 {
+        section.notes.push(format!(
+            "Work trees Git could not read, which no count includes: {unread}."
+        ));
+    }
+    (section, findings)
 }
 
 fn live_cwds(sessions: &[Session]) -> Vec<String> {
@@ -233,13 +241,15 @@ fn inspect_tree(tree: &Path, live_cwds: &[String]) -> Option<Tree> {
             "core.fsmonitor=false",
             "status",
             "--porcelain=v2",
+            "--no-renames",
             "--branch",
             "-z",
         ],
     )?;
     let status = parse_status(&raw);
     let mut newest = newest_dirty_time(tree, &status.dirty);
-    let push_status = if status.unborn || (status.has_upstream && status.ahead == 0) {
+    let synced = status.has_upstream && status.ahead == 0 && !upstream_is_local(tree);
+    let push_status = if status.unborn || synced {
         PushStatus::Known(0)
     } else {
         check_unpushed(tree, &mut newest)
@@ -256,10 +266,23 @@ fn inspect_tree(tree: &Path, live_cwds: &[String]) -> Option<Tree> {
     })
 }
 
+/// Runs `git` on the repository in `dir`, not on one in a folder above it or one the
+/// environment names, as it does in a Git hook. It fetches no object a partial clone lacks:
+/// Git before 2.45 knows only `GIT_ALLOW_PROTOCOL`, and fails. `status` takes
+/// `--no-renames` as it would need them to tell a rename.
 fn run_git(dir: &Path, args: &[&str]) -> Option<Vec<u8>> {
+    let tree = std::path::absolute(dir).ok()?;
     let out = Command::new("git")
         .current_dir(dir)
         .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .env("GIT_ALLOW_PROTOCOL", "none")
+        .env("GIT_CEILING_DIRECTORIES", tree.parent().unwrap_or(&tree))
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_COMMON_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .env_remove("GIT_OBJECT_DIRECTORY")
         .args(args)
         .stdin(Stdio::null())
         .stderr(Stdio::null())
@@ -283,8 +306,7 @@ fn parse_status(raw: &[u8]) -> Status {
     let mut saw_ab = false;
     let mut ahead = 0;
     let mut dirty = Vec::new();
-    let mut parts = raw.split(|&b| b == 0).peekable();
-    while let Some(part) = parts.next() {
+    for part in raw.split(|&b| b == 0) {
         let line = String::from_utf8_lossy(part);
         if line == "# branch.oid (initial)" {
             unborn = true;
@@ -300,9 +322,6 @@ fn parse_status(raw: &[u8]) -> Status {
             saw_ab = true;
             ahead = n;
         } else if let Some(path) = dirty_entry(&line) {
-            if line.starts_with("2 ") {
-                let _ = parts.next();
-            }
             dirty.push(path.to_owned());
         }
     }
@@ -321,12 +340,6 @@ fn dirty_entry(line: &str) -> Option<&str> {
     }
     if line.starts_with("1 ") {
         return line.splitn(9, ' ').nth(8);
-    }
-    if line.starts_with("2 ") {
-        return line
-            .splitn(10, ' ')
-            .nth(9)
-            .map(|s| s.split('\t').next().unwrap_or(s));
     }
     if line.starts_with("u ") {
         return line.splitn(11, ' ').nth(10);
@@ -348,6 +361,16 @@ fn newest_dirty_time(tree: &Path, paths: &[String]) -> Option<Timestamp> {
         .max()
 }
 
+/// Whether the upstream of `HEAD` is a branch of the same repository, so that being level
+/// with it does not mean pushed.
+fn upstream_is_local(tree: &Path) -> bool {
+    run_git(
+        tree,
+        &["rev-parse", "--symbolic-full-name", "HEAD@{upstream}"],
+    )
+    .is_none_or(|name| name.starts_with(b"refs/heads/"))
+}
+
 fn check_unpushed(tree: &Path, newest: &mut Option<Timestamp>) -> PushStatus {
     let status = match run_git(tree, &["for-each-ref", "--count=1", "refs/remotes"]) {
         None => PushStatus::Unknown,
@@ -357,19 +380,22 @@ fn check_unpushed(tree: &Path, newest: &mut Option<Timestamp>) -> PushStatus {
             .and_then(|s| s.trim().parse().ok())
             .map_or(PushStatus::Unknown, PushStatus::Known),
     };
-    let args: &[&str] = match status {
+    let unpushed: &[&str] = match status {
         PushStatus::Known(0) => return status,
-        PushStatus::Known(_) => &["log", "-1", "--format=%ct", "HEAD", "--not", "--remotes"],
-        PushStatus::NoRemote | PushStatus::Unknown => &["log", "-1", "--format=%ct", "HEAD"],
+        PushStatus::Known(_) => &["HEAD", "--not", "--remotes"],
+        PushStatus::NoRemote | PushStatus::Unknown => &["HEAD"],
     };
-    if let Some(ts) = commit_time(tree, args) {
+    if let Some(ts) = commit_time(tree, unpushed) {
         *newest = Some(newest.map_or(ts, |cur| cur.max(ts)));
     }
     status
 }
 
-fn commit_time(tree: &Path, args: &[&str]) -> Option<Timestamp> {
-    run_git(tree, args)
+/// The time of the newest commit in `range`. `--no-show-signature` overrides a repository
+/// whose config would have `log` run the signature program it names.
+fn commit_time(tree: &Path, range: &[&str]) -> Option<Timestamp> {
+    let log = ["log", "-1", "--no-show-signature", "--format=%ct"];
+    run_git(tree, &[&log[..], range].concat())
         .and_then(|b| String::from_utf8(b).ok())
         .and_then(|s| s.trim().parse::<i64>().ok())
         .and_then(|secs| Timestamp::from_second(secs).ok())

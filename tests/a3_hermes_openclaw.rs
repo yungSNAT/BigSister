@@ -186,6 +186,25 @@ fn a_damaged_store_counts_as_one_unreadable_file() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// The `gpt-5.5` input tokens `--agent hermes` counts with home folder `home`.
+fn hermes_input(home: &Path, extra: &[&str]) -> Value {
+    let out = Command::new(env!("CARGO_BIN_EXE_bigsister"))
+        .env("HOME", home)
+        .env("USERPROFILE", home)
+        .args(["--agent", "hermes", "--since", "2020-01-01"])
+        .args(extra)
+        .args(["models", "--json"])
+        .output()
+        .expect("run");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report = serde_json::from_slice(&out.stdout).expect("json");
+    model_row(&report, "gpt-5.5")["input_tokens"].clone()
+}
+
 #[test]
 fn hermes_defaults_include_reformed_usage_unless_a_root_is_given() {
     let home = Path::new(env!("CARGO_TARGET_TMPDIR")).join("a3-reformed-defaults");
@@ -207,24 +226,13 @@ fn hermes_defaults_include_reformed_usage_unless_a_root_is_given() {
                 '2026-12-01T00:00:00Z');",
         )
         .expect("usage");
-    let report = |extra: &[&str]| {
-        let out = Command::new(env!("CARGO_BIN_EXE_bigsister"))
-            .env("HOME", &home)
-            .env("USERPROFILE", &home)
-            .args(["--agent", "hermes", "--since", "2020-01-01"])
-            .args(extra)
-            .args(["models", "--json"])
-            .output()
-            .expect("run");
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        serde_json::from_slice::<Value>(&out.stdout).expect("json")
-    };
-    let input = |extra: &[&str]| model_row(&report(extra), "gpt-5.5")["input_tokens"].clone();
+    let input = |extra: &[&str]| hermes_input(&home, extra);
     assert_eq!(input(&[]), 300);
+    // Reformed Agent still uses its earlier home where an upgrade finds one.
+    let earlier = home.join(".hermes-agent-ultra");
+    std::fs::rename(&reformed, &earlier).expect("the earlier home");
+    assert_eq!(input(&[]), 300);
+    std::fs::rename(&earlier, &reformed).expect("the present home");
     std::fs::create_dir_all(&hermes).expect("hermes home");
     Connection::open(hermes.join("state.db"))
         .expect("open")

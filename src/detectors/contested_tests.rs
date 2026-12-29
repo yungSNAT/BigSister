@@ -482,3 +482,121 @@ fn branch_preserves_accumulated_writes_in_same_session() {
     );
     assert_eq!(det.gate_findings(), Some(1));
 }
+
+fn sw_ms(first_ms: i64, last_ms: i64) -> SessionWrite {
+    SessionWrite {
+        agent: Agent::Claude,
+        first: Timestamp::from_millisecond(first_ms).expect("valid start"),
+        last: Timestamp::from_millisecond(last_ms).expect("valid end"),
+        writes: 1,
+    }
+}
+
+fn naive_overlap_summary(sessions: &[SessionWrite]) -> (Vec<usize>, i64) {
+    let mut intervals: Vec<(Timestamp, Timestamp)> = Vec::new();
+    let mut involved = vec![false; sessions.len()];
+    for i in 0..sessions.len() {
+        for j in (i + 1)..sessions.len() {
+            let start = sessions[i].first.max(sessions[j].first);
+            let end = sessions[i].last.min(sessions[j].last);
+            if start <= end {
+                involved[i] = true;
+                involved[j] = true;
+                intervals.push((start, end));
+            }
+        }
+    }
+    let participants: Vec<usize> = involved
+        .into_iter()
+        .enumerate()
+        .filter_map(|(idx, hit)| hit.then_some(idx))
+        .collect();
+    if intervals.is_empty() {
+        return (participants, 0);
+    }
+    intervals.sort_unstable();
+    let mut merged: Vec<(Timestamp, Timestamp)> = Vec::with_capacity(intervals.len());
+    for (start, end) in intervals {
+        if let Some((_, cur_end)) = merged.last_mut()
+            && start <= *cur_end
+        {
+            if end > *cur_end {
+                *cur_end = end;
+            }
+        } else {
+            merged.push((start, end));
+        }
+    }
+    let total: SignedDuration = merged
+        .into_iter()
+        .map(|(s, e)| (e - s).max(SignedDuration::ZERO))
+        .sum();
+    (participants, total.as_secs())
+}
+
+#[test]
+fn overlap_summary_matches_reference_on_boundary_cases() {
+    type OverlapCase = (&'static str, &'static [(i64, i64)], &'static [usize], i64);
+    let cases: &[OverlapCase] = &[
+        ("empty", &[], &[], 0),
+        ("single", &[(0, 10)], &[], 0),
+        ("disjoint", &[(0, 10), (20, 30)], &[], 0),
+        ("touching", &[(20, 30), (0, 10), (10, 20)], &[0, 1, 2], 0),
+        ("zero_pair", &[(5, 5), (5, 5)], &[0, 1], 0),
+        ("zero_inside", &[(0, 10), (5, 5)], &[0, 1], 0),
+        ("zero_bridge", &[(0, 10), (10, 10), (10, 20)], &[0, 1, 2], 0),
+        ("duplicates", &[(0, 10), (0, 10), (0, 10)], &[0, 1, 2], 10),
+        ("subsumed", &[(20, 30), (0, 100), (10, 50)], &[0, 1, 2], 40),
+        (
+            "multi_hole",
+            &[(70, 80), (30, 40), (0, 10), (45, 55), (5, 15), (35, 50)],
+            &[1, 2, 3, 4, 5],
+            15,
+        ),
+        (
+            "nested_holes",
+            &[(0, 100), (10, 20), (15, 25), (30, 40)],
+            &[0, 1, 2, 3],
+            25,
+        ),
+    ];
+    for &(name, spans, want_parts, want_secs) in cases {
+        let sessions: Vec<SessionWrite> = spans
+            .iter()
+            .map(|&(a, b)| sw_ms(a * 1_000, b * 1_000))
+            .collect();
+        let got = overlap_summary(&sessions);
+        assert_eq!(got, (want_parts.to_vec(), want_secs), "case {name}");
+        assert_eq!(got, naive_overlap_summary(&sessions), "ref {name}");
+    }
+}
+
+#[test]
+fn overlap_summary_differential_parity_random_sets() {
+    let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mut next_u64 = || -> u64 {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    for case_idx in 0..200u32 {
+        let len = usize::try_from(next_u64() % 30).expect("fits usize");
+        let base_ms = 1_700_000_000_000i64;
+        // Alternate coarse (more touching/duplicate) and fine (sub-second) grids.
+        let step_ms = if case_idx % 2 == 0 { 1_000 } else { 250 };
+        let span = if case_idx % 3 == 0 { 8 } else { 40 };
+        let sessions: Vec<SessionWrite> = (0..len)
+            .map(|_| {
+                let a = i64::try_from(next_u64() % span).expect("fits i64") * step_ms;
+                let dur = i64::try_from(next_u64() % (span / 2 + 1)).expect("fits i64") * step_ms;
+                sw_ms(base_ms + a, base_ms + a + dur)
+            })
+            .collect();
+        assert_eq!(
+            overlap_summary(&sessions),
+            naive_overlap_summary(&sessions),
+            "parity mismatch on random case {case_idx}"
+        );
+    }
+}

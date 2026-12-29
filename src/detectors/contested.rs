@@ -276,44 +276,35 @@ impl Contested {
 /// pairwise overlapping intervals `[a.first, a.last]` and `[b.first, b.last]` across distinct
 /// sessions, plus the indices of sessions participating in at least one overlap.
 fn overlap_summary(sessions: &[SessionWrite]) -> (Vec<usize>, i64) {
-    let mut intervals: Vec<(Timestamp, Timestamp)> = Vec::new();
+    let mut order: Vec<usize> = (0..sessions.len()).collect();
+    order.sort_unstable_by_key(|&i| sessions[i].first);
+    let Some((&first_idx, rest)) = order.split_first() else {
+        return (Vec::new(), 0);
+    };
     let mut involved = vec![false; sessions.len()];
-    for i in 0..sessions.len() {
-        for j in (i + 1)..sessions.len() {
-            let start = sessions[i].first.max(sessions[j].first);
-            let end = sessions[i].last.min(sessions[j].last);
-            if start <= end {
-                involved[i] = true;
-                involved[j] = true;
-                intervals.push((start, end));
-            }
+    // The latest end so far and its session. Of 2 that end together either will do: they overlap,
+    // so both are already involved.
+    let mut latest = (sessions[first_idx].last, first_idx);
+    let mut merged_end = sessions[first_idx].first;
+    let mut total = SignedDuration::ZERO;
+    for &idx in rest {
+        let s = &sessions[idx];
+        let (max_end, max_idx) = latest;
+        if s.first <= max_end {
+            involved[max_idx] = true;
+            involved[idx] = true;
+            // Later sessions start no earlier than this one, so an empty overlap may move it too.
+            let start = s.first.max(merged_end);
+            merged_end = s.last.min(max_end).max(start);
+            total += merged_end - start;
         }
+        latest = latest.max((s.last, idx));
     }
     let participants: Vec<usize> = involved
         .into_iter()
         .enumerate()
         .filter_map(|(idx, hit)| hit.then_some(idx))
         .collect();
-    if intervals.is_empty() {
-        return (participants, 0);
-    }
-    intervals.sort_unstable();
-    let mut merged: Vec<(Timestamp, Timestamp)> = Vec::with_capacity(intervals.len());
-    for (start, end) in intervals {
-        if let Some((_, cur_end)) = merged.last_mut()
-            && start <= *cur_end
-        {
-            if end > *cur_end {
-                *cur_end = end;
-            }
-        } else {
-            merged.push((start, end));
-        }
-    }
-    let total: SignedDuration = merged
-        .into_iter()
-        .map(|(s, e)| (e - s).max(SignedDuration::ZERO))
-        .sum();
     (participants, total.as_secs())
 }
 

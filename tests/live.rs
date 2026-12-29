@@ -10,14 +10,10 @@ const SENTINEL_PROMPT: &str = "SENTINEL_SECRET_PROMPT_VALUE";
 const SENTINEL_REPLY: &str = "SENTINEL_SECRET_REPLY_VALUE";
 const SENTINEL_ENTRY: &str = "BAD ENTRYPOINT SENTINEL";
 
-fn bin() -> &'static str {
-    env!("CARGO_BIN_EXE_bigsister")
-}
-
 fn run(args: &[&str]) -> (i32, String, String) {
     let home = Path::new(env!("CARGO_TARGET_TMPDIR")).join("live-home-empty");
     fs::create_dir_all(&home).expect("home folder");
-    let out = Command::new(bin())
+    let out = Command::new(env!("CARGO_BIN_EXE_bigsister"))
         .args(args)
         .env("HOME", &home)
         .env("USERPROFILE", &home)

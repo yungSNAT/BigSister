@@ -7,9 +7,14 @@ use std::process::Command;
 use serde_json::{Value, json};
 
 fn run(args: &[&str]) -> (i32, String, String) {
+    run_with_env(args, &[])
+}
+
+fn run_with_env(args: &[&str], env: &[(&str, PathBuf)]) -> (i32, String, String) {
     let home = Path::new(env!("CARGO_TARGET_TMPDIR")).join("stranded-home-empty");
     fs::create_dir_all(&home).expect("home folder");
     let out = Command::new(env!("CARGO_BIN_EXE_bigsister"))
+        .envs(env.iter().map(|(name, value)| (name, value)))
         .args(args)
         .env("HOME", &home)
         .env("USERPROFILE", &home)
@@ -408,6 +413,52 @@ fn stranded_distinguishes_synced_upstream_unpushed_and_broken_ref() {
 
     seed_ahead_broken_and_screened(&ahead_clone, &broken_clone, &cases_root);
     assert_ahead_broken_and_screened(&cases_root, cx);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Git sets these in a hook, where they name the hook's own repository.
+#[test]
+fn stranded_reads_each_tree_s_own_repository_whatever_git_dir_says() {
+    let dir = temp_dir("stranded-git-dir");
+    let (root, other) = (dir.join("root"), dir.join("other"));
+    seed_clean_local_repo(&root.join("clean"), "main", None);
+    seed_local_repo(&other);
+    let git_dir = other.join(".git");
+    let (code, out, err) = run_with_env(
+        &["stranded", "--root", root.to_str().unwrap(), "--json"],
+        &[
+            ("GIT_INDEX_FILE", git_dir.join("index")),
+            ("GIT_WORK_TREE", other),
+            ("GIT_DIR", git_dir),
+        ],
+    );
+    assert_eq!(code, 0, "stderr: {err}");
+    let parsed: Value = serde_json::from_str(&out).expect("json");
+    let summary = &parsed["detectors"]["stranded"]["summary"];
+    assert_eq!(
+        (&summary["unattended_trees"], &summary["dirty_trees"]),
+        (&json!(1), &json!(0))
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn stranded_says_how_many_trees_git_could_not_read() {
+    let dir = temp_dir("stranded-unread");
+    // Git would read this one for a broken tree inside it.
+    git(&dir, &["init"]);
+    let root = dir.join("root");
+    seed_clean_local_repo(&root.join("whole"), "main", None);
+    let notes = || {
+        let (code, out, err) = run(&["stranded", "--root", root.to_str().unwrap(), "--json"]);
+        assert_eq!(code, 0, "stderr: {err}");
+        let parsed: Value = serde_json::from_str(&out).expect("json");
+        parsed["detectors"]["stranded"]["notes"].to_string()
+    };
+    assert!(!notes().contains("could not read"));
+    fs::create_dir_all(root.join("broken/.git")).expect("broken");
+    let notes = notes();
+    assert!(notes.contains("no count includes: 1."), "{notes}");
     let _ = fs::remove_dir_all(&dir);
 }
 
