@@ -1,3 +1,15 @@
+# v0.14.1
+
+Patch release reducing repeated work in request-chain and Codex call scanning, and updating the README opening, FAQ and badge layout.
+
+## Scanning
+
+- Memoise request chains in `context` and prune lingering Codex calls in `codex_calls` (#262).
+
+## Documentation
+
+- Lead the README with what BigSister does, add an FAQ and group the badges (#285).
+
 # v0.14.0
 
 BigSister now keeps the bundled price for each model missing from a price update. The same transcripts can produce different cost estimates from v0.13.0.
