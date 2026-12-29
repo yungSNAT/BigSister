@@ -420,3 +420,29 @@ fn empty_prefix_and_missing_in_truncated_base_are_handled() {
     assert!(extra_missing.contains(&0));
     assert!(extra_missing.contains(&1));
 }
+
+#[test]
+fn cache_guards_stop_at_zero_kept_and_populate_append_only_bases() {
+    let h = |c: char| format!("\"{}\"", c.to_string().repeat(64));
+    let (a, b, c) = (h('a'), h('b'), h('c'));
+    let mut f = file_of(&[
+        r#"{"id":"r0","keep":0,"tail":[],"shapeHash":"s"}"#,
+        &format!(r#"{{"id":"r1","base":"r0","keep":0,"tail":[{a}],"shapeHash":"s"}}"#),
+        &format!(r#"{{"id":"r2","base":"r1","keep":1,"tail":[{b}],"shapeHash":"s"}}"#),
+        &format!(r#"{{"id":"r3","base":"r2","keep":2,"tail":[{c}],"shapeHash":"s"}}"#),
+    ]);
+    // Set `base` directly in case `add_request` omits it when `keep == 0`.
+    f.requests[1].base = Some(0);
+    for (idx, expect_base_0, expect_base_1, expect_base_2) in [
+        (1, false, true, false),
+        (2, false, true, true),
+        (3, false, true, true),
+    ] {
+        let mut cache = vec![None; f.requests.len()];
+        let mut missing = HashSet::new();
+        let _ = f.request_parts(idx, &mut cache, &mut missing);
+        assert_eq!(cache[0].is_some(), expect_base_0, "idx={idx} cache[0]");
+        assert_eq!(cache[1].is_some(), expect_base_1, "idx={idx} cache[1]");
+        assert_eq!(cache[2].is_some(), expect_base_2, "idx={idx} cache[2]");
+    }
+}

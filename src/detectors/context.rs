@@ -230,14 +230,14 @@ impl File {
     ) -> (Parts, bool) {
         let mut parts = [0; PARTS.len()];
         let mut ok = true;
-        while want > 0 {
+        while want != 0 {
             let req = &self.requests[r];
             let from_base = req.kept.min(want);
             let from_tail = want.saturating_sub(req.kept).min(req.tail.len());
             let (tail, tail_ok) = self.sum_slice(&req.tail[..from_tail], missing);
             parts = add_parts(parts, tail);
             ok &= tail_ok;
-            match req.base.filter(|_| from_base > 0) {
+            match req.base.filter(|_| from_base != 0) {
                 Some(b) => {
                     r = b;
                     want = from_base;
