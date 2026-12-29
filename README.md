@@ -9,29 +9,48 @@
 
 <div align="center">
 
-[![CI](https://github.com/yungSNAT/BigSister/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/yungSNAT/BigSister/actions/workflows/ci.yml?query=branch%3Amain) [![Codecov](https://codecov.io/gh/yungSNAT/BigSister/branch/main/graph/badge.svg)](https://app.codecov.io/gh/yungSNAT/BigSister/tree/main) [![Mutation score (CLI options)](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2FyungSNAT%2FBigSister%2Fmain%2F.github%2Fmutation-score%2Fbadge.json)](.github/mutation-score/report.md) [![SonarCloud](https://sonarcloud.io/api/project_badges/measure?project=yungSNAT_ShaphansAudit&metric=alert_status)](https://sonarcloud.io/summary/new_code?id=yungSNAT_ShaphansAudit) [![Codacy code quality](https://app.codacy.com/project/badge/Grade/0f24d7a2329f44358af9054ddf93fc4d)](https://app.codacy.com/gh/yungSNAT/BigSister/dashboard) [![CodeQL](https://github.com/yungSNAT/BigSister/actions/workflows/codeql.yml/badge.svg?branch=main)](https://github.com/yungSNAT/BigSister/actions/workflows/codeql.yml?query=branch%3Amain) [![OSV-Scanner](https://github.com/yungSNAT/BigSister/actions/workflows/osv-scanner.yml/badge.svg?branch=main)](https://github.com/yungSNAT/BigSister/actions/workflows/osv-scanner.yml?query=branch%3Amain)<br>
-[![OpenSSF Scorecard](https://raw.githubusercontent.com/ryanduguid/.github/badges/yungSNAT/BigSister.svg)](https://scorecard.dev/viewer/?uri=github.com/yungSNAT/BigSister) [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/18336/badge)](https://www.bestpractices.dev/projects/18336) [![dependency status](https://deps.rs/repo/github/yungSNAT/BigSister/status.svg)](https://deps.rs/repo/github/yungSNAT/BigSister) [![SLSA build provenance](.github/assets/badges/slsa.svg)](https://github.com/yungSNAT/BigSister/attestations) [![VirusTotal](.github/assets/badges/virustotal.svg)](https://github.com/yungSNAT/BigSister/releases/latest) [![Latest release](https://img.shields.io/github/v/release/yungSNAT/BigSister?style=flat&label=release&labelColor=000000&color=66023C)](https://github.com/yungSNAT/BigSister/releases/latest) [![licence: Apache-2.0](.github/assets/badges/licence.svg)](#licence)
+[![CI](https://github.com/yungSNAT/BigSister/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/yungSNAT/BigSister/actions/workflows/ci.yml?query=branch%3Amain)
+[![Codecov](https://codecov.io/gh/yungSNAT/BigSister/branch/main/graph/badge.svg)](https://app.codecov.io/gh/yungSNAT/BigSister/tree/main)
+[![Mutation score (CLI options)](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2FyungSNAT%2FBigSister%2Fmain%2F.github%2Fmutation-score%2Fbadge.json)](.github/mutation-score/report.md)
+[![SonarCloud](https://sonarcloud.io/api/project_badges/measure?project=yungSNAT_ShaphansAudit&metric=alert_status)](https://sonarcloud.io/summary/new_code?id=yungSNAT_ShaphansAudit)
+[![Codacy code quality](https://app.codacy.com/project/badge/Grade/0f24d7a2329f44358af9054ddf93fc4d)](https://app.codacy.com/gh/yungSNAT/BigSister/dashboard)<br>
+[![SLSA build provenance](.github/assets/badges/slsa.svg)](https://github.com/yungSNAT/BigSister/attestations)
+[![OpenSSF Scorecard](https://raw.githubusercontent.com/ryanduguid/.github/badges/yungSNAT/BigSister.svg)](https://scorecard.dev/viewer/?uri=github.com/yungSNAT/BigSister)
+[![OpenSSF Best Practices](https://www.bestpractices.dev/projects/18336/badge)](https://www.bestpractices.dev/projects/18336)
+[![CodeQL](https://github.com/yungSNAT/BigSister/actions/workflows/codeql.yml/badge.svg?branch=main)](https://github.com/yungSNAT/BigSister/actions/workflows/codeql.yml?query=branch%3Amain)
+[![OSV-Scanner](https://github.com/yungSNAT/BigSister/actions/workflows/osv-scanner.yml/badge.svg?branch=main)](https://github.com/yungSNAT/BigSister/actions/workflows/osv-scanner.yml?query=branch%3Amain)
+[![VirusTotal](.github/assets/badges/virustotal.svg)](https://github.com/yungSNAT/BigSister/releases/latest)
+[![dependency status](https://deps.rs/repo/github/yungSNAT/BigSister/status.svg)](https://deps.rs/repo/github/yungSNAT/BigSister)<br>
+[![Latest release](https://img.shields.io/github/v/release/yungSNAT/BigSister?style=flat&label=release&labelColor=000000&color=66023C)](https://github.com/yungSNAT/BigSister/releases/latest)
+[![licence: Apache-2.0](.github/assets/badges/licence.svg)](#licence)
 [![Listed on Rustyard](https://rustyard.store/badge.svg)](https://rustyard.store/apps/bigsister/)
 
-[Install](#install) · [Use](#use) · [Privacy](#privacy) · [Limits](#limits) · [Development](#development) · [Credits](#credits) · [Licence](#licence)
+[When it fits](#when-bigsister-fits) · [Install](#install) · [Use](#use) · [Privacy](#privacy) · [Limits](#limits) · [FAQ](#frequently-asked-questions) · [Development](#development) · [Credits](#credits) · [Licence](#licence)
 
 </div>
 
-BigSister is a free command-line tool for finding repeated work and token costs in coding agent transcripts. Run `bigsister all` to see which commands ran again, which files the agent reread and where it spent tokens.
+BigSister is a free command-line tool that finds wasted tokens and repeated work in Claude Code, Codex and other coding agent transcripts. It is for developers who want to know where an agent's usage went. Run `bigsister all` to see which commands ran again, which files the agent reread, which test failures a pipe hid and where it spent tokens.
 
-It reads the transcripts that Claude Code, Codex, [pi](https://github.com/earendil-works/pi), [OpenCode](https://github.com/anomalyco/opencode), [Gemini CLI](https://github.com/google-gemini/gemini-cli), [Qwen Code](https://github.com/QwenLM/qwen-code), Antigravity (desktop and CLI), [Cline](https://github.com/cline/cline), Cursor and GitHub Copilot save on your machine. The [report guide](#use) lists which sources support each measure, from context loaded before the first reply to slow hooks. For any other agent that records OpenTelemetry GenAI spans, it reads the OTLP/JSON trace files in a folder you name (`--otlp-root`) for cost by model and tool errors.
+- It reads the sessions that Claude Code, Codex, Antigravity (desktop and CLI), [Hermes Agent](https://github.com/NousResearch/hermes-agent), [Reformed Agent](https://github.com/yungSNAT/reformed-agent), [OpenClaw](https://github.com/openclaw/openclaw), [pi](https://github.com/earendil-works/pi), [OpenCode](https://github.com/anomalyco/opencode), [Gemini CLI](https://github.com/google-gemini/gemini-cli), [Qwen Code](https://github.com/QwenLM/qwen-code), [Cline](https://github.com/cline/cline), Cursor and GitHub Copilot already save on your machine.
+- It runs locally and prints names, paths, counts, sizes and times, as listed under [Privacy](#privacy). It never prints message text, tool inputs or tool outputs, and it makes no network call unless you pass `--prices-update`.
+- It is one executable for Linux, macOS or Windows, with checksums and signed build provenance, under Apache-2.0.
+- In a [benchmark](#benchmark) on 17 December 2026, v0.7.0 scanned 100 synthetic Claude Code sessions in 37 ms.
 
-It also reads the token use that [Hermes Agent](https://github.com/NousResearch/hermes-agent), its Rust rewrite [Reformed Agent](https://github.com/yungSNAT/reformed-agent) and [OpenClaw](https://github.com/openclaw/openclaw) keep in their SQLite session stores (`--agent hermes`, `--agent openclaw`), for cost by model; OpenClaw's sessions also count in `tools` and `contested`. Each store is read from a copy in memory, so quit the agent or its gateway first: a store whose write-ahead log holds records is reported as unreadable.
+The [report guide](#use) lists which sources support each measure, from context loaded before the first reply to slow hooks. For any other agent that records OpenTelemetry GenAI spans, it reads the OTLP/JSON trace files in a folder you name (`--otlp-root`) for cost by model and tool errors. Quit Hermes Agent, Reformed Agent or OpenClaw before you scan its sessions, and read [how their totals are counted](#hermes-agent-reformed-agent-and-openclaw-totals).
 
-Hermes Agent keeps one set of totals for each session, counted at the time the session started: a session started before `--since` is left out whole, and one started after it counts whole. BigSister assumes that a child session, which Hermes Agent starts when it compresses a session's context, holds only its own usage, not its parent's. The totals do not give the size of any one prompt, so a session on a model priced by prompt size is unpriced. A session found in several Hermes Agent stores counts once; one also in a Reformed Agent `sessions.db` counts there too, since that file holds only the calls Reformed Agent made.
+## When BigSister fits
 
-It prints names, paths, counts, sizes and times, as listed under [Privacy](#privacy). It never prints message text, tool inputs or tool outputs, and it makes no network call unless you pass `--prices-update`.
+BigSister fits when you want to find waste in past sessions, compare 2 periods or fail a CI job on what it finds, without telemetry, an account or a model call. Choose something else when:
+
+- you need full usage and cost totals, which a dedicated usage counter gives. BigSister's dollar figures are estimates, not a bill
+- a check built into your agent is enough, such as Claude Code's `/usage` or Codex's `/status`. BigSister needs an install
+- you want cost by model for Codex, pi, OpenCode, Gemini CLI, Qwen Code, Antigravity or Cline transcripts, which the `models` section does not cover.
+
+[Limits](#limits) compares the measures in more detail.
 
 ## Install
 
 [BigSister v0.14.0](https://github.com/yungSNAT/BigSister/releases/tag/v0.14.0) ships 6 prebuilt executables for Linux (`x86_64` and `aarch64`, statically linked with musl), macOS (`x86_64` and `aarch64`) and Windows (`x86_64` and `aarch64`), with a `SHA256SUMS` file, SPDX SBOMs and signed build provenance.
-
-BigSister was called ShaphansAudit at v0.1.0 (executable `shaphan`, repository `yungSNAT/ShaphansAudit`); [RELEASE_NOTES.md](RELEASE_NOTES.md) lists what changed in v0.2.0 for an existing v0.1.0 install.
 
 With the [GitHub CLI](https://cli.github.com/) installed, the installer from [release-policy](https://github.com/ryanduguid/release-policy), which builds the releases, checks who built a release as well as its checksum: it installs nothing unless `gh` verifies `SHA256SUMS` and the archive against the release's signed provenance and the archive matches its `SHA256SUMS` line. It installs into `${XDG_DATA_HOME:-$HOME/.local/share}/bigsister` on Linux and macOS or `%LOCALAPPDATA%\Programs\bigsister` on Windows; `--modify-path` (`-ModifyPath` on Windows) also adds that folder to your `PATH`. On Linux and macOS:
 
@@ -114,8 +133,6 @@ bigsister all
 By default, `bigsister all` scans the last 7 days of local transcripts. The [options table](#options) lists the folders for each source. To run one detector over a shorter period, try `bigsister hooks --since 24h`.
 
 If BigSister finds no transcript folders, it exits with code 1 and suggests the sample above. If the folders exist but contain no records in the time window, BigSister prints `Nothing scanned` and exits with code 0. In that case the zeros mean there was no data to check. In JSON, look for `records_scanned: false` and each root's `files_with_records` count.
-
-For v0.1.0, run `shaphan`. That release predates `context`, `tools`, `cache`, `models`, `ranked`, `diff`, `--sample` and the pi, OpenCode, Gemini CLI and Qwen Code readers.
 
 From a clone, this runs it on the synthetic test transcripts:
 
@@ -326,6 +343,34 @@ Claude Code's, Codex's, Gemini CLI's and Qwen Code's transcript formats are undo
 
 For full usage and cost totals, use a dedicated usage counter. Comparable third-party tools and [Claude Code](https://github.com/anthropics/claude-code) 2.1.323 `/usage` report priced setup waste, cache rehydration, unused tool schemas and skills, lower-cost model suggestions or hook failures and blocks, and comparable tools export records as JSON or CSV. None documented reporting test failures hidden by a pipe, polls split from reruns after an edit, re-reads after a compaction or per-hook duration percentiles from saved transcripts without telemetry. Claude Code's `/usage`, [`/doctor`](https://code.claude.com/docs/en/skills), [`/skill-doctor`](https://code.claude.com/docs/en/commands) and Codex's `/status` are built in, where `bigsister` needs an install; `bigsister` reads past transcripts across the supported agents in one report without a model. Claude Code's [OpenTelemetry](https://code.claude.com/docs/en/monitoring-usage) event `claude_code.hook_execution_complete` and span `claude_code.hook` (the span only under detailed beta tracing) give each hook event's cancelled hooks and the duration of all its matching hooks together, for sessions run with telemetry on; `bigsister`'s `hooks` section adds timeouts and each hook's median, 90th percentile and maximum, from transcripts already saved.
 
+### Hermes Agent, Reformed Agent and OpenClaw totals
+
+BigSister reads the token use that Hermes Agent, its Rust rewrite Reformed Agent and OpenClaw keep in their SQLite session stores (`--agent hermes`, `--agent openclaw`), for cost by model; OpenClaw's sessions also count in `tools` and `contested`. Each store is read from a copy in memory, so quit the agent or its gateway first: a store whose write-ahead log holds records is reported as unreadable.
+
+Hermes Agent keeps one set of totals for each session, counted at the time the session started: a session started before `--since` is left out whole, and one started after it counts whole. BigSister assumes that a child session, which Hermes Agent starts when it compresses a session's context, holds only its own usage, not its parent's. The totals do not give the size of any one prompt, so a session on a model priced by prompt size is unpriced. A session found in several Hermes Agent stores counts once; one also in a Reformed Agent `sessions.db` counts there too, since that file holds only the calls Reformed Agent made.
+
+## Frequently asked questions
+
+### How do I find out where my Claude Code tokens went?
+
+Install BigSister and run `bigsister all`, which scans the last 7 days of local transcripts. The report opens with the largest estimated costs it can rank, then gives each measure its own section.
+
+### Does BigSister send my transcripts anywhere?
+
+No, it reads them on your machine and makes no network call unless you pass `--prices-update`. That option fetches a public price file and sends nothing about your transcripts. The report holds names and paths, so read it before you share it.
+
+### Does BigSister work with Codex, Antigravity and Hermes Agent?
+
+Yes, though each has fewer measures than Claude Code. Codex and Antigravity feed sections such as `pipes`, `polls` and `contested`, and Hermes Agent feeds cost by model. The table under [Use](#use) lists the agents for each section.
+
+### Can BigSister tell me my exact bill?
+
+No, its dollar figures are an illustration. Most sections estimate tokens as characters divided by 4 and price them at the model's uncached input rate.
+
+### Can I try it without my own transcripts?
+
+Yes, run `bigsister all --sample`. It reads synthetic sessions built into the program, opens none of your folders and writes no file.
+
 ## Development
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the pull request process, test policy and privacy contract. `rust-toolchain.toml` pins the compiler. CI runs these on Linux, macOS and Windows:
@@ -337,6 +382,12 @@ cargo test --locked
 ```
 
 The fuzz target in `fuzz/` feeds any bytes to the transcript reader and every detector as Claude, Codex, pi, Gemini, Qwen, Antigravity, Cline, OTLP and OpenCode transcripts (plain and compressed), `diff`, and the text, JSON and CSV report renderers. CI runs it for 5 minutes every Monday. It needs a nightly toolchain and `cargo install cargo-fuzz`; run it with `cargo +nightly fuzz run transcript`. A crash leaves its input in `fuzz/artifacts/`; turn it into a test before fixing it.
+
+## Earlier versions
+
+BigSister was called ShaphansAudit at v0.1.0 (executable `shaphan`, repository `yungSNAT/ShaphansAudit`); [RELEASE_NOTES.md](RELEASE_NOTES.md) lists what changed in v0.2.0 for an existing v0.1.0 install.
+
+For v0.1.0, run `shaphan`. That release predates `context`, `tools`, `cache`, `models`, `ranked`, `diff`, `--sample` and the pi, OpenCode, Gemini CLI and Qwen Code readers.
 
 ## Credits
 
