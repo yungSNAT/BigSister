@@ -8,7 +8,7 @@ use regex::Regex;
 use serde_json::Value;
 
 use super::Pipes;
-use crate::shell::split;
+use crate::shell::{Segment, pipe_check, program, split};
 
 static FAILURE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
@@ -115,6 +115,67 @@ pub(super) fn curl_error(cmd: &str, text: &str) -> bool {
     serde_json::from_str::<Value>(text).is_ok_and(|body| body["status"] == "error")
 }
 
+fn is_shell_option(seg: &Segment) -> bool {
+    !seg.piped
+        && !seg.or
+        && !seg.background
+        && seg
+            .words
+            .first()
+            .is_some_and(|w| matches!(program(w).as_str(), "set" | "shopt" | "setopt"))
+}
+
+fn is_cargo_test_words(words: &[String]) -> bool {
+    let mut words = words
+        .iter()
+        .map(String::as_str)
+        .skip_while(|w| w.contains('='));
+    words.next().is_some_and(|exe| program(exe) == "cargo")
+        && match words.next() {
+            Some("test") => true,
+            Some("nextest") => words.next() == Some("run"),
+            _ => false,
+        }
+}
+
+fn is_cargo_test(cmd: &str, parts: &[Segment]) -> bool {
+    let start = parts.iter().take_while(|seg| is_shell_option(seg)).count();
+    let rest = &parts[start..];
+    if let [run] = rest {
+        return is_cargo_test_words(&run.words);
+    }
+    if !pipe_check(cmd).guarded {
+        return false;
+    }
+    let rest = match rest.split_last() {
+        Some((last, head)) if last.words.first().is_some_and(|w| program(w) == "exit") => head,
+        _ => rest,
+    };
+    matches!(
+        rest,
+        [run, filter]
+            if run.piped
+                && !filter.piped
+                && is_cargo_test_words(&run.words)
+                && !pipe_check(&filter.raw.join(" ")).runner
+    )
+}
+
+fn names_target(cmd: &str, subject: &str) -> bool {
+    let last = cmd.split_whitespace().rev().find(|w| !w.starts_with('-'));
+    if last.is_some_and(|w| w.eq_ignore_ascii_case(subject)) {
+        return true;
+    }
+    if !matches!(subject, "test" | "tests") {
+        return false;
+    }
+    let parts = split(cmd);
+    is_cargo_test(cmd, &parts)
+        || (parts.len() == 1
+            && last.is_some_and(|w| w.eq_ignore_ascii_case("test"))
+            && pipe_check(cmd).runner)
+}
+
 fn unique<'a>(mut commands: impl Iterator<Item = &'a String>) -> Option<&'a String> {
     commands.next().filter(|_| commands.next().is_none())
 }
@@ -191,7 +252,7 @@ impl Pipes {
                 .flatten();
         }
         let subject = before.strip_prefix("the ").unwrap_or(before);
-        let subject = [" was", " is", " has", " still"]
+        let subject = [" was", " were", " is", " are", " has", " have", " still"]
             .iter()
             .find_map(|ending| subject.strip_suffix(ending))
             .unwrap_or(subject)
@@ -206,19 +267,13 @@ impl Pipes {
         if subject.contains(char::is_whitespace) {
             return unique(commands);
         }
-        let names_target = |cmd: &str| {
-            cmd.split_whitespace()
-                .rev()
-                .find(|w| !w.starts_with('-'))
-                .is_some_and(|w| w.eq_ignore_ascii_case(subject))
-        };
-        let targets = self.history.keys().filter(|cmd| names_target(cmd));
+        let targets = self.history.keys().filter(|cmd| names_target(cmd, subject));
         if let Some(cmd) = unique(commands).or_else(|| unique(targets.clone())) {
             return Some(cmd);
         }
         let restrict = targets.count() != 0;
         let codes = self.history.iter().filter_map(|(cmd, codes)| {
-            if restrict && !names_target(cmd) {
+            if restrict && !names_target(cmd, subject) {
                 return None;
             }
             clause

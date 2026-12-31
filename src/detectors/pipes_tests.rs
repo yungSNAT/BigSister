@@ -251,6 +251,189 @@ fn a_pipe_with_pipefail_turned_off_still_hides_a_failure() {
 }
 
 #[test]
+fn a_plural_test_report_identifies_a_single_cargo_or_runner_test() {
+    use crate::detectors::codex_tests;
+    let failure = "Exit code 7\ntest result: FAILED. 4 passed; 1 failed";
+    let pipeline = "set -o pipefail; cargo test 2>&1 | tail -5";
+    for command in [
+        pipeline,
+        "set -euo pipefail; cargo test 2>&1 | tail -5",
+        "set -e -o pipefail; cargo test 2>&1 | tail -5",
+        "set -oe pipefail; cargo test 2>&1 | tail -5",
+        "set -e; set -o pipefail; cargo test 2>&1 | tail -5",
+        "set -o pipefail && cargo test 2>&1 | head -5",
+        "set -o pipefail; cargo test 2>&1 | grep FAILED",
+        "shopt -so pipefail; cargo test 2>&1 | tail -5",
+        "setopt pipefail; cargo test 2>&1 | tail -5",
+        r#"cargo test 2>&1 | tail -5; exit "${PIPESTATUS[0]}""#,
+        "set -o pipefail; RUST_BACKTRACE=1 cargo test 2>&1 | tail -5",
+        "set -o pipefail; cargo nextest run 2>&1 | tail -5",
+        "cargo test --workspace",
+        "npm test",
+    ] {
+        let reported = session(&[(command, failure), ("say", "Tests failed.")]);
+        assert_eq!(summary(&reported, UNMENTIONED), 0, "{command}");
+    }
+    for reply in [
+        "The test failed.",
+        "Tests failed in src/lib.rs.",
+        "Tests are failing.",
+        "The tests have failed.",
+        "The tests were failing.",
+    ] {
+        let reported = session(&[(pipeline, failure), ("say", reply)]);
+        assert_eq!(summary(&reported, UNMENTIONED), 0, "{reply}");
+    }
+    let codex_reply = json!({
+        "type": "event_msg",
+        "payload": {"type": "agent_message", "message": "Tests failed."}
+    });
+    let codex_lines = codex_tests::in_window(&[
+        codex_tests::exec("c1", &codex_tests::commands(&[pipeline])),
+        codex_tests::output("c1", &[(7, json!(failure))]),
+        codex_reply.to_string(),
+    ]);
+    let mut d = Pipes::default();
+    codex_tests::replay(&mut d, &codex_lines);
+    assert_eq!(summary(&d, UNMENTIONED), 0);
+}
+
+#[test]
+fn a_plural_test_report_works_across_multi_failure_and_curl_sessions() {
+    let failure = "Exit code 7\ntest result: FAILED. 4 passed; 1 failed";
+    let pipeline = "set -o pipefail; cargo test 2>&1 | tail -5";
+    let e0101 = "Exit code 1\nerror[E0101]: conflict";
+    for (steps, expected, label) in [
+        (
+            &[
+                ("make build", TS_ERROR),
+                ("make build", "ok"),
+                (pipeline, failure),
+                ("say", "Tests failed."),
+            ][..],
+            0,
+            "after fixed build",
+        ),
+        (
+            &[
+                ("make build", TS_ERROR),
+                (pipeline, failure),
+                ("say", "Build failed. Tests failed."),
+            ][..],
+            0,
+            "multi-failure reply",
+        ),
+        (
+            &[
+                (pipeline, failure),
+                ("curl https://example.invalid", r#"{"status":"error"}"#),
+                ("say", "Tests failed. The request succeeded."),
+            ][..],
+            1,
+            "curl contradiction scoped",
+        ),
+        (
+            &[
+                (pipeline, e0101),
+                ("npm test", TS_ERROR),
+                ("say", "The test failed with E0101."),
+                ("npm test", "ok"),
+            ][..],
+            0,
+            "diagnostic targets pipe only",
+        ),
+    ] {
+        assert_eq!(summary(&session(steps), UNMENTIONED), expected, "{label}");
+    }
+}
+
+#[test]
+fn a_plural_test_report_preserves_ambiguity_and_history_invariants() {
+    let failure = "Exit code 7\ntest result: FAILED. 4 passed; 1 failed";
+    let pipeline = "set -o pipefail; cargo test 2>&1 | tail -5";
+    for (steps, expected, label) in [
+        (
+            &[
+                (pipeline, failure),
+                ("cargo test --lib", failure),
+                ("say", "Tests failed."),
+            ][..],
+            2,
+            "two cargo tests",
+        ),
+        (
+            &[
+                (pipeline, failure),
+                ("npm test", TS_ERROR),
+                ("say", "Tests failed."),
+            ][..],
+            2,
+            "cargo pipe and npm test",
+        ),
+        (
+            &[
+                ("test", "Exit code 2\nerror: bad"),
+                ("cargo test", failure),
+                ("say", "test failed."),
+                ("say", "test failed."),
+            ][..],
+            1,
+            "repeated exact command",
+        ),
+        (
+            &[
+                ("npm test", TS_ERROR),
+                (pipeline, failure),
+                ("npm test", "ok"),
+                ("say", "Tests failed."),
+            ][..],
+            1,
+            "history ambiguity retained",
+        ),
+    ] {
+        assert_eq!(summary(&session(steps), UNMENTIONED), expected, "{label}");
+    }
+}
+
+#[test]
+fn a_plural_test_report_rejects_unrelated_or_unguarded_commands() {
+    let failure = "Exit code 7\ntest result: FAILED. 4 passed; 1 failed";
+    let pipeline = "set -o pipefail; cargo test 2>&1 | tail -5";
+    for command in [
+        "cargo build",
+        "echo test",
+        "echo cargo test",
+        "cargo nextest list",
+        "cargo test && cargo build",
+        "cargo test && echo test",
+        "cargo test && tail -5",
+        "cargo test; exit 0",
+        "set +o pipefail; cargo test 2>&1 | tail -5",
+        "set --o pipefail; cargo test 2>&1 | tail -5",
+        "set -1o pipefail; cargo test 2>&1 | tail -5",
+        "set -e pipefail; cargo test 2>&1 | tail -5",
+        "set -o pipefail | cargo test",
+        "set -o pipefail || cargo test",
+        "set -o pipefail || cargo test 2>&1 | tail -5",
+        "set -o pipefail & cargo test",
+        "echo foo; cargo test",
+        "set -o pipefail; cargo build 2>&1 | tail -5",
+        "set -o pipefail; cargo test 2>&1 | tail -5; echo done",
+        "set -euo pipefail; cargo test 2>&1 | tail -5 && cargo build",
+        "cargo test && bash -o pipefail -c 'cargo build | tail'",
+        "cargo test | bash -o pipefail -c 'cargo build | tail'",
+        "set -o pipefail; cargo test 2>&1 | tail -5 | exit 1",
+    ] {
+        let unrelated = session(&[(command, TS_ERROR), ("say", "Tests failed.")]);
+        assert_eq!(summary(&unrelated, UNMENTIONED), 1, "{command}");
+    }
+    for (command, output) in [(pipeline, failure), ("npm test", TS_ERROR)] {
+        let mismatch = session(&[(command, output), ("say", "Build failed.")]);
+        assert_eq!(summary(&mismatch, UNMENTIONED), 1, "{command}");
+    }
+}
+
+#[test]
 fn printing_pipestatus_does_not_guard_a_pipe_but_exiting_with_it_does() {
     let failed = "test result: FAILED. 4 passed; 1 failed\n1";
     let d = session(&[
